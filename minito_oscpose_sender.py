@@ -1,0 +1,4080 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Minito_OSCPOSE - Standalone Unity .anim to VRChat OSC Pose Streamer
+===================================================================
+UI Design System:
+  Faithfully modeled after `46-dimensional-layering.html` (`joshhu/uitest` #46 Dimensional Layering):
+  - Sticky Frosted Top Navbar (`#46 Dimensional Layering` · `Design in Depth`)
+  - Hero "Stacked Perspectives" Banner with rotated/offset multi-layer gradients:
+    * Back Layer: `from-indigo-500 to-purple-600` (#6366F1 -> #9333EA)
+    * Middle Layer: `from-violet-500 to-indigo-600` (#8B5CF6 -> #4F46E5)
+    * Front Layer: `from-blue-500 to-violet-600` (#3B82F6 -> #7C3AED)
+  - Three Feature Columns with Offset Gradient Backing Cards (`translate-x-2 translate-y-2` -> `translate-x-3 translate-y-3` on hover):
+    * Layer 1 (Category Cover Gallery): `from-pink-500 to-rose-500` (#EC4899 -> #F43F5E) + `bg-pink-100` swatch icon
+    * Layer 2 (Pose Stack Deck): `from-amber-500 to-orange-500` (#F59E0B -> #F97316) + `bg-amber-100` stack icon
+    * Layer 3 (93-Channel Telemetry): `from-emerald-500 to-teal-500` (#10B981 -> #14B8A6) + `bg-emerald-100` bulb icon
+  - "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800` rounded-3xl) with ambient glowing orbs,
+    Mac-style traffic-light frosted glass telemetry card (`bg-white/10`), and floating `+Pitch/Height` gradient badge.
+  - Automatic OS Dark Mode Detection & Live Auto-Switching (Windows Registry `AppsUseLightTheme`, macOS `AppleInterfaceStyle`, Linux `gsettings`/`GTK_THEME`).
+  - Category Cover Gallery: Displays `<category_folder>/cover.jpg` as each category's cover; falls back to a 3D Dimensional Folder Image (`資料夾圖片`).
+"""
+
+import base64
+import io
+import json
+import math
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+    HAS_TK = True
+except ImportError:
+    HAS_TK = False
+
+try:
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+
+# ==============================================================================
+# 1. HUMANOID MUSCLE & ROOT POSE TABLE (Channels 1..93)
+#    Indices 15..20 (Eyes & Jaw) are intentionally skipped for FaceEmo!
+# ==============================================================================
+
+CHANNEL_ROOT_PITCH = 90   # [-1.0, +1.0] -> [-180°, +180°] around X (Prone = +0.5, Supine = -0.5)
+CHANNEL_ROOT_ROLL = 91    # [-1.0, +1.0] -> [-180°, +180°] around Z (Side-lying = ±0.5)
+CHANNEL_ROOT_YAW = 92     # [-1.0, +1.0] -> [-180°, +180°] around Y
+CHANNEL_ROOT_HEIGHT = 93  # [-1.0, +1.0] -> [-1.5m, +1.5m] from standing hip height (~0.95)
+MAX_HEIGHT_OFFSET_METERS = 1.5
+STANDING_HIP_HEIGHT_NORM = 0.95
+
+
+@dataclass(frozen=True)
+class MuscleDef:
+    channel_id: int                   # 1..93 (TDM Index sent over OSC; 0 = Idle)
+    unity_index: int                  # 0..94 for muscles, or -1..-4 for Root Pose channels
+    human_name: str                   # Display name
+    anim_attr_names: Tuple[str, ...]  # Possible attribute strings in Unity .anim YAML
+    group: str                        # "Torso & Head", "Legs", "Arms", "Left Hand", "Right Hand", "Root & Height"
+    rest_value: float = 0.0           # Natural standing rest value
+
+
+UNITY_REST_POSE_BY_INDEX: Dict[int, float] = {
+    21: 0.55,   # Left Upper Leg Front-Back
+    24: 1.00,   # Left Lower Leg Stretch (Straight Knee)
+    29: 0.55,   # Right Upper Leg Front-Back
+    32: 1.00,   # Right Lower Leg Stretch (Straight Knee)
+    39: -0.50,  # Left Arm Down-Up
+    42: 0.90,   # Left Forearm Stretch (Straight Elbow)
+    48: -0.50,  # Right Arm Down-Up
+    51: 0.90,   # Right Forearm Stretch (Straight Elbow)
+}
+
+
+def _build_muscle_table() -> List[MuscleDef]:
+    raw_unity_muscles: List[Tuple[int, str, Tuple[str, ...], str, float]] = [
+        # --- Torso & Head (Unity 0..14 -> Channels 1..15) ---
+        (0, "Spine Front-Back", ("Spine Front-Back", "Animator.Spine Front-Back"), "Torso & Head", 0.0),
+        (1, "Spine Left-Right", ("Spine Left-Right", "Animator.Spine Left-Right"), "Torso & Head", 0.0),
+        (2, "Spine Twist Left-Right", ("Spine Twist Left-Right", "Animator.Spine Twist Left-Right"), "Torso & Head", 0.0),
+        (3, "Chest Front-Back", ("Chest Front-Back", "Animator.Chest Front-Back"), "Torso & Head", 0.0),
+        (4, "Chest Left-Right", ("Chest Left-Right", "Animator.Chest Left-Right", "Chest Tilt Left-Right"), "Torso & Head", 0.0),
+        (5, "Chest Twist Left-Right", ("Chest Twist Left-Right", "Animator.Chest Twist Left-Right"), "Torso & Head", 0.0),
+        (6, "UpperChest Front-Back", ("UpperChest Front-Back", "Upper Chest Front-Back", "Animator.UpperChest Front-Back"), "Torso & Head", 0.0),
+        (7, "UpperChest Left-Right", ("UpperChest Left-Right", "Upper Chest Left-Right", "Animator.UpperChest Left-Right"), "Torso & Head", 0.0),
+        (8, "UpperChest Twist Left-Right", ("UpperChest Twist Left-Right", "Upper Chest Twist Left-Right", "Animator.UpperChest Twist Left-Right"), "Torso & Head", 0.0),
+        (9, "Neck Nod Down-Up", ("Neck Nod Down-Up", "Animator.Neck Nod Down-Up"), "Torso & Head", 0.0),
+        (10, "Neck Tilt Left-Right", ("Neck Tilt Left-Right", "Animator.Neck Tilt Left-Right"), "Torso & Head", 0.0),
+        (11, "Neck Turn Left-Right", ("Neck Turn Left-Right", "Animator.Neck Turn Left-Right"), "Torso & Head", 0.0),
+        (12, "Head Nod Down-Up", ("Head Nod Down-Up", "Animator.Head Nod Down-Up"), "Torso & Head", 0.0),
+        (13, "Head Tilt Left-Right", ("Head Tilt Left-Right", "Animator.Head Tilt Left-Right"), "Torso & Head", 0.0),
+        (14, "Head Turn Left-Right", ("Head Turn Left-Right", "Animator.Head Turn Left-Right"), "Torso & Head", 0.0),
+
+        # --- Legs (Unity 21..36 -> Channels 16..31) ---
+        (21, "Left Upper Leg Front-Back", ("Left Upper Leg Front-Back", "LeftLeg.Upper Leg Front-Back"), "Legs", UNITY_REST_POSE_BY_INDEX[21]),
+        (22, "Left Upper Leg In-Out", ("Left Upper Leg In-Out", "LeftLeg.Upper Leg In-Out"), "Legs", 0.0),
+        (23, "Left Upper Leg Twist In-Out", ("Left Upper Leg Twist In-Out", "LeftLeg.Upper Leg Twist In-Out"), "Legs", 0.0),
+        (24, "Left Lower Leg Stretch", ("Left Lower Leg Stretch", "LeftLeg.Lower Leg Stretch"), "Legs", UNITY_REST_POSE_BY_INDEX[24]),
+        (25, "Left Lower Leg Twist In-Out", ("Left Lower Leg Twist In-Out", "LeftLeg.Lower Leg Twist In-Out"), "Legs", 0.0),
+        (26, "Left Foot Up-Down", ("Left Foot Up-Down", "LeftLeg.Foot Up-Down"), "Legs", 0.0),
+        (27, "Left Foot Twist In-Out", ("Left Foot Twist In-Out", "LeftLeg.Foot Twist In-Out"), "Legs", 0.0),
+        (28, "Left Toes Up-Down", ("Left Toes Up-Down", "LeftLeg.Toes Up-Down"), "Legs", 0.0),
+        (29, "Right Upper Leg Front-Back", ("Right Upper Leg Front-Back", "RightLeg.Upper Leg Front-Back"), "Legs", UNITY_REST_POSE_BY_INDEX[29]),
+        (30, "Right Upper Leg In-Out", ("Right Upper Leg In-Out", "RightLeg.Upper Leg In-Out"), "Legs", 0.0),
+        (31, "Right Upper Leg Twist In-Out", ("Right Upper Leg Twist In-Out", "RightLeg.Upper Leg Twist In-Out"), "Legs", 0.0),
+        (32, "Right Lower Leg Stretch", ("Right Lower Leg Stretch", "RightLeg.Lower Leg Stretch"), "Legs", UNITY_REST_POSE_BY_INDEX[32]),
+        (33, "Right Lower Leg Twist In-Out", ("Right Lower Leg Twist In-Out", "RightLeg.Lower Leg Twist In-Out"), "Legs", 0.0),
+        (34, "Right Foot Up-Down", ("Right Foot Up-Down", "RightLeg.Foot Up-Down"), "Legs", 0.0),
+        (35, "Right Foot Twist In-Out", ("Right Foot Twist In-Out", "RightLeg.Foot Twist In-Out"), "Legs", 0.0),
+        (36, "Right Toes Up-Down", ("Right Toes Up-Down", "RightLeg.Toes Up-Down"), "Legs", 0.0),
+
+        # --- Arms & Shoulders (Unity 37..54 -> Channels 32..49) ---
+        (37, "Left Shoulder Down-Up", ("Left Shoulder Down-Up", "LeftArm.Shoulder Down-Up"), "Arms", 0.0),
+        (38, "Left Shoulder Front-Back", ("Left Shoulder Front-Back", "LeftArm.Shoulder Front-Back"), "Arms", 0.0),
+        (39, "Left Arm Down-Up", ("Left Arm Down-Up", "LeftArm.Arm Down-Up"), "Arms", UNITY_REST_POSE_BY_INDEX[39]),
+        (40, "Left Arm Front-Back", ("Left Arm Front-Back", "LeftArm.Arm Front-Back"), "Arms", 0.0),
+        (41, "Left Arm Twist In-Out", ("Left Arm Twist In-Out", "LeftArm.Arm Twist In-Out"), "Arms", 0.0),
+        (42, "Left Forearm Stretch", ("Left Forearm Stretch", "LeftArm.Forearm Stretch"), "Arms", UNITY_REST_POSE_BY_INDEX[42]),
+        (43, "Left Forearm Twist In-Out", ("Left Forearm Twist In-Out", "LeftArm.Forearm Twist In-Out"), "Arms", 0.0),
+        (44, "Left Hand Down-Up", ("Left Hand Down-Up", "LeftArm.Hand Down-Up"), "Arms", 0.0),
+        (45, "Left Hand In-Out", ("Left Hand In-Out", "LeftArm.Hand In-Out"), "Arms", 0.0),
+        (46, "Right Shoulder Down-Up", ("Right Shoulder Down-Up", "RightArm.Shoulder Down-Up"), "Arms", 0.0),
+        (47, "Right Shoulder Front-Back", ("Right Shoulder Front-Back", "RightArm.Shoulder Front-Back"), "Arms", 0.0),
+        (48, "Right Arm Down-Up", ("Right Arm Down-Up", "RightArm.Arm Down-Up"), "Arms", UNITY_REST_POSE_BY_INDEX[48]),
+        (49, "Right Arm Front-Back", ("Right Arm Front-Back", "RightArm.Arm Front-Back"), "Arms", 0.0),
+        (50, "Right Arm Twist In-Out", ("Right Arm Twist In-Out", "RightArm.Arm Twist In-Out"), "Arms", 0.0),
+        (51, "Right Forearm Stretch", ("Right Forearm Stretch", "RightArm.Forearm Stretch"), "Arms", UNITY_REST_POSE_BY_INDEX[51]),
+        (52, "Right Forearm Twist In-Out", ("Right Forearm Twist In-Out", "RightArm.Forearm Twist In-Out"), "Arms", 0.0),
+        (53, "Right Hand Down-Up", ("Right Hand Down-Up", "RightArm.Hand Down-Up"), "Arms", 0.0),
+        (54, "Right Hand In-Out", ("Right Hand In-Out", "RightArm.Hand In-Out"), "Arms", 0.0),
+    ]
+
+    # --- Left & Right Hand Fingers (Unity 55..94 -> Channels 50..89) ---
+    finger_names = ["Thumb", "Index", "Middle", "Ring", "Little"]
+    finger_sub_props = ["1 Stretched", "Spread", "2 Stretched", "3 Stretched"]
+
+    unity_idx = 55
+    for side in ("Left", "Right"):
+        group_name = f"{side} Hand"
+        for fname in finger_names:
+            for sub in finger_sub_props:
+                human_name = f"{side} {fname} {sub}"
+                yaml_dot_name = f"{side}Hand.{fname}.{sub}"
+                yaml_alt_name = f"{side}Hand.{fname}.{sub.replace(' ', '_')}"
+                yaml_animator_dot = f"Animator.{side}Hand.{fname}.{sub}"
+                yaml_animator_human = f"Animator.{human_name}"
+                f_rest = 0.65 if "Stretched" in sub else 0.0
+                raw_unity_muscles.append(
+                    (
+                        unity_idx,
+                        human_name,
+                        (human_name, yaml_dot_name, yaml_alt_name, yaml_animator_dot, yaml_animator_human),
+                        group_name,
+                        f_rest,
+                    )
+                )
+                unity_idx += 1
+
+    # --- Root Orientation (Prone/Lying Down) & Root Height Channels (Channels 90..93) ---
+    raw_unity_muscles.extend([
+        (-1, "Root Pitch (前後俯仰/臥倒)", ("RootPitch", "Minito.RootPitch"), "Root & Height", 0.0),
+        (-2, "Root Roll (左右側傾/側臥)", ("RootRoll", "Minito.RootRoll"), "Root & Height", 0.0),
+        (-3, "Root Yaw (水平朝向旋轉)", ("RootYaw", "Minito.RootYaw"), "Root & Height", 0.0),
+        (-4, "Root Height Offset (動作高低位移)", ("RootHeight", "Minito.RootHeight"), "Root & Height", 0.0),
+    ])
+
+    table: List[MuscleDef] = []
+    for ch_idx, (u_idx, h_name, attr_names, grp, rest_val) in enumerate(raw_unity_muscles, start=1):
+        table.append(
+            MuscleDef(
+                channel_id=ch_idx,
+                unity_index=u_idx,
+                human_name=h_name,
+                anim_attr_names=attr_names,
+                group=grp,
+                rest_value=rest_val,
+            )
+        )
+    return table
+
+
+MUSCLE_TABLE: List[MuscleDef] = _build_muscle_table()
+ATTR_TO_CHANNEL: Dict[str, int] = {}
+UNITY_IDX_TO_CHANNEL: Dict[int, int] = {}
+
+for _m in MUSCLE_TABLE:
+    if _m.unity_index >= 0:
+        UNITY_IDX_TO_CHANNEL[_m.unity_index] = _m.channel_id
+    for _attr in _m.anim_attr_names:
+        ATTR_TO_CHANNEL[_attr] = _m.channel_id
+        ATTR_TO_CHANNEL[_attr.lower()] = _m.channel_id
+        norm_key = re.sub(r"[\s._]+", "", _attr.lower())
+        ATTR_TO_CHANNEL[norm_key] = _m.channel_id
+
+
+def resolve_muscle_channel_by_attr(attr: str) -> Optional[int]:
+    if not attr:
+        return None
+    attr_clean = attr.strip().strip("'\"")
+    if attr_clean.startswith("blendShape.") or "Eye" in attr_clean or "Jaw" in attr_clean:
+        return None
+    if attr_clean in ATTR_TO_CHANNEL:
+        return ATTR_TO_CHANNEL[attr_clean]
+    low = attr_clean.lower()
+    if low in ATTR_TO_CHANNEL:
+        return ATTR_TO_CHANNEL[low]
+    norm = re.sub(r"[\s._]+", "", low)
+    return ATTR_TO_CHANNEL.get(norm)
+
+
+# ==============================================================================
+# 2. BUILT-IN OSC 1.0 UDP CLIENT
+# ==============================================================================
+
+def _osc_pad_string(s: str) -> bytes:
+    raw = s.encode("utf-8") + b"\x00"
+    pad = (4 - (len(raw) % 4)) % 4
+    return raw + (b"\x00" * pad)
+
+
+def encode_osc_message(address: str, value) -> bytes:
+    addr_bytes = _osc_pad_string(address)
+    if isinstance(value, bool):
+        tag = ",T" if value else ",F"
+        return addr_bytes + _osc_pad_string(tag)
+    elif isinstance(value, int):
+        return addr_bytes + _osc_pad_string(",i") + struct.pack(">i", value)
+    elif isinstance(value, float):
+        return addr_bytes + _osc_pad_string(",f") + struct.pack(">f", float(value))
+    else:
+        raise TypeError(f"Unsupported OSC type: {type(value)}")
+
+
+def encode_osc_bundle(messages: List[Tuple[str, object]], timetag: int = 1) -> bytes:
+    out = bytearray(_osc_pad_string("#bundle"))
+    out.extend(struct.pack(">Q", timetag))
+    for addr, val in messages:
+        msg_bytes = encode_osc_message(addr, val)
+        out.extend(struct.pack(">i", len(msg_bytes)))
+        out.extend(msg_bytes)
+    return bytes(out)
+
+
+class MinitoOSCClient:
+    def __init__(self, host: str = "127.0.0.1", port: int = 9000):
+        self.host = host
+        self.port = port
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def set_target(self, host: str, port: int) -> None:
+        self.host = host
+        self.port = int(port)
+
+    def send_message(self, address: str, value) -> None:
+        pkt = encode_osc_message(address, value)
+        self.sock.sendto(pkt, (self.host, self.port))
+
+    def send_bundle(self, messages: List[Tuple[str, object]]) -> None:
+        if not messages:
+            return
+        chunk_size = 32
+        for i in range(0, len(messages), chunk_size):
+            pkt = encode_osc_bundle(messages[i : i + chunk_size])
+            self.sock.sendto(pkt, (self.host, self.port))
+
+
+# ==============================================================================
+# 3. KEYFRAME CURVE & HERMITE INTERPOLATOR
+# ==============================================================================
+
+@dataclass
+class Keyframe:
+    time: float
+    value: float
+    in_slope: float = 0.0
+    out_slope: float = 0.0
+
+
+@dataclass
+class AnimCurve:
+    channel_id: int
+    attribute: str
+    keyframes: List[Keyframe] = field(default_factory=list)
+
+    def evaluate(self, t: float) -> float:
+        if not self.keyframes:
+            return 0.0
+        if t <= self.keyframes[0].time:
+            return max(-1.0, min(1.0, self.keyframes[0].value))
+        if t >= self.keyframes[-1].time:
+            return max(-1.0, min(1.0, self.keyframes[-1].value))
+
+        lo, hi = 0, len(self.keyframes) - 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if self.keyframes[mid].time < t:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+
+        k0 = self.keyframes[max(0, lo - 1)]
+        k1 = self.keyframes[min(len(self.keyframes) - 1, lo)]
+        dt = k1.time - k0.time
+        if dt <= 1e-6:
+            return max(-1.0, min(1.0, k0.value))
+
+        if math.isinf(k0.out_slope) or math.isinf(k1.in_slope):
+            return max(-1.0, min(1.0, k0.value))
+
+        u = (t - k0.time) / dt
+        u2 = u * u
+        u3 = u2 * u
+        h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+        h10 = u3 - 2.0 * u2 + u
+        h01 = -2.0 * u3 + 3.0 * u2
+        h11 = u3 - u2
+
+        val = (
+            h00 * k0.value
+            + h10 * dt * k0.out_slope
+            + h01 * k1.value
+            + h11 * dt * k1.in_slope
+        )
+        return max(-1.0, min(1.0, val))
+
+
+@dataclass
+class ParsedAnimation:
+    name: str
+    duration: float
+    sample_rate: float
+    curves: Dict[int, AnimCurve]  # channel_id (1..93) -> AnimCurve
+    source_format: str = "Humanoid YAML"
+
+    def sample_all(self, t: float) -> Dict[int, float]:
+        result: Dict[int, float] = {}
+        for ch_id, curve in self.curves.items():
+            result[ch_id] = curve.evaluate(t)
+        return result
+
+
+# ==============================================================================
+# 4. ROOT QUATERNION (YXZ) & HEIGHT DECOMPOSITION + BOOTH .ANIM PARSER
+# ==============================================================================
+
+def _parse_float(val_str: str, default: float = 0.0) -> float:
+    val_str = val_str.strip().rstrip(",")
+    if val_str in ("Infinity", "inf", ".inf", "+Infinity"):
+        return float("inf")
+    if val_str in ("-Infinity", "-inf", "-.inf"):
+        return float("-inf")
+    try:
+        v = float(val_str)
+        return default if math.isnan(v) else v
+    except ValueError:
+        return default
+
+
+def _decompose_root_quat_to_yxz_deg(x: float, y: float, z: float, w: float) -> Tuple[float, float, float]:
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    if norm > 1e-8:
+        x, y, z, w = x / norm, y / norm, z / norm, w / norm
+    else:
+        return (0.0, 0.0, 0.0)
+
+    if w < 0.0:
+        x, y, z, w = -x, -y, -z, -w
+
+    sin_p = 2.0 * (w * x - y * z)
+
+    if abs(sin_p) < 0.9999:
+        pitch_x = math.asin(max(-1.0, min(1.0, sin_p)))
+        yaw_y = math.atan2(2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y))
+        roll_z = math.atan2(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z))
+    else:
+        pitch_x = math.copysign(math.pi / 2.0, sin_p)
+        roll_z = 0.0
+        yaw_y = math.atan2(2.0 * (w * y - x * z), 1.0 - 2.0 * (y * y + z * z))
+
+    return (math.degrees(pitch_x), math.degrees(yaw_y), math.degrees(roll_z))
+
+
+def _norm_root_height_offset(root_t_y: float) -> float:
+    delta_y = root_t_y - STANDING_HIP_HEIGHT_NORM
+    return max(-1.0, min(1.0, delta_y / MAX_HEIGHT_OFFSET_METERS))
+
+
+def _inject_root_quat_and_height_curves(
+    raw_root_curves: Dict[str, List[Keyframe]],
+    curves_out: Dict[int, AnimCurve],
+) -> None:
+    if "RootT.y" in raw_root_curves and raw_root_curves["RootT.y"]:
+        kfs_y = [
+            Keyframe(time=k.time, value=_norm_root_height_offset(k.value), in_slope=0.0, out_slope=0.0)
+            for k in raw_root_curves["RootT.y"]
+        ]
+        curves_out[CHANNEL_ROOT_HEIGHT] = AnimCurve(
+            channel_id=CHANNEL_ROOT_HEIGHT,
+            attribute="RootHeight",
+            keyframes=kfs_y,
+        )
+
+    if all(k in raw_root_curves and raw_root_curves[k] for k in ("RootQ.x", "RootQ.y", "RootQ.z", "RootQ.w")):
+        cx = AnimCurve(channel_id=0, attribute="RootQ.x", keyframes=raw_root_curves["RootQ.x"])
+        cy = AnimCurve(channel_id=0, attribute="RootQ.y", keyframes=raw_root_curves["RootQ.y"])
+        cz = AnimCurve(channel_id=0, attribute="RootQ.z", keyframes=raw_root_curves["RootQ.z"])
+        cw = AnimCurve(channel_id=0, attribute="RootQ.w", keyframes=raw_root_curves["RootQ.w"])
+
+        all_times = sorted(
+            {
+                round(k.time, 5)
+                for c in (cx, cy, cz, cw)
+                for k in c.keyframes
+            }
+        )
+        if not all_times:
+            all_times = [0.0]
+
+        pitch_kfs: List[Keyframe] = []
+        roll_kfs: List[Keyframe] = []
+        yaw_kfs: List[Keyframe] = []
+
+        for t_val in all_times:
+            qx = cx.evaluate(t_val)
+            qy = cy.evaluate(t_val)
+            qz = cz.evaluate(t_val)
+            qw = cw.evaluate(t_val)
+            pitch_deg, yaw_deg, roll_deg = _decompose_root_quat_to_yxz_deg(qx, qy, qz, qw)
+            pitch_kfs.append(Keyframe(time=t_val, value=max(-1.0, min(1.0, pitch_deg / 180.0))))
+            roll_kfs.append(Keyframe(time=t_val, value=max(-1.0, min(1.0, roll_deg / 180.0))))
+            yaw_kfs.append(Keyframe(time=t_val, value=max(-1.0, min(1.0, yaw_deg / 180.0))))
+
+        curves_out[CHANNEL_ROOT_PITCH] = AnimCurve(
+            channel_id=CHANNEL_ROOT_PITCH, attribute="RootPitch", keyframes=pitch_kfs
+        )
+        curves_out[CHANNEL_ROOT_ROLL] = AnimCurve(
+            channel_id=CHANNEL_ROOT_ROLL, attribute="RootRoll", keyframes=roll_kfs
+        )
+        curves_out[CHANNEL_ROOT_YAW] = AnimCurve(
+            channel_id=CHANNEL_ROOT_YAW, attribute="RootYaw", keyframes=yaw_kfs
+        )
+
+
+def _quat_to_euler_deg(x: float, y: float, z: float, w: float) -> Tuple[float, float, float]:
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    if norm > 1e-8:
+        x, y, z, w = x / norm, y / norm, z / norm, w / norm
+
+    sinr_cosp = 2.0 * (w * x + y * z)
+    cosr_cosp = 1.0 - 2.0 * (x * x + y * y)
+    rx = math.atan2(sinr_cosp, cosr_cosp)
+
+    sinp = 2.0 * (w * y - z * x)
+    if abs(sinp) >= 1.0:
+        ry = math.copysign(math.pi / 2.0, sinp)
+    else:
+        ry = math.asin(sinp)
+
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    rz = math.atan2(siny_cosp, cosy_cosp)
+
+    return (math.degrees(rx), math.degrees(ry), math.degrees(rz))
+
+
+def _wrap_deg(angle: float) -> float:
+    return (angle + 180.0) % 360.0 - 180.0
+
+
+BONE_TRANSFORM_TO_UNITY_MUSCLE: List[Tuple[re.Pattern, Dict[str, Tuple[int, float]]]] = [
+    (re.compile(r"^(j_bip_c_)?upper_?chest$"), {"x": (6, 25.0), "z": (7, 25.0), "y": (8, 25.0)}),
+    (re.compile(r"^(j_bip_c_)?chest$|^spine2$|^spine_02$"), {"x": (3, 35.0), "z": (4, 35.0), "y": (5, 35.0)}),
+    (re.compile(r"^(j_bip_c_)?spine$|^spine1$|^spine_01$"), {"x": (0, 35.0), "z": (1, 35.0), "y": (2, 35.0)}),
+    (re.compile(r"^(j_bip_c_)?neck$"), {"x": (9, 35.0), "z": (10, 35.0), "y": (11, 35.0)}),
+    (re.compile(r"^(j_bip_c_)?head$"), {"x": (12, 40.0), "z": (13, 40.0), "y": (14, 45.0)}),
+
+    (re.compile(r"^(j_bip_l_)?(upper_?leg|thigh)[._]?l?$|^[l][._](upper_?leg|thigh)$"), {"x": (21, 70.0), "z": (22, 50.0), "y": (23, 50.0)}),
+    (re.compile(r"^(j_bip_l_)?(lower_?leg|calf|shin|knee)[._]?l?$|^[l][._](lower_?leg|calf|shin|knee)$"), {"x": (24, 80.0), "y": (25, 45.0)}),
+    (re.compile(r"^(j_bip_l_)?(foot|ankle)[._]?l?$|^[l][._](foot|ankle)$"), {"x": (26, 45.0), "z": (27, 30.0)}),
+    (re.compile(r"^(j_bip_l_)?(toe|toes|toebase)[._]?l?$|^[l][._](toe|toes|toebase)$"), {"x": (28, 45.0)}),
+
+    (re.compile(r"^(j_bip_r_)?(upper_?leg|thigh)[._]?r?$|^[r][._](upper_?leg|thigh)$"), {"x": (29, 70.0), "z": (30, 50.0), "y": (31, 50.0)}),
+    (re.compile(r"^(j_bip_r_)?(lower_?leg|calf|shin|knee)[._]?r?$|^[r][._](lower_?leg|calf|shin|knee)$"), {"x": (32, 80.0), "y": (33, 45.0)}),
+    (re.compile(r"^(j_bip_r_)?(foot|ankle)[._]?r?$|^[r][._](foot|ankle)$"), {"x": (34, 45.0), "z": (35, 30.0)}),
+    (re.compile(r"^(j_bip_r_)?(toe|toes|toebase)[._]?r?$|^[r][._](toe|toes|toebase)$"), {"x": (36, 45.0)}),
+
+    (re.compile(r"^(j_bip_l_)?(shoulder|clavicle)[._]?l?$|^[l][._](shoulder|clavicle)$"), {"z": (37, 30.0), "y": (38, 30.0)}),
+    (re.compile(r"^(j_bip_l_)?(upper_?arm|arm)[._]?l?$|^[l][._](upper_?arm|arm)$"), {"z": (39, 90.0), "y": (40, 90.0), "x": (41, 90.0)}),
+    (re.compile(r"^(j_bip_l_)?(lower_?arm|forearm|elbow)[._]?l?$|^[l][._](lower_?arm|forearm|elbow)$"), {"z": (42, 80.0), "x": (43, 80.0)}),
+    (re.compile(r"^(j_bip_l_)?(hand|wrist)[._]?l?$|^[l][._](hand|wrist)$"), {"z": (44, 60.0), "y": (45, 40.0)}),
+
+    (re.compile(r"^(j_bip_r_)?(shoulder|clavicle)[._]?r?$|^[r][._](shoulder|clavicle)$"), {"z": (46, 30.0), "y": (47, 30.0)}),
+    (re.compile(r"^(j_bip_r_)?(upper_?arm|arm)[._]?r?$|^[r][._](upper_?arm|arm)$"), {"z": (48, 90.0), "y": (49, 90.0), "x": (50, 90.0)}),
+    (re.compile(r"^(j_bip_r_)?(lower_?arm|forearm|elbow)[._]?r?$|^[r][._](lower_?arm|forearm|elbow)$"), {"z": (51, 80.0), "x": (52, 80.0)}),
+    (re.compile(r"^(j_bip_r_)?(hand|wrist)[._]?r?$|^[r][._](hand|wrist)$"), {"z": (53, 60.0), "y": (54, 40.0)}),
+]
+
+
+def _is_hips_bone_path(path: str) -> bool:
+    if not path:
+        return False
+    leaf = path.strip().split("/")[-1].lower()
+    leaf_clean = re.sub(r"[\s\-]+", "_", leaf)
+    return bool(re.search(r"^(j_bip_c_)?(hips|pelvis|root)$", leaf_clean))
+
+
+def _resolve_generic_bone_path(path: str) -> Dict[str, Tuple[int, float]]:
+    if not path:
+        return {}
+    leaf = path.strip().split("/")[-1].lower()
+    leaf_clean = re.sub(r"[\s\-]+", "_", leaf)
+
+    if _is_hips_bone_path(path):
+        return {
+            "x": (CHANNEL_ROOT_PITCH, 180.0),
+            "z": (CHANNEL_ROOT_ROLL, 180.0),
+            "y": (CHANNEL_ROOT_YAW, 180.0),
+        }
+
+    side_idx = None
+    path_low = path.lower()
+    if any(tok in path_low for tok in ("left", "_l", ".l", "l_", "l.")):
+        side_idx = 0
+    elif any(tok in path_low for tok in ("right", "_r", ".r", "r_", "r.")):
+        side_idx = 1
+
+    if side_idx is not None:
+        finger_map = {
+            "thumb": 0,
+            "index": 1,
+            "middle": 2,
+            "ring": 3,
+            "little": 4,
+            "pinky": 4,
+        }
+        for f_key, f_offset in finger_map.items():
+            if f_key in leaf_clean:
+                seg = 1
+                if any(k in leaf_clean for k in ("3", "distal", "tip")):
+                    seg = 3
+                elif any(k in leaf_clean for k in ("2", "intermediate", "middle_2", "mid")):
+                    seg = 2
+                else:
+                    seg = 1
+
+                base_u_idx = 55 + (side_idx * 20) + (f_offset * 4)
+                if seg == 1:
+                    ch_stretch = UNITY_IDX_TO_CHANNEL[base_u_idx + 0]
+                    ch_spread = UNITY_IDX_TO_CHANNEL[base_u_idx + 1]
+                    return {"z": (ch_stretch, 75.0), "x": (ch_stretch, 75.0), "y": (ch_spread, 30.0)}
+                elif seg == 2:
+                    ch_stretch = UNITY_IDX_TO_CHANNEL[base_u_idx + 2]
+                    return {"z": (ch_stretch, 75.0), "x": (ch_stretch, 75.0)}
+                else:
+                    ch_stretch = UNITY_IDX_TO_CHANNEL[base_u_idx + 3]
+                    return {"z": (ch_stretch, 75.0), "x": (ch_stretch, 75.0)}
+
+    for pattern, axis_to_u_idx in BONE_TRANSFORM_TO_UNITY_MUSCLE:
+        if pattern.search(leaf_clean):
+            out: Dict[str, Tuple[int, float]] = {}
+            for ax, (u_idx, deg_scale) in axis_to_u_idx.items():
+                if u_idx in UNITY_IDX_TO_CHANNEL:
+                    out[ax] = (UNITY_IDX_TO_CHANNEL[u_idx], deg_scale)
+            return out
+
+    return {}
+
+
+def _extract_yaml_section(text: str, section_name: str) -> str:
+    pattern = re.compile(
+        rf"^  {re.escape(section_name)}:\s*\n(.*?)(?=^  [a-zA-Z0-9_]+:|\Z)",
+        re.MULTILINE | re.DOTALL,
+    )
+    m = pattern.search(text)
+    return m.group(1) if m else ""
+
+
+ROOT_ATTR_ALIASES: Dict[str, str] = {
+    "roott.y": "RootT.y",
+    "animator.roott.y": "RootT.y",
+    "motiont.y": "RootT.y",
+    "rootq.x": "RootQ.x",
+    "rootq.y": "RootQ.y",
+    "rootq.z": "RootQ.z",
+    "rootq.w": "RootQ.w",
+    "animator.rootq.x": "RootQ.x",
+    "animator.rootq.y": "RootQ.y",
+    "animator.rootq.z": "RootQ.z",
+    "animator.rootq.w": "RootQ.w",
+    "motionq.x": "RootQ.x",
+    "motionq.y": "RootQ.y",
+    "motionq.z": "RootQ.z",
+    "motionq.w": "RootQ.w",
+}
+
+
+def _parse_float_or_editor_curves_section(
+    section_text: str,
+    curves_out: Dict[int, AnimCurve],
+    raw_root_curves: Dict[str, List[Keyframe]],
+) -> float:
+    max_time = 0.0
+    if not section_text.strip():
+        return max_time
+
+    entries = re.split(r"(?m)^  -\s+", section_text)
+
+    kf_multiline_re = re.compile(
+        r"time:\s*([^\s\n,}]+)\s*\n"
+        r"\s*value:\s*([^\s\n,}]+)"
+        r"(?:\s*\n\s*inSlope:\s*([^\s\n,}]+))?"
+        r"(?:\s*\n\s*outSlope:\s*([^\s\n,}]+))?",
+        re.DOTALL,
+    )
+    kf_inline_re = re.compile(
+        r"\{\s*(?:serializedVersion:\s*\d+\s*,\s*)?"
+        r"time:\s*([^,}]+)\s*,\s*value:\s*([^,}]+)"
+        r"(?:\s*,\s*inSlope:\s*([^,}]+))?"
+        r"(?:\s*,\s*outSlope:\s*([^,}]+))?",
+    )
+
+    for entry in entries:
+        if not entry.strip():
+            continue
+
+        attr_m = re.search(r"^\s*attribute:\s*(.+)$", entry, re.MULTILINE)
+        path_m = re.search(r"^\s*path:\s*(.*)$", entry, re.MULTILINE)
+        if not attr_m:
+            continue
+
+        raw_attr = attr_m.group(1).strip().strip("'\"")
+        raw_path = path_m.group(1).strip().strip("'\"") if path_m else ""
+
+        root_canonical = ROOT_ATTR_ALIASES.get(raw_attr.lower())
+        if not root_canonical and _is_hips_bone_path(raw_path):
+            low_attr = raw_attr.lower()
+            if low_attr in ("m_localposition.y", "localposition.y"):
+                root_canonical = "RootT.y"
+            elif low_attr.endswith("localrotation.x"):
+                root_canonical = "RootQ.x"
+            elif low_attr.endswith("localrotation.y"):
+                root_canonical = "RootQ.y"
+            elif low_attr.endswith("localrotation.z"):
+                root_canonical = "RootQ.z"
+            elif low_attr.endswith("localrotation.w"):
+                root_canonical = "RootQ.w"
+
+        ch_id = resolve_muscle_channel_by_attr(raw_attr) if not root_canonical else None
+        scale_div = 1.0
+
+        if ch_id is None and not root_canonical and ("Euler" in raw_attr or "localEuler" in raw_attr) and raw_path:
+            axis = raw_attr.split(".")[-1].lower()
+            axis_map = _resolve_generic_bone_path(raw_path)
+            if axis in axis_map:
+                ch_id, scale_div = axis_map[axis]
+
+        if ch_id is None and not root_canonical:
+            continue
+
+        kfs: List[Keyframe] = []
+        for km in kf_multiline_re.finditer(entry):
+            t_val = _parse_float(km.group(1), 0.0)
+            v_val = _parse_float(km.group(2), 0.0)
+            if scale_div != 1.0:
+                v_val = _wrap_deg(v_val) / scale_div
+            in_s = _parse_float(km.group(3) or "0", 0.0) / scale_div
+            out_s = _parse_float(km.group(4) or "0", 0.0) / scale_div
+            kfs.append(Keyframe(time=t_val, value=v_val, in_slope=in_s, out_slope=out_s))
+            if t_val > max_time:
+                max_time = t_val
+
+        if not kfs:
+            for km in kf_inline_re.finditer(entry):
+                t_val = _parse_float(km.group(1), 0.0)
+                v_val = _parse_float(km.group(2), 0.0)
+                if scale_div != 1.0:
+                    v_val = _wrap_deg(v_val) / scale_div
+                in_s = _parse_float(km.group(3) or "0", 0.0) / scale_div
+                out_s = _parse_float(km.group(4) or "0", 0.0) / scale_div
+                kfs.append(Keyframe(time=t_val, value=v_val, in_slope=in_s, out_slope=out_s))
+                if t_val > max_time:
+                    max_time = t_val
+
+        if kfs:
+            kfs.sort(key=lambda k: k.time)
+            if root_canonical:
+                raw_root_curves[root_canonical] = kfs
+            elif ch_id is not None:
+                curves_out[ch_id] = AnimCurve(channel_id=ch_id, attribute=raw_attr, keyframes=kfs)
+
+    return max_time
+
+
+def _parse_muscle_clip_baked_data(
+    text: str,
+    sample_rate: float,
+    curves_out: Dict[int, AnimCurve],
+    raw_root_curves: Dict[str, List[Keyframe]],
+) -> float:
+    max_time = 0.0
+    binding_section = _extract_yaml_section(text, "m_ClipBindingConstant")
+    muscle_section = _extract_yaml_section(text, "m_MuscleClip")
+    if not muscle_section:
+        return max_time
+
+    raw_bindings: List[Tuple[int, int, int, int]] = []
+    if binding_section:
+        gb_entries = re.split(r"(?m)^    -\s+", binding_section)
+        for gb in gb_entries[1:]:
+            type_m = re.search(r"typeID:\s*(\d+)", gb)
+            custom_m = re.search(r"customType:\s*(\d+)", gb)
+            attr_m = re.search(r"attribute:\s*(\d+)", gb)
+            is_pptr_m = re.search(r"isPPtrCurve:\s*(\d+)", gb)
+
+            type_id = int(type_m.group(1)) if type_m else 0
+            custom_type = int(custom_m.group(1)) if custom_m else 0
+            attr_id = int(attr_m.group(1)) if attr_m else -1
+            is_pptr = int(is_pptr_m.group(1)) if is_pptr_m else 0
+            raw_bindings.append((type_id, custom_type, attr_id, is_pptr))
+
+    binding_targets: List[Optional[object]] = []
+    root_attr_map = {
+        1: "RootT.y",
+        3: "RootQ.x",
+        4: "RootQ.y",
+        5: "RootQ.z",
+        6: "RootQ.w",
+    }
+
+    for type_id, custom_type, attr_id, is_pptr in raw_bindings:
+        if is_pptr != 0:
+            continue
+        if type_id == 4:
+            num_floats = 4 if attr_id == 2 else 3
+            binding_targets.extend([None] * num_floats)
+        elif type_id == 95 and custom_type == 8:
+            if attr_id in root_attr_map:
+                binding_targets.append(root_attr_map[attr_id])
+            elif 7 <= attr_id <= 101:
+                u_idx = attr_id - 7
+                binding_targets.append(UNITY_IDX_TO_CHANNEL.get(u_idx))
+            else:
+                binding_targets.append(None)
+        else:
+            binding_targets.append(None)
+
+    streamed_curve_count = 0
+    sc_m = re.search(r"m_StreamedClip:.*?curveCount:\s*(\d+)", muscle_section, re.DOTALL)
+    if sc_m:
+        streamed_curve_count = int(sc_m.group(1))
+
+    dense_frame_count = 0
+    dense_curve_count = 0
+    dense_sample_rate = sample_rate
+    dense_begin_time = 0.0
+    dense_samples: List[float] = []
+
+    dc_m = re.search(
+        r"m_DenseClip:\s*\n"
+        r"\s*m_FrameCount:\s*(\d+)\s*\n"
+        r"\s*m_CurveCount:\s*(\d+)\s*\n"
+        r"\s*m_SampleRate:\s*([0-9.eE+-]+)\s*\n"
+        r"\s*m_BeginTime:\s*([0-9.eE+-]+)\s*\n"
+        r"\s*m_SampleArray:\s*\[(.*?)\]",
+        muscle_section,
+        re.DOTALL,
+    )
+    if dc_m:
+        dense_frame_count = int(dc_m.group(1))
+        dense_curve_count = int(dc_m.group(2))
+        dense_sample_rate = _parse_float(dc_m.group(3), sample_rate)
+        dense_begin_time = _parse_float(dc_m.group(4), 0.0)
+        raw_arr = dc_m.group(5).strip()
+        if raw_arr:
+            dense_samples = [_parse_float(x, 0.0) for x in raw_arr.split(",") if x.strip()]
+
+    constant_data: List[float] = []
+    cc_m = re.search(r"m_ConstantClip:\s*\n\s*data:\s*\[(.*?)\]", muscle_section, re.DOTALL)
+    if cc_m:
+        raw_cc = cc_m.group(1).strip()
+        if raw_cc:
+            constant_data = [_parse_float(x, 0.0) for x in raw_cc.split(",") if x.strip()]
+
+    total_curves = streamed_curve_count + dense_curve_count + len(constant_data)
+    if not binding_targets and total_curves > 0:
+        root_slots: List[Optional[object]] = [None, "RootT.y", None, "RootQ.x", "RootQ.y", "RootQ.z", "RootQ.w"]
+        if total_curves >= 102:
+            binding_targets = root_slots + [UNITY_IDX_TO_CHANNEL.get(i) for i in range(95)] + [None] * max(0, total_curves - 102)
+        elif total_curves >= 95:
+            binding_targets = [UNITY_IDX_TO_CHANNEL.get(i) for i in range(95)]
+
+    if dense_frame_count > 0 and dense_curve_count > 0 and dense_samples:
+        dt = 1.0 / max(1.0, dense_sample_rate)
+        for c_idx in range(dense_curve_count):
+            global_curve_idx = streamed_curve_count + c_idx
+            if global_curve_idx >= len(binding_targets):
+                break
+            target = binding_targets[global_curve_idx]
+            if target is None:
+                continue
+            kfs: List[Keyframe] = []
+            for f_idx in range(dense_frame_count):
+                sample_pos = f_idx * dense_curve_count + c_idx
+                if sample_pos < len(dense_samples):
+                    t_val = dense_begin_time + f_idx * dt
+                    val = dense_samples[sample_pos]
+                    kfs.append(Keyframe(time=t_val, value=val, in_slope=0.0, out_slope=0.0))
+                    if t_val > max_time:
+                        max_time = t_val
+            if kfs:
+                if isinstance(target, int) and target not in curves_out:
+                    curves_out[target] = AnimCurve(
+                        channel_id=target,
+                        attribute=MUSCLE_TABLE[target - 1].human_name,
+                        keyframes=kfs,
+                    )
+                elif isinstance(target, str) and target not in raw_root_curves:
+                    raw_root_curves[target] = kfs
+
+    if constant_data:
+        const_start_idx = streamed_curve_count + dense_curve_count
+        for c_offset, val in enumerate(constant_data):
+            global_curve_idx = const_start_idx + c_offset
+            if global_curve_idx >= len(binding_targets):
+                break
+            target = binding_targets[global_curve_idx]
+            if target is None:
+                continue
+            if isinstance(target, int) and target not in curves_out:
+                curves_out[target] = AnimCurve(
+                    channel_id=target,
+                    attribute=MUSCLE_TABLE[target - 1].human_name,
+                    keyframes=[Keyframe(time=0.0, value=val, in_slope=0.0, out_slope=0.0)],
+                )
+            elif isinstance(target, str) and target not in raw_root_curves:
+                raw_root_curves[target] = [Keyframe(time=0.0, value=val, in_slope=0.0, out_slope=0.0)]
+
+    if streamed_curve_count > 0:
+        sc_data_m = re.search(r"m_StreamedClip:\s*\n\s*data:\s*\[(.*?)\]", muscle_section, re.DOTALL)
+        if sc_data_m and sc_data_m.group(1).strip():
+            words = [int(x.strip()) & 0xFFFFFFFF for x in sc_data_m.group(1).split(",") if x.strip()]
+            idx = 0
+            n_words = len(words)
+            while idx + 2 <= n_words:
+                time_bits = words[idx]
+                frame_time = struct.unpack("<f", struct.pack("<I", time_bits))[0]
+                count = words[idx + 1]
+                idx += 2
+                if count > 500 or idx + (count * 5) > n_words:
+                    break
+                is_valid_time = (not math.isnan(frame_time)) and (frame_time <= 10000.0)
+                t_clamped = 0.0 if frame_time < 0.0 else frame_time
+                for _ in range(count):
+                    c_index = words[idx]
+                    val = struct.unpack("<f", struct.pack("<I", words[idx + 4]))[0]
+                    idx += 5
+                    if is_valid_time and 0 <= c_index < len(binding_targets):
+                        target = binding_targets[c_index]
+                        if isinstance(target, int) and not math.isnan(val) and abs(val) <= 2.5:
+                            if target not in curves_out:
+                                curves_out[target] = AnimCurve(
+                                    channel_id=target,
+                                    attribute=MUSCLE_TABLE[target - 1].human_name,
+                                    keyframes=[],
+                                )
+                            curves_out[target].keyframes.append(
+                                Keyframe(time=t_clamped, value=val, in_slope=0.0, out_slope=0.0)
+                            )
+                            if t_clamped > max_time:
+                                max_time = t_clamped
+                        elif isinstance(target, str) and not math.isnan(val) and abs(val) <= 10.0:
+                            raw_root_curves.setdefault(target, []).append(
+                                Keyframe(time=t_clamped, value=val, in_slope=0.0, out_slope=0.0)
+                            )
+
+    startx_block_m = re.search(r"m_StartX:\s*\n\s*t:\s*\{([^}]+)\}\s*\n\s*q:\s*\{([^}]+)\}", muscle_section, re.DOTALL)
+    if startx_block_m:
+        t_inner = startx_block_m.group(1)
+        q_inner = startx_block_m.group(2)
+        ty_m = re.search(r"y:\s*([^,\s}]+)", t_inner)
+        qx_m = re.search(r"x:\s*([^,\s}]+)", q_inner)
+        qy_m = re.search(r"y:\s*([^,\s}]+)", q_inner)
+        qz_m = re.search(r"z:\s*([^,\s}]+)", q_inner)
+        qw_m = re.search(r"w:\s*([^,\s}]+)", q_inner)
+
+        if ty_m and "RootT.y" not in raw_root_curves:
+            ty = _parse_float(ty_m.group(1), STANDING_HIP_HEIGHT_NORM)
+            if abs(ty - STANDING_HIP_HEIGHT_NORM) > 0.02:
+                raw_root_curves["RootT.y"] = [Keyframe(time=0.0, value=ty)]
+
+        if qx_m and qy_m and qz_m and qw_m and "RootQ.w" not in raw_root_curves:
+            qx = _parse_float(qx_m.group(1), 0.0)
+            qy = _parse_float(qy_m.group(1), 0.0)
+            qz = _parse_float(qz_m.group(1), 0.0)
+            qw = _parse_float(qw_m.group(1), 1.0)
+            if (qx * qx + qy * qy + qz * qz + qw * qw) > 0.1:
+                raw_root_curves["RootQ.x"] = [Keyframe(time=0.0, value=qx)]
+                raw_root_curves["RootQ.y"] = [Keyframe(time=0.0, value=qy)]
+                raw_root_curves["RootQ.z"] = [Keyframe(time=0.0, value=qz)]
+                raw_root_curves["RootQ.w"] = [Keyframe(time=0.0, value=qw)]
+
+    return max_time
+
+
+def _parse_rotation_and_euler_curves(
+    text: str,
+    curves_out: Dict[int, AnimCurve],
+) -> float:
+    max_time = 0.0
+
+    pos_section = _extract_yaml_section(text, "m_PositionCurves")
+    if pos_section.strip() and CHANNEL_ROOT_HEIGHT not in curves_out:
+        entries = re.split(r"(?m)^  -\s+", pos_section)
+        vec3_kf_re = re.compile(
+            r"time:\s*([^\s\n,}]+)\s*\n"
+            r"\s*value:\s*\{\s*x:\s*([^,}]+),\s*y:\s*([^,}]+),\s*z:\s*([^}]+)\}",
+            re.DOTALL,
+        )
+        for entry in entries:
+            path_m = re.search(r"^\s*path:\s*(.+)$", entry, re.MULTILINE)
+            if not path_m or not _is_hips_bone_path(path_m.group(1).strip().strip("'\"")):
+                continue
+            y_kfs: List[Keyframe] = []
+            for km in vec3_kf_re.finditer(entry):
+                t_val = _parse_float(km.group(1), 0.0)
+                vy = _parse_float(km.group(3), STANDING_HIP_HEIGHT_NORM)
+                y_kfs.append(Keyframe(time=t_val, value=_norm_root_height_offset(vy)))
+            if y_kfs:
+                curves_out[CHANNEL_ROOT_HEIGHT] = AnimCurve(
+                    channel_id=CHANNEL_ROOT_HEIGHT, attribute="RootHeight", keyframes=y_kfs
+                )
+
+    euler_section = _extract_yaml_section(text, "m_EulerCurves")
+    if euler_section.strip():
+        entries = re.split(r"(?m)^  -\s+", euler_section)
+        vec3_kf_re = re.compile(
+            r"time:\s*([^\s\n,}]+)\s*\n"
+            r"\s*value:\s*\{\s*x:\s*([^,}]+),\s*y:\s*([^,}]+),\s*z:\s*([^}]+)\}",
+            re.DOTALL,
+        )
+        for entry in entries:
+            path_m = re.search(r"^\s*path:\s*(.+)$", entry, re.MULTILINE)
+            if not path_m:
+                continue
+            raw_path = path_m.group(1).strip().strip("'\"")
+            axis_map = _resolve_generic_bone_path(raw_path)
+            if not axis_map:
+                continue
+
+            axis_kfs: Dict[str, List[Keyframe]] = {"x": [], "y": [], "z": []}
+            for km in vec3_kf_re.finditer(entry):
+                t_val = _parse_float(km.group(1), 0.0)
+                vx = _wrap_deg(_parse_float(km.group(2), 0.0))
+                vy = _wrap_deg(_parse_float(km.group(3), 0.0))
+                vz = _wrap_deg(_parse_float(km.group(4), 0.0))
+                axis_kfs["x"].append(Keyframe(time=t_val, value=vx))
+                axis_kfs["y"].append(Keyframe(time=t_val, value=vy))
+                axis_kfs["z"].append(Keyframe(time=t_val, value=vz))
+                if t_val > max_time:
+                    max_time = t_val
+
+            for ax, (ch_id, deg_scale) in axis_map.items():
+                if ch_id not in curves_out and axis_kfs[ax]:
+                    scaled = [
+                        Keyframe(time=k.time, value=max(-1.0, min(1.0, k.value / deg_scale)))
+                        for k in axis_kfs[ax]
+                    ]
+                    curves_out[ch_id] = AnimCurve(
+                        channel_id=ch_id,
+                        attribute=MUSCLE_TABLE[ch_id - 1].human_name,
+                        keyframes=scaled,
+                    )
+
+    rot_section = _extract_yaml_section(text, "m_RotationCurves")
+    if rot_section.strip():
+        entries = re.split(r"(?m)^  -\s+", rot_section)
+        quat_kf_re = re.compile(
+            r"time:\s*([^\s\n,}]+)\s*\n"
+            r"\s*value:\s*\{\s*x:\s*([^,}]+),\s*y:\s*([^,}]+),\s*z:\s*([^,}]+),\s*w:\s*([^}]+)\}",
+            re.DOTALL,
+        )
+        for entry in entries:
+            path_m = re.search(r"^\s*path:\s*(.+)$", entry, re.MULTILINE)
+            if not path_m:
+                continue
+            raw_path = path_m.group(1).strip().strip("'\"")
+            axis_map = _resolve_generic_bone_path(raw_path)
+            if not axis_map:
+                continue
+
+            axis_kfs = {"x": [], "y": [], "z": []}
+            for km in quat_kf_re.finditer(entry):
+                t_val = _parse_float(km.group(1), 0.0)
+                qx = _parse_float(km.group(2), 0.0)
+                qy = _parse_float(km.group(3), 0.0)
+                qz = _parse_float(km.group(4), 0.0)
+                qw = _parse_float(km.group(5), 1.0)
+                if _is_hips_bone_path(raw_path):
+                    ex, ey, ez = _decompose_root_quat_to_yxz_deg(qx, qy, qz, qw)
+                else:
+                    ex, ey, ez = _quat_to_euler_deg(qx, qy, qz, qw)
+                axis_kfs["x"].append(Keyframe(time=t_val, value=ex))
+                axis_kfs["y"].append(Keyframe(time=t_val, value=ey))
+                axis_kfs["z"].append(Keyframe(time=t_val, value=ez))
+                if t_val > max_time:
+                    max_time = t_val
+
+            for ax, (ch_id, deg_scale) in axis_map.items():
+                if ch_id not in curves_out and axis_kfs[ax]:
+                    scaled = [
+                        Keyframe(time=k.time, value=max(-1.0, min(1.0, k.value / deg_scale)))
+                        for k in axis_kfs[ax]
+                    ]
+                    curves_out[ch_id] = AnimCurve(
+                        channel_id=ch_id,
+                        attribute=MUSCLE_TABLE[ch_id - 1].human_name,
+                        keyframes=scaled,
+                    )
+
+    return max_time
+
+
+def parse_unity_anim_file(filepath: str) -> ParsedAnimation:
+    with open(filepath, "rb") as bf:
+        raw_bytes = bf.read()
+
+    if raw_bytes[:8].startswith(b"UnityFS") or (b"%YAML" not in raw_bytes[:256] and not raw_bytes.lstrip().startswith(b"{")):
+        raise ValueError(
+            "此 .anim 檔案為 Unity 二進位 (Binary) 序列化格式。\n"
+            "請在 Unity 的 Edit -> Project Settings -> Editor 將 Asset Serialization 設為 Force Text，\n"
+            "或使用 Tools -> Minito_OSCPOSE -> 匯出選取的動作至 AvaterPose 工具轉換。"
+        )
+
+    text = raw_bytes.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
+    raw_root_curves: Dict[str, List[Keyframe]] = {}
+
+    if text.lstrip().startswith("{"):
+        data = json.loads(text)
+        name = data.get("name", os.path.basename(filepath))
+        duration = float(data.get("duration", 1.0))
+        sample_rate = float(data.get("sample_rate", 60.0))
+        curves: Dict[int, AnimCurve] = {}
+        for attr_name, kfs in data.get("curves", {}).items():
+            root_can = ROOT_ATTR_ALIASES.get(attr_name.lower())
+            ch_id = resolve_muscle_channel_by_attr(attr_name) if not root_can else None
+            if not ch_id and not root_can:
+                continue
+            kf_list: List[Keyframe] = []
+            for kf in kfs:
+                if isinstance(kf, (int, float)):
+                    kf_list.append(Keyframe(time=0.0, value=float(kf)))
+                else:
+                    kf_list.append(
+                        Keyframe(
+                            time=float(kf.get("time", 0.0)),
+                            value=float(kf.get("value", 0.0)),
+                            in_slope=float(kf.get("in_slope", 0.0)),
+                            out_slope=float(kf.get("out_slope", 0.0)),
+                        )
+                    )
+            if root_can:
+                raw_root_curves[root_can] = kf_list
+            elif ch_id is not None:
+                curves[ch_id] = AnimCurve(channel_id=ch_id, attribute=attr_name, keyframes=kf_list)
+
+        _inject_root_quat_and_height_curves(raw_root_curves, curves)
+        return ParsedAnimation(
+            name=name,
+            duration=max(0.0167, duration),
+            sample_rate=sample_rate,
+            curves=curves,
+            source_format="JSON Pose",
+        )
+
+    name_match = re.search(r"m_Name:\s*(.+)", text)
+    clip_name = name_match.group(1).strip().strip("'\"") if name_match else os.path.splitext(os.path.basename(filepath))[0]
+
+    sr_match = re.search(r"m_SampleRate:\s*([0-9.]+)", text)
+    sample_rate = float(sr_match.group(1)) if sr_match else 60.0
+
+    curves = {}
+    max_time = 0.0
+    detected_formats: List[str] = []
+
+    float_sec = _extract_yaml_section(text, "m_FloatCurves")
+    editor_sec = _extract_yaml_section(text, "m_EditorCurves")
+    t1 = _parse_float_or_editor_curves_section(float_sec, curves, raw_root_curves)
+    t2 = _parse_float_or_editor_curves_section(editor_sec, curves, raw_root_curves)
+    max_time = max(max_time, t1, t2)
+    if curves:
+        detected_formats.append("Float/EditorCurves")
+
+    before_baked = len(curves)
+    t3 = _parse_muscle_clip_baked_data(text, sample_rate, curves, raw_root_curves)
+    max_time = max(max_time, t3)
+    if len(curves) > before_baked:
+        detected_formats.append("Baked MuscleClip")
+
+    _inject_root_quat_and_height_curves(raw_root_curves, curves)
+
+    before_rot = len(curves)
+    t4 = _parse_rotation_and_euler_curves(text, curves)
+    max_time = max(max_time, t4)
+    if len(curves) > before_rot and "Bone Rotation/Euler" not in detected_formats:
+        detected_formats.append("Bone Rotation/Euler")
+
+    stop_time_match = re.search(r"m_StopTime:\s*([0-9.eE+-]+)", text)
+    if stop_time_match:
+        stop_t = _parse_float(stop_time_match.group(1), 0.0)
+        if 0.0 < stop_t < 3600.0:
+            max_time = max(max_time, stop_t)
+
+    fmt_label = " + ".join(detected_formats) if detected_formats else "Unknown"
+    return ParsedAnimation(
+        name=clip_name,
+        duration=max(0.0167, max_time),
+        sample_rate=sample_rate,
+        curves=curves,
+        source_format=fmt_label,
+    )
+
+
+def create_builtin_demo_animation() -> ParsedAnimation:
+    curves: Dict[int, AnimCurve] = {}
+    duration = 3.0
+
+    demo_specs = [
+        (2, "Spine Left-Right", [(0.0, -0.12), (1.5, 0.12), (3.0, -0.12)]),
+        (15, "Head Turn Left-Right", [(0.0, 0.12), (1.5, -0.12), (3.0, 0.12)]),
+        (16, "Left Upper Leg Front-Back", [(0.0, 0.55), (3.0, 0.55)]),
+        (19, "Left Lower Leg Stretch", [(0.0, 1.0), (3.0, 1.0)]),
+        (24, "Right Upper Leg Front-Back", [(0.0, 0.55), (3.0, 0.55)]),
+        (27, "Right Lower Leg Stretch", [(0.0, 1.0), (3.0, 1.0)]),
+        (34, "Left Arm Down-Up", [(0.0, -0.50), (1.5, -0.45), (3.0, -0.50)]),
+        (37, "Left Forearm Stretch", [(0.0, 0.90), (3.0, 0.90)]),
+        (43, "Right Arm Down-Up", [(0.0, 0.55), (1.5, 0.65), (3.0, 0.55)]),
+        (46, "Right Forearm Stretch", [(0.0, 0.10), (0.75, 0.70), (1.5, 0.10), (2.25, 0.70), (3.0, 0.10)]),
+    ]
+    for ch_id in range(50, 90):
+        m = MUSCLE_TABLE[ch_id - 1]
+        if "Spread" in m.human_name:
+            demo_specs.append((ch_id, m.human_name, [(0.0, 0.0), (3.0, 0.0)]))
+        else:
+            phase = (ch_id - 50) * 0.12
+            demo_specs.append(
+                (
+                    ch_id,
+                    m.human_name,
+                    [
+                        (0.0, 0.25 + math.sin(phase) * 0.45),
+                        (1.5, 0.25 + math.sin(phase + math.pi) * 0.45),
+                        (3.0, 0.25 + math.sin(phase) * 0.45),
+                    ],
+                )
+            )
+
+    for ch_id, attr, pts in demo_specs:
+        kfs = [Keyframe(time=t, value=v, in_slope=0.0, out_slope=0.0) for t, v in pts]
+        curves[ch_id] = AnimCurve(channel_id=ch_id, attribute=attr, keyframes=kfs)
+
+    return ParsedAnimation(
+        name="BuiltIn_Wave_And_Fingers_Demo",
+        duration=duration,
+        sample_rate=60.0,
+        curves=curves,
+        source_format="Built-In Demo",
+    )
+
+
+# ==============================================================================
+# 5. `AvaterPose` DIRECTORY SCANNER, `cover.jpg` RESOLVER & COVER GENERATOR
+# ==============================================================================
+
+@dataclass
+class PoseFileEntry:
+    display_name: str
+    filepath: str
+    category: str
+
+
+@dataclass
+class CategoryInfo:
+    category_name: str
+    folder_path: str
+    entries: List[PoseFileEntry]
+    cover_path: Optional[str] = None
+    is_all_bucket: bool = False
+
+    @property
+    def has_custom_cover(self) -> bool:
+        return bool(self.cover_path and os.path.isfile(self.cover_path))
+
+
+def resolve_category_cover_path(folder_path: str) -> Optional[str]:
+    """
+    Checks `folder_path` for `cover.jpg` first (exact and case-insensitive),
+    and falls back to `cover.jpeg` or `cover.png` if present.
+    Returns `None` when no cover file exists so the UI renders the Folder Image (`資料夾圖片`).
+    """
+    if not folder_path or not os.path.isdir(folder_path):
+        return None
+
+    exact_jpg = os.path.join(folder_path, "cover.jpg")
+    if os.path.isfile(exact_jpg) and os.path.getsize(exact_jpg) > 0:
+        return exact_jpg
+
+    try:
+        files = os.listdir(folder_path)
+    except OSError:
+        return None
+
+    lower_map = {f.lower(): f for f in files}
+    for candidate in ("cover.jpg", "cover.jpeg", "cover.png"):
+        if candidate in lower_map:
+            full = os.path.join(folder_path, lower_map[candidate])
+            if os.path.isfile(full) and os.path.getsize(full) > 0:
+                return full
+
+    return None
+
+
+def get_avaterpose_root_dir() -> str:
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    primary_path = os.path.join(script_dir, "AvaterPose")
+    alt_path = os.path.join(script_dir, "AvatarPose")
+
+    if os.path.isdir(primary_path):
+        _create_sample_avaterpose_library(primary_path)
+        return primary_path
+    if os.path.isdir(alt_path):
+        _create_sample_avaterpose_library(alt_path)
+        return alt_path
+
+    os.makedirs(primary_path, exist_ok=True)
+    _create_sample_avaterpose_library(primary_path)
+    return primary_path
+
+
+def _create_sample_avaterpose_library(root_dir: str) -> None:
+    samples = {
+        "01_Standing_站姿": {
+            "Cute_Peace_Pose.anim": {
+                "RootT.y": 0.95,
+                "RootQ.x": 0.0,
+                "RootQ.y": 0.0,
+                "RootQ.z": 0.0,
+                "RootQ.w": 1.0,
+                "Spine Front-Back": 0.05,
+                "Chest Left-Right": 0.10,
+                "Head Tilt Left-Right": -0.18,
+                "Head Turn Left-Right": 0.12,
+                "Left Upper Leg Front-Back": 0.55,
+                "Left Lower Leg Stretch": 1.00,
+                "Right Upper Leg Front-Back": 0.55,
+                "Right Lower Leg Stretch": 1.00,
+                "Left Arm Down-Up": -0.50,
+                "Left Forearm Stretch": 0.85,
+                "Right Arm Down-Up": 0.35,
+                "Right Arm Front-Back": 0.40,
+                "Right Forearm Stretch": -0.45,
+                "RightHand.Thumb.1 Stretched": -0.5,
+                "RightHand.Thumb.2 Stretched": -0.6,
+                "RightHand.Index.1 Stretched": 0.7,
+                "RightHand.Index.2 Stretched": 0.7,
+                "RightHand.Index.3 Stretched": 0.7,
+                "RightHand.Index.Spread": 0.35,
+                "RightHand.Middle.1 Stretched": 0.7,
+                "RightHand.Middle.2 Stretched": 0.7,
+                "RightHand.Middle.3 Stretched": 0.7,
+                "RightHand.Middle.Spread": -0.35,
+                "RightHand.Ring.1 Stretched": -0.8,
+                "RightHand.Ring.2 Stretched": -0.85,
+                "RightHand.Ring.3 Stretched": -0.8,
+                "RightHand.Little.1 Stretched": -0.8,
+                "RightHand.Little.2 Stretched": -0.85,
+                "RightHand.Little.3 Stretched": -0.8,
+            },
+            "Model_Hip_Sway.anim": {
+                "RootT.y": 0.94,
+                "RootQ.x": 0.0,
+                "RootQ.y": 0.0,
+                "RootQ.z": 0.0,
+                "RootQ.w": 1.0,
+                "Spine Left-Right": -0.18,
+                "Chest Left-Right": 0.15,
+                "Head Tilt Left-Right": 0.12,
+                "Left Upper Leg Front-Back": 0.65,
+                "Left Lower Leg Stretch": 0.75,
+                "Right Upper Leg Front-Back": 0.55,
+                "Right Upper Leg In-Out": -0.12,
+                "Right Lower Leg Stretch": 1.00,
+                "Left Arm Down-Up": -0.45,
+                "Left Forearm Stretch": 0.50,
+                "Right Arm Down-Up": -0.50,
+                "Right Forearm Stretch": 0.90,
+            },
+        },
+        "02_Sitting_坐姿": {
+            "Relaxed_Sit_Pose.anim": {
+                "RootT.y": 0.45,
+                "RootQ.x": 0.0,
+                "RootQ.y": 0.0,
+                "RootQ.z": 0.0,
+                "RootQ.w": 1.0,
+                "Spine Front-Back": -0.10,
+                "Chest Front-Back": 0.08,
+                "Left Upper Leg Front-Back": 0.95,
+                "Left Upper Leg In-Out": 0.10,
+                "Left Lower Leg Stretch": -0.35,
+                "Right Upper Leg Front-Back": 0.95,
+                "Right Upper Leg In-Out": 0.10,
+                "Right Lower Leg Stretch": -0.35,
+                "Left Arm Down-Up": -0.45,
+                "Left Forearm Stretch": 0.65,
+                "Right Arm Down-Up": -0.45,
+                "Right Forearm Stretch": 0.65,
+            },
+        },
+        "03_Prone_And_Lying_臥姿與趴姿": {
+            "Prone_Cute_Kick_趴姿托腮.anim": {
+                "RootT.y": 0.18,
+                "RootQ.x": 0.67559,
+                "RootQ.y": 0.0,
+                "RootQ.z": 0.0,
+                "RootQ.w": 0.73728,
+                "Spine Front-Back": -0.45,
+                "Chest Front-Back": -0.40,
+                "Neck Nod Down-Up": -0.35,
+                "Head Nod Down-Up": -0.25,
+                "Left Upper Leg Front-Back": 0.45,
+                "Left Lower Leg Stretch": -0.25,
+                "Right Upper Leg Front-Back": 0.50,
+                "Right Lower Leg Stretch": 0.40,
+                "Left Arm Down-Up": 0.45,
+                "Left Arm Front-Back": 0.60,
+                "Left Forearm Stretch": -0.75,
+                "Right Arm Down-Up": 0.45,
+                "Right Arm Front-Back": 0.60,
+                "Right Forearm Stretch": -0.75,
+            },
+            "Supine_Sleep_仰臥平躺.anim": {
+                "RootT.y": 0.15,
+                "RootQ.x": -0.69466,
+                "RootQ.y": 0.0,
+                "RootQ.z": 0.0,
+                "RootQ.w": 0.71934,
+                "Spine Front-Back": 0.05,
+                "Chest Front-Back": 0.05,
+                "Head Turn Left-Right": 0.15,
+                "Left Upper Leg Front-Back": 0.55,
+                "Left Lower Leg Stretch": 0.95,
+                "Right Upper Leg Front-Back": 0.55,
+                "Right Lower Leg Stretch": 0.95,
+                "Left Arm Down-Up": -0.45,
+                "Left Forearm Stretch": 0.75,
+                "Right Arm Down-Up": -0.45,
+                "Right Forearm Stretch": 0.75,
+            },
+        },
+    }
+
+    for folder_name, files_dict in samples.items():
+        cat_dir = os.path.join(root_dir, folder_name)
+        os.makedirs(cat_dir, exist_ok=True)
+        for filename, muscle_dict in files_dict.items():
+            fpath = os.path.join(cat_dir, filename)
+            clip_title = os.path.splitext(filename)[0]
+            lines = [
+                "%YAML 1.1",
+                "%TAG !u! tag:unity3d.com,2011:",
+                "--- !u!74 &7400000",
+                "AnimationClip:",
+                f"  m_Name: {clip_title}",
+                "  m_SampleRate: 60",
+                "  m_MuscleClip:",
+                "    m_StopTime: 0.016666668",
+                "  m_FloatCurves:",
+            ]
+            for attr, val in muscle_dict.items():
+                lines.extend([
+                    "  - serializedVersion: 2",
+                    "    curve:",
+                    "      serializedVersion: 2",
+                    "      m_Curve:",
+                    "      - serializedVersion: 3",
+                    "        time: 0",
+                    f"        value: {val}",
+                    "        inSlope: 0",
+                    "        outSlope: 0",
+                    f"    attribute: {attr}",
+                    "    path: ",
+                    "    classID: 95",
+                    "    script: {fileID: 0}",
+                ])
+            with open(fpath, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+
+
+def scan_avaterpose_directory(root_dir: str) -> Dict[str, List[PoseFileEntry]]:
+    categories: Dict[str, List[PoseFileEntry]] = {}
+    if not os.path.isdir(root_dir):
+        return categories
+
+    for dirpath, dirnames, filenames in os.walk(root_dir):
+        dirnames.sort()
+        rel_dir = os.path.relpath(dirpath, root_dir)
+        category_name = "[根目錄 Root]" if rel_dir == "." else rel_dir.replace("\\", " / ")
+
+        anim_files = sorted(
+            f for f in filenames if f.lower().endswith((".anim", ".json"))
+        )
+        if not anim_files:
+            continue
+
+        entries: List[PoseFileEntry] = []
+        for fname in anim_files:
+            full_path = os.path.join(dirpath, fname)
+            disp = os.path.splitext(fname)[0]
+            entries.append(PoseFileEntry(display_name=disp, filepath=full_path, category=category_name))
+
+        categories[category_name] = entries
+
+    return categories
+
+
+def scan_avaterpose_categories_with_covers(root_dir: str) -> List[CategoryInfo]:
+    raw_map = scan_avaterpose_directory(root_dir)
+    all_entries: List[PoseFileEntry] = []
+    category_infos: List[CategoryInfo] = []
+
+    for cat_name, entries in raw_map.items():
+        all_entries.extend(entries)
+        if cat_name == "[根目錄 Root]":
+            folder_path = root_dir
+        else:
+            rel_os_path = cat_name.replace(" / ", os.sep)
+            folder_path = os.path.join(root_dir, rel_os_path)
+        cover_path = resolve_category_cover_path(folder_path)
+        category_infos.append(
+            CategoryInfo(
+                category_name=cat_name,
+                folder_path=folder_path,
+                entries=entries,
+                cover_path=cover_path,
+                is_all_bucket=False,
+            )
+        )
+
+    root_cover = resolve_category_cover_path(root_dir)
+    all_info = CategoryInfo(
+        category_name="全部動作 (All Poses)",
+        folder_path=root_dir,
+        entries=all_entries,
+        cover_path=root_cover,
+        is_all_bucket=True,
+    )
+    return [all_info] + category_infos
+
+
+# ==============================================================================
+# 6. HYBRID DUAL-STREAM ENGINE (93 Channels + Non-Intrusive Menu Height Radial)
+# ==============================================================================
+
+class TDMStreamEngine:
+    PARAM_ENABLE = "/avatar/parameters/Minito/OSC/Enable"
+    PARAM_FREEZE = "/avatar/parameters/Minito/OSC/Freeze"
+    PARAM_HEIGHT = "/avatar/parameters/Minito/OSC/Height"
+
+    def __init__(self, osc_client: MinitoOSCClient):
+        self.osc = osc_client
+        self.anim: Optional[ParsedAnimation] = create_builtin_demo_animation()
+
+        self.is_playing: bool = False
+        self.loop: bool = True
+        self.current_time: float = 0.0
+        self.playback_speed: float = 1.0
+        self.tick_rate_hz: float = 45.0
+
+        self.use_tdm_sync: bool = True
+        self.tdm_buses: int = 2
+        self.use_natural_rest_fallback: bool = True
+        self.pose_enabled: bool = False
+        self.pose_frozen: bool = False
+
+        self.menu_height_radial: float = 0.5
+
+        self.current_values: Dict[int, float] = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+        self.last_sent_values: Dict[int, float] = {m.channel_id: -999.0 for m in MUSCLE_TABLE}
+        self.last_direct_values: Dict[int, float] = {m.channel_id: -999.0 for m in MUSCLE_TABLE}
+        self._rr_cursor: int = 0
+        self._tick_counter: int = 0
+        self._lock = threading.Lock()
+
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def load_animation(self, parsed: ParsedAnimation, force_resync: bool = True) -> None:
+        with self._lock:
+            self.anim = parsed
+            self.current_time = 0.0
+            self._evaluate_unlocked(0.0)
+            if force_resync:
+                self._rr_cursor = 0
+                for m in MUSCLE_TABLE:
+                    self.last_direct_values[m.channel_id] = -999.0
+
+    def _evaluate_unlocked(self, t: float) -> None:
+        if not self.anim:
+            return
+        sampled = self.anim.sample_all(t)
+        for m in MUSCLE_TABLE:
+            fallback = m.rest_value if self.use_natural_rest_fallback else 0.0
+            self.current_values[m.channel_id] = sampled.get(m.channel_id, fallback)
+
+    def evaluate_frame(self, t: float) -> None:
+        with self._lock:
+            self._evaluate_unlocked(t)
+
+    def set_menu_height_radial(self, radial_01: float) -> None:
+        self.menu_height_radial = max(0.0, min(1.0, float(radial_01)))
+        self.osc.send_message(self.PARAM_HEIGHT, self.menu_height_radial)
+
+    def force_resend_all(self) -> None:
+        with self._lock:
+            for m in MUSCLE_TABLE:
+                self.last_sent_values[m.channel_id] = -999.0
+                self.last_direct_values[m.channel_id] = -999.0
+        if self.pose_enabled:
+            self.osc.send_message(self.PARAM_ENABLE, True)
+            self.osc.send_message(self.PARAM_FREEZE, bool(self.pose_frozen))
+
+    def start_background_loop(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+
+    def stop_background_loop(self) -> None:
+        self._stop_event.set()
+        if self._thread:
+            self._thread.join(timeout=1.0)
+
+    def set_pose_enabled(self, enabled: bool) -> None:
+        self.pose_enabled = enabled
+        self.osc.send_message(self.PARAM_ENABLE, bool(enabled))
+        if enabled:
+            self.force_resend_all()
+        else:
+            self._clear_tdm_buses()
+
+    def set_pose_frozen(self, frozen: bool) -> None:
+        self.pose_frozen = frozen
+        self.osc.send_message(self.PARAM_FREEZE, bool(frozen))
+        if frozen:
+            self._clear_tdm_buses()
+
+    def _clear_tdm_buses(self) -> None:
+        msgs: List[Tuple[str, object]] = []
+        for b in range(1, self.tdm_buses + 1):
+            suffix = "" if b == 1 else f"_{b}"
+            msgs.append((f"/avatar/parameters/Minito/OSC/Index{suffix}", 0))
+        self.osc.send_bundle(msgs)
+
+    def select_tdm_channels_for_tick(self, k: int) -> List[int]:
+        if k <= 0:
+            return []
+
+        all_channels = [m.channel_id for m in MUSCLE_TABLE]
+        scored: List[Tuple[float, int]] = []
+        for ch_id in all_channels:
+            delta = abs(self.current_values[ch_id] - self.last_sent_values[ch_id])
+            if delta > 0.004:
+                priority_weight = delta * (4.0 if ch_id >= 90 else 1.0)
+                scored.append((priority_weight, ch_id))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        selected: List[int] = [ch_id for _, ch_id in scored[:k]]
+
+        refresh_pool = all_channels
+        attempts = 0
+        n = len(refresh_pool)
+        while len(selected) < min(k, n) and attempts < n:
+            candidate = refresh_pool[self._rr_cursor % n]
+            self._rr_cursor = (self._rr_cursor + 1) % n
+            attempts += 1
+            if candidate not in selected:
+                selected.append(candidate)
+
+        return selected
+
+    def transmit_current_state(self) -> None:
+        if not self.pose_enabled or self.pose_frozen or not self.anim:
+            return
+
+        with self._lock:
+            self._tick_counter += 1
+            bundle_msgs: List[Tuple[str, object]] = []
+
+            if self._tick_counter % 45 == 1:
+                bundle_msgs.append((self.PARAM_ENABLE, True))
+
+            for m in MUSCLE_TABLE:
+                ch_id = m.channel_id
+                val = float(self.current_values[ch_id])
+                if abs(val - self.last_direct_values[ch_id]) > 0.001:
+                    bundle_msgs.append((f"/avatar/parameters/Minito/Muscle/{ch_id}", val))
+                    self.last_direct_values[ch_id] = val
+
+            if self.use_tdm_sync:
+                chosen = self.select_tdm_channels_for_tick(self.tdm_buses)
+                for bus_idx, ch_id in enumerate(chosen, start=1):
+                    suffix = "" if bus_idx == 1 else f"_{bus_idx}"
+                    val = float(self.current_values[ch_id])
+                    bundle_msgs.append((f"/avatar/parameters/Minito/OSC/Value{suffix}", val))
+                    bundle_msgs.append((f"/avatar/parameters/Minito/OSC/Index{suffix}", int(ch_id)))
+                    self.last_sent_values[ch_id] = val
+
+            if bundle_msgs:
+                self.osc.send_bundle(bundle_msgs)
+
+    def _run_loop(self) -> None:
+        last_wall = time.perf_counter()
+        while not self._stop_event.is_set():
+            now = time.perf_counter()
+            dt = now - last_wall
+            last_wall = now
+
+            if self.is_playing and self.anim and not self.pose_frozen:
+                self.current_time += dt * self.playback_speed
+                if self.current_time >= self.anim.duration:
+                    if self.loop:
+                        self.current_time %= self.anim.duration
+                    else:
+                        self.current_time = self.anim.duration
+                        self.is_playing = False
+                self.evaluate_frame(self.current_time)
+
+            try:
+                self.transmit_current_state()
+            except OSError:
+                pass
+
+            sleep_sec = max(0.005, 1.0 / max(5.0, self.tick_rate_hz))
+            time.sleep(sleep_sec)
+
+
+# ==============================================================================
+# 7. OS DARK MODE AUTO-DETECTOR (Windows Registry / macOS / Linux)
+# ==============================================================================
+
+def detect_system_dark_mode() -> bool:
+    """
+    Detects whether the host operating system is currently using Dark Mode:
+      1. Environment variable override `MINITO_THEME=dark|light` (for testing/overrides).
+      2. Windows 10/11: Reads `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize`
+         -> `AppsUseLightTheme` (`0` = Dark Mode, `1` = Light Mode).
+      3. macOS: Reads `defaults read -g AppleInterfaceStyle` (`Dark`).
+      4. Linux (GNOME / KDE / GTK): Checks `gsettings org.gnome.desktop.interface color-scheme`
+         (`prefer-dark`), `gtk-theme`, or `GTK_THEME` / `kdeglobals`.
+    """
+    env_override = os.environ.get("MINITO_THEME", "").strip().lower()
+    if env_override in ("dark", "1", "true"):
+        return True
+    if env_override in ("light", "0", "false"):
+        return False
+
+    # 1. Windows Registry (Instant, 0ms, built-in `winreg`)
+    if sys.platform.startswith("win"):
+        try:
+            import winreg  # type: ignore
+            reg_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path) as key:
+                for val_name in ("AppsUseLightTheme", "SystemUsesLightTheme"):
+                    try:
+                        val, _ = winreg.QueryValueEx(key, val_name)
+                        return int(val) == 0
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+
+    # 2. macOS (`AppleInterfaceStyle`)
+    elif sys.platform == "darwin":
+        try:
+            res = subprocess.run(
+                ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+            )
+            return res.returncode == 0 and "dark" in res.stdout.lower()
+        except Exception:
+            pass
+
+    # 3. Linux (GNOME / freedesktop / GTK / KDE)
+    else:
+        gtk_env = os.environ.get("GTK_THEME", "").lower()
+        if "dark" in gtk_env:
+            return True
+        try:
+            if shutil.which("gsettings"):
+                res = subprocess.run(
+                    ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                    capture_output=True,
+                    text=True,
+                    timeout=0.8,
+                )
+                if res.returncode == 0 and "dark" in res.stdout.lower():
+                    return True
+                res2 = subprocess.run(
+                    ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+                    capture_output=True,
+                    text=True,
+                    timeout=0.8,
+                )
+                if res2.returncode == 0 and "dark" in res2.stdout.lower():
+                    return True
+        except Exception:
+            pass
+
+        kde_cfg = os.path.expanduser("~/.config/kdeglobals")
+        if os.path.isfile(kde_cfg):
+            try:
+                with open(kde_cfg, "r", encoding="utf-8", errors="ignore") as f:
+                    if "dark" in f.read().lower():
+                        return True
+            except OSError:
+                pass
+
+    return False
+
+
+# ==============================================================================
+# 8. `46-dimensional-layering.html` EXACT COLOR PALETTES (LIGHT & DARK MODES)
+# ==============================================================================
+
+@dataclass(frozen=True)
+class DimensionalPalette:
+    is_dark: bool
+    # Page & Navbar (`bg-slate-100` in Light, `bg-slate-950` in Dark)
+    page_bg: str
+    nav_bg: str
+    nav_border: str
+    text_primary: str
+    text_secondary: str
+    text_muted: str
+
+    # Card Surfaces (`bg-white border-slate-200` in Light, `bg-slate-900 border-slate-800` in Dark)
+    card_bg: str
+    card_hover_bg: str
+    card_active_bg: str
+    card_border: str
+    card_hover_border: str
+    input_bg: str
+    input_border: str
+
+    # Hero "Stacked Perspectives" 3-Layer Gradients (from `46-dimensional-layering.html`)
+    # Back: `from-indigo-500 to-purple-600`, Mid: `from-violet-500 to-indigo-600`, Front: `from-blue-500 to-violet-600`
+    hero_back_start: Tuple[int, int, int] = (99, 102, 241)     # #6366F1 indigo-500
+    hero_back_end: Tuple[int, int, int] = (147, 51, 234)       # #9333EA purple-600
+    hero_mid_start: Tuple[int, int, int] = (139, 92, 246)      # #8B5CF6 violet-500
+    hero_mid_end: Tuple[int, int, int] = (79, 70, 229)         # #4F46E5 indigo-600
+    hero_front_start: Tuple[int, int, int] = (59, 130, 246)    # #3B82F6 blue-500
+    hero_front_end: Tuple[int, int, int] = (124, 58, 237)      # #7C3AED violet-600
+
+    # Feature Card 1 (Layer 1 — Pink to Rose `from-pink-500 to-rose-500`)
+    layer1_grad_start: Tuple[int, int, int] = (236, 72, 153)   # #EC4899 pink-500
+    layer1_grad_end: Tuple[int, int, int] = (244, 63, 94)      # #F43F5E rose-500
+    layer1_hex: str = "#EC4899"
+    layer1_icon_bg: str = "#FCE7F3"
+    layer1_icon_fg: str = "#DB2777"
+
+    # Feature Card 2 (Layer 2 — Amber to Orange `from-amber-500 to-orange-500`)
+    layer2_grad_start: Tuple[int, int, int] = (245, 158, 11)   # #F59E0B amber-500
+    layer2_grad_end: Tuple[int, int, int] = (249, 115, 22)     # #F97316 orange-500
+    layer2_hex: str = "#F59E0B"
+    layer2_icon_bg: str = "#FEF3C7"
+    layer2_icon_fg: str = "#D97706"
+
+    # Feature Card 3 (Layer 3 — Emerald to Teal `from-emerald-500 to-teal-500`)
+    layer3_grad_start: Tuple[int, int, int] = (16, 185, 129)   # #10B981 emerald-500
+    layer3_grad_end: Tuple[int, int, int] = (20, 184, 166)     # #14B8A6 teal-500
+    layer3_hex: str = "#10B981"
+    layer3_icon_bg: str = "#D1FAE5"
+    layer3_icon_fg: str = "#059669"
+
+    # Floating UI Elements Console (`bg-gradient-to-br from-slate-900 to-slate-800`)
+    floating_bg_start: Tuple[int, int, int] = (15, 23, 42)     # #0F172A slate-900
+    floating_bg_end: Tuple[int, int, int] = (30, 41, 59)       # #1E293B slate-800
+    floating_glass_bg: str = "#1E293B"
+    floating_glass_border: str = "#334155"
+
+
+LIGHT_PALETTE = DimensionalPalette(
+    is_dark=False,
+    page_bg="#F1F5F9",          # Tailwind `bg-slate-100`
+    nav_bg="#FFFFFF",           # Tailwind `bg-white/80`
+    nav_border="#E2E8F0",       # Tailwind `border-slate-200`
+    text_primary="#0F172A",     # Tailwind `text-slate-900`
+    text_secondary="#475569",   # Tailwind `text-slate-600`
+    text_muted="#94A3B8",       # Tailwind `text-slate-400`
+    card_bg="#FFFFFF",          # Tailwind `bg-white`
+    card_hover_bg="#F8FAFC",    # Tailwind `bg-slate-50`
+    card_active_bg="#EEF2FF",   # Tailwind `bg-indigo-50`
+    card_border="#E2E8F0",      # Tailwind `border-slate-200`
+    card_hover_border="#CBD5E1",
+    input_bg="#F8FAFC",
+    input_border="#CBD5E1",
+    layer1_icon_bg="#FCE7F3",   # `bg-pink-100`
+    layer1_icon_fg="#DB2777",   # `text-pink-600`
+    layer2_icon_bg="#FEF3C7",   # `bg-amber-100`
+    layer2_icon_fg="#D97706",   # `text-amber-600`
+    layer3_icon_bg="#D1FAE5",   # `bg-emerald-100`
+    layer3_icon_fg="#059669",   # `text-emerald-600`
+)
+
+DARK_PALETTE = DimensionalPalette(
+    is_dark=True,
+    page_bg="#0B0F19",          # Deep Slate-950 canvas
+    nav_bg="#111827",           # Frosted Dark Slate-900 navbar
+    nav_border="#1E293B",       # Slate-800 border
+    text_primary="#F8FAFC",     # Crisp Slate-50 headline text
+    text_secondary="#94A3B8",   # Slate-400 secondary text
+    text_muted="#64748B",       # Slate-500 muted labels
+    card_bg="#111827",          # Elevated dark card surface
+    card_hover_bg="#1E293B",    # Hovered dark card surface
+    card_active_bg="#1E1B4B",   # Indigo-950 active card surface
+    card_border="#1E293B",      # Slate-800 card border
+    card_hover_border="#334155",
+    input_bg="#1E293B",
+    input_border="#334155",
+    layer1_icon_bg="#500724",   # `bg-pink-950`
+    layer1_icon_fg="#F472B6",   # `text-pink-400`
+    layer2_icon_bg="#451A03",   # `bg-amber-950`
+    layer2_icon_fg="#FBBF24",   # `text-amber-400`
+    layer3_icon_bg="#022C22",   # `bg-emerald-950`
+    layer3_icon_fg="#34D399",   # `text-emerald-400`
+)
+
+
+# Backward-compatibility alias for external test scripts
+class DesignInDepthTheme:
+    L0_CANVAS = LIGHT_PALETTE.page_bg
+    L1_SURFACE = LIGHT_PALETTE.card_bg
+    TEXT_PRIMARY = LIGHT_PALETTE.text_primary
+    TEXT_SECONDARY = LIGHT_PALETTE.text_secondary
+    BORDER_HAIRLINE = LIGHT_PALETTE.card_border
+
+
+# ==============================================================================
+# 9. GRADIENT CARD & FOLDER COVER IMAGE GENERATORS (PIL + PURE-PYTHON PPM)
+# ==============================================================================
+
+def _in_rounded_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: float, r: float) -> bool:
+    if x < x0 or x > x1 or y < y0 or y > y1:
+        return False
+    if x0 + r <= x <= x1 - r or y0 + r <= y <= y1 - r:
+        return True
+    cx = x0 + r if x < x0 + r else x1 - r
+    cy = y0 + r if y < y0 + r else y1 - r
+    return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+
+
+def build_folder_cover_ppm_bytes(
+    width: int = 92,
+    height: int = 62,
+    is_all_bucket: bool = False,
+    is_dark: bool = False,
+) -> bytes:
+    """
+    Pure-Python (zero external dependency) generator for the 3D Dimensional Layering
+    Folder Image (`資料夾圖片`) in binary PPM (`P6`) format, directly readable by `tk.PhotoImage(data=...)`.
+    """
+    out = bytearray(f"P6\n{width} {height}\n255\n".encode("ascii"))
+
+    if is_all_bucket:
+        back_col = (99, 102, 241)     # indigo-500
+        front_top = (59, 130, 246)    # blue-500
+        front_bot = (124, 58, 237)    # violet-600
+        rim_col = (199, 210, 254)     # indigo-200
+        badge_col = (255, 255, 255)
+    else:
+        back_col = (236, 72, 153)     # pink-500
+        front_top = (139, 92, 246)    # violet-500
+        front_bot = (79, 70, 229)     # indigo-600
+        rim_col = (221, 214, 254)     # violet-200
+        badge_col = (255, 255, 255)
+
+    fx0, fy0, fx1, fy1 = width * 0.16, height * 0.24, width * 0.84, height * 0.84
+    tab_x0, tab_y0, tab_x1, tab_y1 = width * 0.16, height * 0.15, width * 0.44, height * 0.28
+    flap_y0 = height * 0.36
+
+    sheet2_x0, sheet2_y0, sheet2_x1, sheet2_y1 = width * 0.26, height * 0.20, width * 0.78, height * 0.42
+    sheet1_x0, sheet1_y0, sheet1_x1, sheet1_y1 = width * 0.22, height * 0.25, width * 0.74, height * 0.44
+
+    for y in range(height):
+        v_grad = y / max(1, height - 1)
+        if is_dark:
+            bg_r = int(30 - 8 * v_grad)
+            bg_g = int(41 - 10 * v_grad)
+            bg_b = int(59 - 12 * v_grad)
+        else:
+            bg_r = int(248 - 10 * v_grad)
+            bg_g = int(250 - 10 * v_grad)
+            bg_b = int(252 - 6 * v_grad)
+
+        for x in range(width):
+            r, g, b = bg_r, bg_g, bg_b
+
+            # Offset gradient shadow behind folder (matches #46 translate-x-2 translate-y-2!)
+            if _in_rounded_rect(x, y, fx0 + 3, fy0 + 4, fx1 + 3, fy1 + 4, 6.0):
+                r, g, b = (236, 72, 153) if not is_all_bucket else (99, 102, 241)
+
+            # Back folder body + tab
+            if _in_rounded_rect(x, y, fx0, fy0, fx1, fy1, 5.0) or _in_rounded_rect(x, y, tab_x0, tab_y0, tab_x1, tab_y1, 4.0):
+                r, g, b = back_col
+
+            # Peek-through Sheet 2
+            if _in_rounded_rect(x, y, sheet2_x0, sheet2_y0, sheet2_x1, sheet2_y1, 3.0):
+                r, g, b = (226, 232, 240)
+
+            # Peek-through Sheet 1
+            if _in_rounded_rect(x, y, sheet1_x0, sheet1_y0, sheet1_x1, sheet1_y1, 3.0):
+                r, g, b = (255, 255, 255)
+
+            # Front elevated gradient folder flap
+            if _in_rounded_rect(x, y, fx0, flap_y0, fx1, fy1, 5.0):
+                t_flap = ((x - fx0) / max(1.0, fy1 - flap_y0) + (y - flap_y0) / max(1.0, fy1 - flap_y0)) * 0.5
+                t_flap = max(0.0, min(1.0, t_flap))
+                r = int(front_top[0] * (1.0 - t_flap) + front_bot[0] * t_flap)
+                g = int(front_top[1] * (1.0 - t_flap) + front_bot[1] * t_flap)
+                b = int(front_top[2] * (1.0 - t_flap) + front_bot[2] * t_flap)
+
+                if flap_y0 <= y <= flap_y0 + 1.5:
+                    r, g, b = rim_col
+
+                cx, cy = width * 0.50, (flap_y0 + fy1) * 0.52
+                if abs(x - cx) <= 10 and abs(y - cy) <= 5:
+                    if abs(abs(x - cx) - 10) <= 1 or abs(abs(y - cy) - 5) <= 1:
+                        r, g, b = badge_col
+
+            border_rgb = (51, 65, 85) if is_dark else (226, 232, 240)
+            if x in (0, width - 1) or y in (0, height - 1):
+                r, g, b = border_rgb
+
+            out.extend((r, g, b))
+
+    return bytes(out)
+
+
+class CoverThumbnailEngine:
+    """
+    Loads `<category_folder>/cover.jpg` into a rounded `tk.PhotoImage`, or generates
+    the `#46 Dimensional Layering` 3D Folder Image (`資料夾圖片`) when `cover.jpg` is absent.
+    """
+
+    def __init__(self, thumb_width: int = 86, thumb_height: int = 58):
+        self.thumb_width = thumb_width
+        self.thumb_height = thumb_height
+        self._photo_cache: Dict[str, "tk.PhotoImage"] = {}
+        self._gradient_cache: Dict[str, "tk.PhotoImage"] = {}
+
+    def clear_cache(self) -> None:
+        self._photo_cache.clear()
+        self._gradient_cache.clear()
+
+    def get_gradient_card_photo(
+        self,
+        width: int,
+        height: int,
+        c_start: Tuple[int, int, int],
+        c_end: Tuple[int, int, int],
+        bg_rgb: Tuple[int, int, int],
+        radius: int = 16,
+        alpha: float = 1.0,
+    ) -> Optional["tk.PhotoImage"]:
+        """
+        Renders a smooth diagonal gradient rounded card (`bg-gradient-to-br` / `bg-gradient-to-r`)
+        matching `46-dimensional-layering.html` using Pillow when available.
+        """
+        if not HAS_TK or not HAS_PIL or width <= 4 or height <= 4:
+            return None
+
+        key = f"grad::{width}x{height}::{c_start}::{c_end}::{bg_rgb}::r{radius}::a{alpha:.2f}"
+        if key in self._gradient_cache:
+            return self._gradient_cache[key]
+
+        try:
+            # Create small 32x32 diagonal gradient and upscale smoothly with BICUBIC
+            gw, gh = 32, 32
+            grad = Image.new("RGB", (gw, gh))
+            g_px = []
+            for gy in range(gh):
+                for gx in range(gw):
+                    t = (gx / (gw - 1) * 0.65) + (gy / (gh - 1) * 0.35)
+                    r = int(c_start[0] * (1.0 - t) + c_end[0] * t)
+                    g = int(c_start[1] * (1.0 - t) + c_end[1] * t)
+                    b = int(c_start[2] * (1.0 - t) + c_end[2] * t)
+                    if alpha < 0.999:
+                        r = int(bg_rgb[0] * (1.0 - alpha) + r * alpha)
+                        g = int(bg_rgb[1] * (1.0 - alpha) + g * alpha)
+                        b = int(bg_rgb[2] * (1.0 - alpha) + b * alpha)
+                    g_px.append((r, g, b))
+            grad.putdata(g_px)
+            grad = grad.resize((width, height), Image.Resampling.BICUBIC)
+
+            base = Image.new("RGB", (width, height), bg_rgb)
+            mask = Image.new("L", (width * 2, height * 2), 0)
+            mdraw = ImageDraw.Draw(mask)
+            mdraw.rounded_rectangle((0, 0, width * 2 - 1, height * 2 - 1), radius=radius * 2, fill=255)
+            mask = mask.resize((width, height), Image.Resampling.LANCZOS)
+            base.paste(grad, (0, 0), mask)
+
+            photo = ImageTk.PhotoImage(base)
+            if len(self._gradient_cache) > 80:
+                self._gradient_cache.clear()
+            self._gradient_cache[key] = photo
+            return photo
+        except Exception:
+            return None
+
+    def get_category_photo(self, cat_info: CategoryInfo, is_dark: bool = False) -> Optional["tk.PhotoImage"]:
+        if not HAS_TK:
+            return None
+
+        if cat_info.has_custom_cover and cat_info.cover_path:
+            mtime = 0.0
+            try:
+                mtime = os.path.getmtime(cat_info.cover_path)
+            except OSError:
+                pass
+            cache_key = f"cover::{cat_info.cover_path}::{mtime}::{is_dark}::{self.thumb_width}x{self.thumb_height}"
+            if cache_key in self._photo_cache:
+                return self._photo_cache[cache_key]
+
+            photo = self._load_custom_cover_photo(cat_info.cover_path, is_dark=is_dark)
+            if photo is not None:
+                self._photo_cache[cache_key] = photo
+                return photo
+
+        fallback_key = (
+            f"folder_default::{'all' if cat_info.is_all_bucket else 'cat'}::"
+            f"{'dark' if is_dark else 'light'}::{self.thumb_width}x{self.thumb_height}"
+        )
+        if fallback_key not in self._photo_cache:
+            self._photo_cache[fallback_key] = self._build_folder_default_photo(
+                cat_info.is_all_bucket, is_dark=is_dark
+            )
+        return self._photo_cache[fallback_key]
+
+    def _load_custom_cover_photo(self, cover_path: str, is_dark: bool = False) -> Optional["tk.PhotoImage"]:
+        w, h = self.thumb_width, self.thumb_height
+        bg_col = (17, 24, 39) if is_dark else (255, 255, 255)
+        border_col = (51, 65, 85) if is_dark else (226, 232, 240)
+
+        if HAS_PIL:
+            try:
+                with Image.open(cover_path) as img:
+                    img_rgb = img.convert("RGB")
+                    fitted = ImageOps.fit(img_rgb, (w, h), method=Image.Resampling.LANCZOS)
+
+                    bg = Image.new("RGB", (w, h), bg_col)
+                    mask = Image.new("L", (w * 2, h * 2), 0)
+                    mdraw = ImageDraw.Draw(mask)
+                    mdraw.rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), radius=20, fill=255)
+                    mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+                    bg.paste(fitted, (0, 0), mask)
+
+                    bdraw = ImageDraw.Draw(bg)
+                    bdraw.rounded_rectangle((0, 0, w - 1, h - 1), radius=10, outline=border_col, width=1)
+                    return ImageTk.PhotoImage(bg)
+            except Exception:
+                pass
+
+        try:
+            raw_photo = tk.PhotoImage(file=cover_path)
+            pw, ph = raw_photo.width(), raw_photo.height()
+            if pw > w and ph > h:
+                raw_photo = raw_photo.subsample(max(1, pw // w), max(1, ph // h))
+            return raw_photo
+        except Exception:
+            pass
+
+        png_bytes = self._convert_jpeg_via_os_native(cover_path, w, h)
+        if png_bytes:
+            try:
+                b64_data = base64.b64encode(png_bytes).decode("ascii")
+                return tk.PhotoImage(data=b64_data)
+            except Exception:
+                pass
+
+        return None
+
+    def _convert_jpeg_via_os_native(self, filepath: str, w: int, h: int) -> Optional[bytes]:
+        try:
+            if sys.platform.startswith("win"):
+                ps_script = (
+                    "Add-Type -AssemblyName System.Drawing; "
+                    f"$img = [System.Drawing.Image]::FromFile({ json.dumps(filepath) }); "
+                    f"$bmp = New-Object System.Drawing.Bitmap({w}, {h}); "
+                    "$g = [System.Drawing.Graphics]::FromImage($bmp); "
+                    "$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; "
+                    f"$g.DrawImage($img, 0, 0, {w}, {h}); "
+                    "$ms = New-Object System.IO.MemoryStream; "
+                    "$bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); "
+                    "$g.Dispose(); $bmp.Dispose(); $img.Dispose(); "
+                    "[Convert]::ToBase64String($ms.ToArray())"
+                )
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                    creationflags=creation_flags,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    return base64.b64decode(res.stdout.strip())
+            elif shutil.which("ffmpeg"):
+                res = subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-v", "error", "-i", filepath,
+                        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+                        "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"
+                    ],
+                    capture_output=True,
+                    timeout=4.0,
+                )
+                if res.returncode == 0 and res.stdout:
+                    return res.stdout
+        except Exception:
+            pass
+        return None
+
+    def _build_folder_default_photo(self, is_all_bucket: bool = False, is_dark: bool = False) -> "tk.PhotoImage":
+        w, h = self.thumb_width, self.thumb_height
+        if HAS_PIL:
+            try:
+                scale = 2
+                sw, sh = w * scale, h * scale
+                bg_rgb = (24, 33, 52) if is_dark else (248, 250, 252)
+                img = Image.new("RGB", (sw, sh), bg_rgb)
+                draw = ImageDraw.Draw(img)
+
+                fx0, fy0, fx1, fy1 = int(sw * 0.16), int(sh * 0.24), int(sw * 0.84), int(sh * 0.84)
+
+                # #46 Dimensional Layering offset gradient backing card behind folder icon!
+                offset_col = (99, 102, 241) if is_all_bucket else (236, 72, 153)
+                draw.rounded_rectangle((fx0 + 6, fy0 + 6, fx1 + 6, fy1 + 6), radius=12, fill=offset_col)
+
+                back_fill = (79, 70, 229) if is_all_bucket else (219, 39, 119)
+                front_fill = (59, 130, 246) if is_all_bucket else (124, 58, 237)
+                accent_rim = (199, 210, 254) if is_all_bucket else (244, 114, 182)
+
+                # Folder back plate & top-left tab
+                draw.rounded_rectangle(
+                    (fx0, int(sh * 0.14), int(sw * 0.46), int(sh * 0.32)),
+                    radius=8,
+                    fill=back_fill,
+                )
+                draw.rounded_rectangle((fx0, fy0, fx1, fy1), radius=10, fill=back_fill)
+
+                # Peek-through stacked inner pose sheets
+                draw.rounded_rectangle(
+                    (int(sw * 0.26), int(sh * 0.19), int(sw * 0.78), int(sh * 0.45)),
+                    radius=6,
+                    fill=(226, 232, 240),
+                )
+                draw.rounded_rectangle(
+                    (int(sw * 0.21), int(sh * 0.25), int(sw * 0.73), int(sh * 0.48)),
+                    radius=6,
+                    fill=(255, 255, 255),
+                )
+
+                # Front elevated folder flap
+                flap_y0 = int(sh * 0.37)
+                draw.rounded_rectangle((fx0, flap_y0, fx1, fy1), radius=10, fill=front_fill)
+                draw.line([(fx0 + 8, flap_y0 + 2), (fx1 - 8, flap_y0 + 2)], fill=accent_rim, width=3)
+
+                cx, cy = sw // 2, (flap_y0 + fy1) // 2
+                draw.rounded_rectangle(
+                    (cx - 16, cy - 7, cx + 16, cy + 7),
+                    radius=5,
+                    outline=(255, 255, 255),
+                    width=2,
+                )
+
+                border_col = (51, 65, 85) if is_dark else (226, 232, 240)
+                draw.rounded_rectangle((0, 0, sw - 1, sh - 1), radius=18, outline=border_col, width=2)
+                img_small = img.resize((w, h), Image.Resampling.LANCZOS)
+                return ImageTk.PhotoImage(img_small)
+            except Exception:
+                pass
+
+        ppm_bytes = build_folder_cover_ppm_bytes(w, h, is_all_bucket=is_all_bucket, is_dark=is_dark)
+        return tk.PhotoImage(data=ppm_bytes)
+
+
+# ==============================================================================
+# 10. TKINTER CANVAS GEOMETRY & #46 VECTOR ICON HELPERS
+# ==============================================================================
+
+def _hex_to_rgb(hex_str: str) -> Tuple[int, int, int]:
+    h = hex_str.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def draw_rounded_rect(
+    canvas: "tk.Canvas",
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    radius: float = 16.0,
+    **kwargs,
+) -> int:
+    r = max(0.0, min(radius, (x2 - x1) * 0.5, (y2 - y1) * 0.5))
+    points = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
+def draw_offset_gradient_feature_card(
+    canvas: "tk.Canvas",
+    cover_engine: CoverThumbnailEngine,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    grad_start: Tuple[int, int, int],
+    grad_end: Tuple[int, int, int],
+    grad_fallback_hex: str,
+    card_bg: str,
+    card_border: str,
+    page_bg_rgb: Tuple[int, int, int],
+    offset_px: float = 6.0,
+    radius: float = 18.0,
+    border_width: int = 1,
+) -> None:
+    """
+    Replicates the exact HTML/Tailwind structure from `46-dimensional-layering.html`:
+      <div class="relative group">
+        <div class="absolute inset-0 bg-gradient-to-r from-... to-... rounded-2xl transform translate-x-2 translate-y-2"></div>
+        <div class="relative bg-white rounded-2xl border border-slate-200">...</div>
+      </div>
+    """
+    w = int(max(10, x2 - x1))
+    h = int(max(10, y2 - y1))
+
+    # 1. Offset Gradient Backing Layer (`translate-x-2 translate-y-2`)
+    grad_photo = cover_engine.get_gradient_card_photo(
+        w, h, grad_start, grad_end, page_bg_rgb, radius=int(radius), alpha=1.0
+    )
+    if grad_photo is not None:
+        canvas.create_image(x1 + offset_px, y1 + offset_px, image=grad_photo, anchor="nw")
+    else:
+        draw_rounded_rect(
+            canvas,
+            x1 + offset_px,
+            y1 + offset_px,
+            x2 + offset_px,
+            y2 + offset_px,
+            radius=radius,
+            fill=grad_fallback_hex,
+            outline="",
+        )
+
+    # 2. Foreground Crisp Card (`bg-white rounded-2xl border border-slate-200`)
+    draw_rounded_rect(
+        canvas,
+        x1,
+        y1,
+        x2,
+        y2,
+        radius=radius,
+        fill=card_bg,
+        outline=card_border,
+        width=border_width,
+    )
+
+
+def draw_pill_badge(
+    canvas: "tk.Canvas",
+    x: float,
+    y: float,
+    text: str,
+    bg: str = "#F1F5F9",
+    fg: str = "#475569",
+    border: str = "#E2E8F0",
+    font_size: int = 8,
+    pad_x: int = 7,
+    pad_y: int = 3,
+    anchor: str = "nw",
+    tags: Tuple[str, ...] = (),
+) -> Tuple[int, int, float, float]:
+    tid = canvas.create_text(
+        0, 0, text=text, font=("Segoe UI", font_size, "bold"), fill=fg, anchor="nw", tags=tags
+    )
+    bbox = canvas.bbox(tid)
+    tw = (bbox[2] - bbox[0]) if bbox else len(text) * 6
+    th = (bbox[3] - bbox[1]) if bbox else 12
+    bw = tw + pad_x * 2
+    bh = th + pad_y * 2
+
+    if anchor == "ne":
+        rx1, ry1 = x - bw, y
+    elif anchor == "center":
+        rx1, ry1 = x - bw * 0.5, y - bh * 0.5
+    else:
+        rx1, ry1 = x, y
+
+    rx2, ry2 = rx1 + bw, ry1 + bh
+    rid = draw_rounded_rect(
+        canvas, rx1, ry1, rx2, ry2, radius=bh * 0.5, fill=bg, outline=border, width=1, tags=tags
+    )
+    canvas.coords(tid, rx1 + pad_x, ry1 + pad_y)
+    canvas.tag_raise(tid, rid)
+    return rid, tid, bw, bh
+
+
+# ==============================================================================
+# 11. STANDALONE GUI — #46 DIMENSIONAL LAYERING + AUTO OS DARK MODE
+# ==============================================================================
+
+class MinitoOSCPoseApp:
+    """
+    Main GUI faithful to `46-dimensional-layering.html` (`#46 Dimensional Layering`):
+      - Auto-detects host OS Dark Mode (`detect_system_dark_mode()`) and switches palettes automatically.
+      - Top Sticky Navbar (`#46 Dimensional Layering` · `Design in Depth` + Theme Mode Switcher).
+      - Hero "Stacked Perspectives" Banner (`from-indigo-500 to-purple-600` / `from-violet-500 to-indigo-600` / `from-blue-500 to-violet-600`).
+      - 3 Feature Cards with Offset Gradient Layers (`Pink->Rose`, `Amber->Orange`, `Emerald->Teal`).
+      - Bottom "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800`) with Mac traffic-light glass card & `+Pitch/Height` badge.
+    """
+
+    def __init__(self, root: "tk.Tk"):
+        self.root = root
+        self.root.title("Dimensional Layering - UI Style #46 · Minito_OSCPOSE (Design in Depth)")
+        self.root.geometry("1280x880")
+        self.root.minsize(1080, 760)
+
+        self.osc_client = MinitoOSCClient("127.0.0.1", 9000)
+        self.engine = TDMStreamEngine(self.osc_client)
+        self.cover_engine = CoverThumbnailEngine(thumb_width=88, thumb_height=58)
+
+        # Theme state: "auto" (follows OS Dark Mode automatically), "dark", or "light"
+        self.theme_mode: str = "auto"
+        self.is_dark_mode: bool = detect_system_dark_mode()
+        self.palette: DimensionalPalette = DARK_PALETTE if self.is_dark_mode else LIGHT_PALETTE
+        self._last_os_dark_check: float = time.monotonic()
+
+        self.avaterpose_root = get_avaterpose_root_dir()
+        self.categories_map: Dict[str, List[PoseFileEntry]] = {}
+        self.category_infos: List[CategoryInfo] = []
+        self.selected_category_idx: int = 0
+        self.hovered_category_idx: Optional[int] = None
+
+        self.current_category_entries: List[PoseFileEntry] = []
+        self.filtered_entries: List[PoseFileEntry] = []
+        self.selected_pose_filepath: Optional[str] = None
+        self.hovered_pose_idx: Optional[int] = None
+        self.selected_muscle_group: str = "ALL"
+
+        # Hover states for the 3 main feature cards (expands translate-x-2 -> translate-x-3!)
+        self.hovered_feature_col: Optional[int] = None
+
+        self._build_ui()
+        self._apply_theme_palette()
+        self._rescan_avaterpose_folder()
+        self.engine.evaluate_frame(0.0)
+        self._refresh_curve_list()
+        self.engine.start_background_loop()
+        self._schedule_ui_refresh()
+
+    # --------------------------------------------------------------------------
+    # OS DARK MODE DETECTION & DYNAMIC THEME SWITCHING
+    # --------------------------------------------------------------------------
+
+    def set_theme_mode(self, mode: str) -> None:
+        """Sets theme mode to `'auto'`, `'dark'`, or `'light'` and immediately updates the UI."""
+        self.theme_mode = mode
+        if mode == "auto":
+            target_dark = detect_system_dark_mode()
+        elif mode == "dark":
+            target_dark = True
+        else:
+            target_dark = False
+
+        self.is_dark_mode = target_dark
+        self.palette = DARK_PALETTE if self.is_dark_mode else LIGHT_PALETTE
+        self.cover_engine.clear_cache()
+        self._apply_theme_palette()
+
+    def _cycle_theme_mode(self) -> None:
+        order = ["auto", "dark", "light"]
+        next_idx = (order.index(self.theme_mode) + 1) % len(order) if self.theme_mode in order else 0
+        self.set_theme_mode(order[next_idx])
+
+    def _poll_os_dark_mode_if_auto(self) -> None:
+        """Checks host OS Dark Mode every 1.2s when `theme_mode == 'auto'` and switches automatically."""
+        if self.theme_mode != "auto":
+            return
+        now = time.monotonic()
+        if now - self._last_os_dark_check < 1.2:
+            return
+        self._last_os_dark_check = now
+
+        os_dark = detect_system_dark_mode()
+        if os_dark != self.is_dark_mode:
+            self.is_dark_mode = os_dark
+            self.palette = DARK_PALETTE if self.is_dark_mode else LIGHT_PALETTE
+            self.cover_engine.clear_cache()
+            self._apply_theme_palette()
+
+    def _get_theme_badge_text(self) -> str:
+        if self.theme_mode == "auto":
+            state_str = "深色 Dark" if self.is_dark_mode else "淺色 Light"
+            return f"🌗 自動跟隨系統 ({state_str})"
+        elif self.theme_mode == "dark":
+            return "🌙 強制深色模式 (Dark)"
+        else:
+            return "☀️ 強制淺色模式 (Light)"
+
+    def _apply_theme_palette(self) -> None:
+        p = self.palette
+        self.root.configure(bg=p.page_bg)
+        self.main_container.configure(bg=p.page_bg)
+        self.features_grid.configure(bg=p.page_bg)
+
+        # Configure ttk Treeview & Scale styles for current Light/Dark palette
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        style.configure(
+            "Depth.Treeview",
+            background=p.card_bg,
+            fieldbackground=p.card_bg,
+            foreground=p.text_primary,
+            rowheight=24,
+            borderwidth=0,
+            font=("Segoe UI", 9),
+        )
+        style.configure(
+            "Depth.Treeview.Heading",
+            background=p.card_hover_bg,
+            foreground=p.text_primary,
+            borderwidth=0,
+            font=("Segoe UI", 9, "bold"),
+            padding=(6, 4),
+        )
+        style.map(
+            "Depth.Treeview",
+            background=[("selected", "#10B981")],
+            foreground=[("selected", "#FFFFFF")],
+        )
+
+        # Update Navbar widgets
+        self.navbar_frame.configure(bg=p.nav_bg, highlightbackground=p.nav_border)
+        self.nav_left_lbl.configure(bg=p.nav_bg, fg=p.text_secondary)
+        self.nav_center_lbl.configure(bg=p.nav_bg, fg=p.text_primary)
+        self.nav_conn_box.configure(bg=p.nav_bg)
+        for lbl in self.nav_conn_labels:
+            lbl.configure(bg=p.nav_bg, fg=p.text_secondary)
+        self.ip_entry.configure(bg=p.input_bg, fg=p.text_primary, insertbackground=p.text_primary)
+        self.port_entry.configure(bg=p.input_bg, fg=p.text_primary, insertbackground=p.text_primary)
+        self.bus_spin.configure(bg=p.input_bg, fg=p.text_primary)
+        self.tdm_chk.configure(
+            bg=p.nav_bg, fg=p.text_primary, activebackground=p.nav_bg, selectcolor=p.input_bg
+        )
+        self.btn_theme_toggle.configure(
+            text=self._get_theme_badge_text(),
+            bg="#1E293B" if p.is_dark else "#F1F5F9",
+            fg="#F8FAFC" if p.is_dark else "#0F172A",
+            activebackground="#334155" if p.is_dark else "#E2E8F0",
+        )
+
+        # Update Hero canvas & Feature column canvases
+        self.hero_canvas.configure(bg=p.page_bg)
+        for col_canvas in (self.col1_canvas, self.col2_canvas, self.col3_canvas):
+            col_canvas.configure(bg=p.page_bg)
+
+        # Update embedded frames inside the 3 Feature Cards
+        self.col1_inner.configure(bg=p.card_bg)
+        self.cat_canvas.configure(bg=p.card_bg)
+
+        self.col2_inner.configure(bg=p.card_bg)
+        self.col2_search_bar.configure(bg=p.card_hover_bg, highlightbackground=p.card_border)
+        self.search_icon_lbl.configure(bg=p.card_hover_bg, fg=p.text_secondary)
+        self.search_entry.configure(bg=p.card_bg, fg=p.text_primary, insertbackground=p.text_primary)
+        self.chk_auto_apply.configure(
+            bg=p.card_hover_bg, fg=p.text_primary, activebackground=p.card_hover_bg, selectcolor=p.card_bg
+        )
+        self.chk_rest_pose.configure(
+            bg=p.card_hover_bg, fg=p.text_primary, activebackground=p.card_hover_bg, selectcolor=p.card_bg
+        )
+        self.pose_canvas.configure(bg=p.card_bg)
+
+        self.col3_inner.configure(bg=p.card_bg)
+        self.col3_filter_bar.configure(bg=p.card_bg)
+        self._set_muscle_group_filter(self.selected_muscle_group)
+
+        self.floating_canvas.configure(bg=p.page_bg)
+
+        self._redraw_hero_section()
+        self._redraw_feature_col_1()
+        self._redraw_feature_col_2()
+        self._redraw_feature_col_3()
+        self._redraw_category_cards()
+        self._redraw_pose_cards()
+        self._redraw_floating_console()
+
+    # --------------------------------------------------------------------------
+    # BUILD UI LAYOUT (MATCHING `46-dimensional-layering.html` STRUCTURE)
+    # --------------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        p = self.palette
+
+        # ======================================================================
+        # 1. STICKY TOP NAVBAR (`<nav class="bg-white/80 backdrop-blur-lg border-b">`)
+        # ======================================================================
+        self.navbar_frame = tk.Frame(
+            self.root,
+            bg=p.nav_bg,
+            highlightbackground=p.nav_border,
+            highlightthickness=1,
+            padx=20,
+            pady=8,
+        )
+        self.navbar_frame.pack(fill="x", side="top")
+
+        self.nav_left_lbl = tk.Label(
+            self.navbar_frame,
+            text="← Minito_OSCPOSE",
+            bg=p.nav_bg,
+            fg=p.text_secondary,
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.nav_left_lbl.pack(side="left", padx=(0, 14))
+
+        self.nav_center_lbl = tk.Label(
+            self.navbar_frame,
+            text="#46 Dimensional Layering · Design in Depth",
+            bg=p.nav_bg,
+            fg=p.text_primary,
+            font=("Segoe UI", 11, "bold"),
+        )
+        self.nav_center_lbl.pack(side="left")
+
+        # Right side of Navbar: Theme Auto-Detect Switcher + OSC Connection Bar
+        self.btn_theme_toggle = tk.Button(
+            self.navbar_frame,
+            text=self._get_theme_badge_text(),
+            command=self._cycle_theme_mode,
+            bg="#F1F5F9",
+            fg="#0F172A",
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            font=("Segoe UI", 8, "bold"),
+        )
+        self.btn_theme_toggle.pack(side="right", padx=(8, 0))
+
+        self.nav_conn_box = tk.Frame(self.navbar_frame, bg=p.nav_bg)
+        self.nav_conn_box.pack(side="right", padx=6)
+        self.nav_conn_labels: List[tk.Label] = []
+
+        self.ip_var = tk.StringVar(value="127.0.0.1")
+        self.port_var = tk.IntVar(value=9000)
+        self.tdm_var = tk.BooleanVar(value=True)
+        self.bus_var = tk.IntVar(value=2)
+        self.enable_var = tk.BooleanVar(value=False)
+        self.freeze_var = tk.BooleanVar(value=False)
+
+        lbl_osc = tk.Label(self.nav_conn_box, text="OSC IP:", font=("Segoe UI", 8, "bold"))
+        lbl_osc.pack(side="left", padx=(0, 3))
+        self.nav_conn_labels.append(lbl_osc)
+
+        self.ip_entry = tk.Entry(
+            self.nav_conn_box, textvariable=self.ip_var, width=11, relief="solid", bd=1, font=("Consolas", 9)
+        )
+        self.ip_entry.pack(side="left", padx=2, ipady=1)
+
+        lbl_colon = tk.Label(self.nav_conn_box, text=":", font=("Consolas", 9, "bold"))
+        lbl_colon.pack(side="left")
+        self.nav_conn_labels.append(lbl_colon)
+
+        self.port_entry = tk.Entry(
+            self.nav_conn_box, textvariable=self.port_var, width=5, relief="solid", bd=1, font=("Consolas", 9)
+        )
+        self.port_entry.pack(side="left", padx=2, ipady=1)
+
+        tk.Button(
+            self.nav_conn_box,
+            text="套用",
+            command=self._apply_connection,
+            bg="#6366F1",
+            fg="#FFFFFF",
+            activebackground="#4F46E5",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            padx=8,
+            pady=2,
+            cursor="hand2",
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left", padx=(4, 10))
+
+        self.tdm_chk = tk.Checkbutton(
+            self.nav_conn_box,
+            text="TDM 多工同步",
+            variable=self.tdm_var,
+            command=self._on_mode_change,
+            font=("Segoe UI", 8, "bold"),
+        )
+        self.tdm_chk.pack(side="left", padx=2)
+
+        lbl_bus = tk.Label(self.nav_conn_box, text="Buses:", font=("Segoe UI", 8))
+        lbl_bus.pack(side="left", padx=(4, 2))
+        self.nav_conn_labels.append(lbl_bus)
+
+        self.bus_spin = tk.Spinbox(
+            self.nav_conn_box,
+            from_=1,
+            to=4,
+            textvariable=self.bus_var,
+            width=2,
+            command=self._on_mode_change,
+            relief="solid",
+            bd=1,
+            font=("Consolas", 9, "bold"),
+        )
+        self.bus_spin.pack(side="left", padx=2)
+
+        # ======================================================================
+        # MAIN CONTAINER (`<div class="max-w-6xl mx-auto p-8">`)
+        # ======================================================================
+        self.main_container = tk.Frame(self.root, bg=p.page_bg)
+        self.main_container.pack(fill="both", expand=True, padx=22, pady=(8, 14))
+
+        # ----------------------------------------------------------------------
+        # 2. HERO WITH LAYERED CARDS ("Design in Depth" + "Stacked Perspectives")
+        # ----------------------------------------------------------------------
+        self.hero_canvas = tk.Canvas(
+            self.main_container,
+            height=138,
+            bg=p.page_bg,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.hero_canvas.pack(fill="x", pady=(0, 10))
+        self.hero_canvas.bind("<Configure>", lambda _e: self._redraw_hero_section())
+        self.hero_canvas.bind("<Button-1>", self._on_hero_canvas_click)
+
+        # ----------------------------------------------------------------------
+        # 3. FEATURE CARDS WITH OFFSET GRADIENT SHADOWS (`grid grid-cols-3 gap-8`)
+        #    Layer 1: Pink->Rose (`cover.jpg` / Folder Image Category Gallery)
+        #    Layer 2: Amber->Orange (Pose Stack Deck)
+        #    Layer 3: Emerald->Teal (93-Channel Foreground Telemetry)
+        # ----------------------------------------------------------------------
+        self.features_grid = tk.Frame(self.main_container, bg=p.page_bg)
+        self.features_grid.pack(fill="both", expand=True, pady=(0, 10))
+        self.features_grid.grid_columnconfigure(0, weight=33, minsize=330)
+        self.features_grid.grid_columnconfigure(1, weight=34, minsize=350)
+        self.features_grid.grid_columnconfigure(2, weight=33, minsize=340)
+        self.features_grid.grid_rowconfigure(0, weight=1)
+
+        # --- FEATURE CARD 1: LAYER 1 (Category Cover Gallery — Pink/Rose) ---
+        self.col1_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
+        self.col1_canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self.col1_inner = tk.Frame(self.col1_canvas, bg=p.card_bg)
+
+        self.cat_canvas = tk.Canvas(self.col1_inner, bg=p.card_bg, highlightthickness=0, bd=0)
+        self.cat_scrollbar = ttk.Scrollbar(self.col1_inner, orient="vertical", command=self.cat_canvas.yview)
+        self.cat_canvas.configure(yscrollcommand=self.cat_scrollbar.set)
+        self.cat_canvas.pack(side="left", fill="both", expand=True)
+        self.cat_scrollbar.pack(side="right", fill="y")
+
+        self.col1_canvas.bind("<Configure>", lambda _e: self._redraw_feature_col_1())
+        self.col1_canvas.bind("<Button-1>", self._on_col1_header_click)
+        self.cat_canvas.bind("<Configure>", lambda _e: self._redraw_category_cards())
+        self.cat_canvas.bind("<Motion>", self._on_cat_canvas_motion)
+        self.cat_canvas.bind("<Leave>", self._on_cat_canvas_leave)
+        self.cat_canvas.bind("<Button-1>", self._on_cat_canvas_click)
+        self.cat_canvas.bind("<MouseWheel>", lambda e: self.cat_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        self.cat_canvas.bind("<Button-4>", lambda _e: self.cat_canvas.yview_scroll(-1, "units"))
+        self.cat_canvas.bind("<Button-5>", lambda _e: self.cat_canvas.yview_scroll(1, "units"))
+
+        # --- FEATURE CARD 2: LAYER 2 (Pose Stack Deck — Amber/Orange) ---
+        self.col2_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
+        self.col2_canvas.grid(row=0, column=1, sticky="nsew", padx=8)
+        self.col2_inner = tk.Frame(self.col2_canvas, bg=p.card_bg)
+
+        self.col2_search_bar = tk.Frame(
+            self.col2_inner,
+            bg=p.card_hover_bg,
+            highlightbackground=p.card_border,
+            highlightthickness=1,
+            padx=8,
+            pady=5,
+        )
+        self.col2_search_bar.pack(fill="x", pady=(0, 6))
+
+        self.search_icon_lbl = tk.Label(self.col2_search_bar, text="🔍", font=("Segoe UI", 9))
+        self.search_icon_lbl.pack(side="left", padx=(0, 4))
+
+        self.search_var = tk.StringVar(value="")
+        self.search_var.trace_add("write", lambda *_: self._filter_anim_list())
+        self.search_entry = tk.Entry(
+            self.col2_search_bar, textvariable=self.search_var, relief="solid", bd=1, font=("Segoe UI", 9)
+        )
+        self.search_entry.pack(side="left", fill="x", expand=True, ipady=1, padx=(0, 6))
+
+        self.auto_apply_var = tk.BooleanVar(value=True)
+        self.chk_auto_apply = tk.Checkbutton(
+            self.col2_search_bar,
+            text="點選即套用",
+            variable=self.auto_apply_var,
+            font=("Segoe UI", 8, "bold"),
+        )
+        self.chk_auto_apply.pack(side="left", padx=2)
+
+        self.rest_fallback_var = tk.BooleanVar(value=True)
+        self.chk_rest_pose = tk.Checkbutton(
+            self.col2_search_bar,
+            text="自然站姿基底",
+            variable=self.rest_fallback_var,
+            command=self._on_rest_fallback_toggle,
+            font=("Segoe UI", 8, "bold"),
+        )
+        self.chk_rest_pose.pack(side="left", padx=2)
+
+        pose_list_wrap = tk.Frame(self.col2_inner, bg=p.card_bg)
+        pose_list_wrap.pack(fill="both", expand=True)
+
+        self.pose_canvas = tk.Canvas(pose_list_wrap, bg=p.card_bg, highlightthickness=0, bd=0)
+        self.pose_scrollbar = ttk.Scrollbar(pose_list_wrap, orient="vertical", command=self.pose_canvas.yview)
+        self.pose_canvas.configure(yscrollcommand=self.pose_scrollbar.set)
+        self.pose_canvas.pack(side="left", fill="both", expand=True)
+        self.pose_scrollbar.pack(side="right", fill="y")
+
+        self.col2_canvas.bind("<Configure>", lambda _e: self._redraw_feature_col_2())
+        self.col2_canvas.bind("<Button-1>", self._on_col2_header_click)
+        self.pose_canvas.bind("<Configure>", lambda _e: self._redraw_pose_cards())
+        self.pose_canvas.bind("<Motion>", self._on_pose_canvas_motion)
+        self.pose_canvas.bind("<Leave>", self._on_pose_canvas_leave)
+        self.pose_canvas.bind("<Button-1>", self._on_pose_canvas_click)
+        self.pose_canvas.bind("<MouseWheel>", lambda e: self.pose_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        self.pose_canvas.bind("<Button-4>", lambda _e: self.pose_canvas.yview_scroll(-1, "units"))
+        self.pose_canvas.bind("<Button-5>", lambda _e: self.pose_canvas.yview_scroll(1, "units"))
+
+        # --- FEATURE CARD 3: LAYER 3 (93-Channel Telemetry — Emerald/Teal) ---
+        self.col3_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
+        self.col3_canvas.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        self.col3_inner = tk.Frame(self.col3_canvas, bg=p.card_bg)
+
+        self.col3_filter_bar = tk.Frame(self.col3_inner, bg=p.card_bg)
+        self.col3_filter_bar.pack(fill="x", pady=(0, 6))
+
+        self.group_buttons: Dict[str, tk.Button] = {}
+        groups = [
+            ("ALL", "全部(93)"),
+            ("Root & Height", "根骨骼(4)"),
+            ("Torso & Head", "軀幹(15)"),
+            ("Legs", "雙腿(16)"),
+            ("Arms", "雙臂(18)"),
+            ("Fingers", "手指(40)"),
+        ]
+        for g_key, g_label in groups:
+            btn = tk.Button(
+                self.col3_filter_bar,
+                text=g_label,
+                command=lambda k=g_key: self._set_muscle_group_filter(k),
+                relief="flat",
+                bd=0,
+                padx=6,
+                pady=3,
+                cursor="hand2",
+                font=("Segoe UI", 8, "bold"),
+            )
+            btn.pack(side="left", padx=(0, 3))
+            self.group_buttons[g_key] = btn
+
+        tree_wrap = tk.Frame(self.col3_inner, bg=p.card_bg)
+        tree_wrap.pack(fill="both", expand=True)
+
+        cols = ("channel_id", "group", "muscle_name", "has_curve", "current_val")
+        self.tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", style="Depth.Treeview")
+        self.tree.heading("channel_id", text="CH")
+        self.tree.heading("group", text="部位")
+        self.tree.heading("muscle_name", text="Humanoid 通道名稱")
+        self.tree.heading("has_curve", text="狀態")
+        self.tree.heading("current_val", text="數值")
+
+        self.tree.column("channel_id", width=34, anchor="center")
+        self.tree.column("group", width=74, anchor="center")
+        self.tree.column("muscle_name", width=150, anchor="w")
+        self.tree.column("has_curve", width=48, anchor="center")
+        self.tree.column("current_val", width=58, anchor="e")
+
+        tree_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        tree_scroll.pack(side="right", fill="y")
+
+        self.col3_canvas.bind("<Configure>", lambda _e: self._redraw_feature_col_3())
+        self._populate_tree_rows()
+
+        # ----------------------------------------------------------------------
+        # 4. FLOATING UI ELEMENTS SECTION (`bg-gradient-to-br from-slate-900 to-slate-800 rounded-3xl`)
+        #    Left: Height Adjustment Radial + Timeline Controls + White/Slate CTA Buttons
+        #    Right: Frosted Glass Card (`bg-white/10`) with Red/Yellow/Green dots + Root Bars + `+Pitch` Badge
+        # ----------------------------------------------------------------------
+        self.floating_canvas = tk.Canvas(
+            self.main_container,
+            height=176,
+            bg=p.page_bg,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.floating_canvas.pack(fill="x")
+        self.floating_canvas.bind("<Configure>", lambda _e: self._redraw_floating_console())
+        self.floating_canvas.bind("<Button-1>", self._on_floating_canvas_click)
+
+        # Embedded Sliders inside the Floating Elements Dark Slate Console
+        self.floating_sliders_frame = tk.Frame(self.floating_canvas, bg="#0F172A")
+
+        # Row 1: Height Radial Slider (`Minito/OSC/Height`)
+        h_row = tk.Frame(self.floating_sliders_frame, bg="#0F172A")
+        h_row.pack(fill="x", pady=(0, 6))
+
+        tk.Label(
+            h_row,
+            text="📏 高度調整 Height Radial:",
+            bg="#0F172A",
+            fg="#E2E8F0",
+            font=("Segoe UI", 9, "bold"),
+            width=22,
+            anchor="w",
+        ).pack(side="left")
+
+        self.height_radial_var = tk.DoubleVar(value=0.5)
+        self.height_label_var = tk.StringVar(value="50% (+0.00m)")
+        self.height_scale = ttk.Scale(
+            h_row,
+            from_=0.0,
+            to=1.0,
+            orient="horizontal",
+            variable=self.height_radial_var,
+            command=self._on_height_slider_change,
+        )
+        self.height_scale.pack(side="left", fill="x", expand=True, padx=8)
+
+        tk.Label(
+            h_row,
+            textvariable=self.height_label_var,
+            bg="#1E293B",
+            fg="#38BDF8",
+            padx=6,
+            pady=1,
+            font=("Consolas", 8, "bold"),
+            width=13,
+        ).pack(side="left", padx=(0, 4))
+
+        tk.Button(
+            h_row,
+            text="重置 50%",
+            command=self._reset_height,
+            bg="#334155",
+            fg="#FFFFFF",
+            activebackground="#475569",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            padx=7,
+            pady=1,
+            cursor="hand2",
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left")
+
+        # Row 2: Timeline Scrubber + Speed/Hz
+        t_row = tk.Frame(self.floating_sliders_frame, bg="#0F172A")
+        t_row.pack(fill="x")
+
+        tk.Label(
+            t_row,
+            text="⏱️ 時間軸與播放控制:",
+            bg="#0F172A",
+            fg="#E2E8F0",
+            font=("Segoe UI", 9, "bold"),
+            width=22,
+            anchor="w",
+        ).pack(side="left")
+
+        self.timeline_var = tk.DoubleVar(value=0.0)
+        self.timeline_scale = ttk.Scale(
+            t_row,
+            from_=0.0,
+            to=3.0,
+            orient="horizontal",
+            variable=self.timeline_var,
+            command=self._on_scrub,
+        )
+        self.timeline_scale.pack(side="left", fill="x", expand=True, padx=8)
+
+        self.time_label_var = tk.StringVar(value="0.00s / 3.00s")
+        tk.Label(
+            t_row,
+            textvariable=self.time_label_var,
+            bg="#1E293B",
+            fg="#A5B4FC",
+            padx=6,
+            pady=1,
+            font=("Consolas", 8, "bold"),
+            width=13,
+        ).pack(side="left", padx=(0, 4))
+
+        self.loop_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(
+            t_row,
+            text="循環",
+            variable=self.loop_var,
+            command=lambda: setattr(self.engine, "loop", self.loop_var.get()),
+            bg="#0F172A",
+            fg="#CBD5E1",
+            activebackground="#0F172A",
+            selectcolor="#1E293B",
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left")
+
+        self.speed_var = tk.DoubleVar(value=1.0)
+        self.hz_var = tk.DoubleVar(value=45.0)
+        self.file_label_var = tk.StringVar(
+            value="BuiltIn_Wave_And_Fingers_Demo · 50/93 CH · Built-In Demo"
+        )
+
+        # Backward compatibility aliases
+        self.cat_listbox = None
+        self.anim_listbox = None
+
+    # --------------------------------------------------------------------------
+    # SECTION 2 RENDERER: HERO WITH LAYERED CARDS (`46-dimensional-layering.html`)
+    # --------------------------------------------------------------------------
+
+    def _redraw_hero_section(self) -> None:
+        c = self.hero_canvas
+        c.delete("all")
+        w = max(800, c.winfo_width())
+        h = max(130, c.winfo_height())
+        p = self.palette
+        page_rgb = _hex_to_rgb(p.page_bg)
+
+        # Left Side: Hero Typography ("Design in Depth")
+        c.create_text(
+            8,
+            14,
+            text="Design in Depth",
+            fill=p.text_primary,
+            font=("Segoe UI", 26, "bold"),
+            anchor="nw",
+        )
+        c.create_text(
+            10,
+            60,
+            text="Create visual hierarchy through layered elements, shadows, and depth.\n"
+                 "自動讀取分類資料夾 cover.jpg 封面 · 無封面自動顯示 3D 資料夾圖片 · 自動偵測系統深色模式。",
+            fill=p.text_secondary,
+            font=("Segoe UI", 9),
+            anchor="nw",
+        )
+
+        # Active Clip Pill under Hero text
+        draw_pill_badge(
+            c,
+            10,
+            104,
+            f"🎞️ {self.file_label_var.get()}",
+            bg="#1E293B" if p.is_dark else "#E2E8F0",
+            fg="#F8FAFC" if p.is_dark else "#0F172A",
+            border="#334155" if p.is_dark else "#CBD5E1",
+            font_size=8,
+            pad_x=10,
+            pad_y=4,
+        )
+
+        # Right Side: "Stacked Perspectives" 3-Layer Gradient Card Stack (from `46-dimensional-layering.html`!)
+        stack_w = min(500, int(w * 0.45))
+        stack_h = h - 22
+        sx1 = w - stack_w - 18
+        sy1 = 6
+
+        # Layer 1 (Back): `from-indigo-500 to-purple-600 translate-x-8 translate-y-8 opacity-20`
+        bg_layer_photo = self.cover_engine.get_gradient_card_photo(
+            stack_w, stack_h, p.hero_back_start, p.hero_back_end, page_rgb, radius=22, alpha=0.25 if not p.is_dark else 0.35
+        )
+        if bg_layer_photo:
+            c.create_image(sx1 + 14, sy1 + 12, image=bg_layer_photo, anchor="nw")
+        else:
+            draw_rounded_rect(c, sx1 + 14, sy1 + 12, sx1 + stack_w + 14, sy1 + stack_h + 12, radius=22, fill="#C7D2FE", outline="")
+
+        # Layer 2 (Middle): `from-violet-500 to-indigo-600 translate-x-4 translate-y-4 opacity-40`
+        mid_layer_photo = self.cover_engine.get_gradient_card_photo(
+            stack_w, stack_h, p.hero_mid_start, p.hero_mid_end, page_rgb, radius=22, alpha=0.50 if not p.is_dark else 0.60
+        )
+        if mid_layer_photo:
+            c.create_image(sx1 + 7, sy1 + 6, image=mid_layer_photo, anchor="nw")
+        else:
+            draw_rounded_rect(c, sx1 + 7, sy1 + 6, sx1 + stack_w + 7, sy1 + stack_h + 6, radius=22, fill="#818CF8", outline="")
+
+        # Layer 3 (Front): `from-blue-500 to-violet-600 rounded-3xl shadow-2xl`
+        front_layer_photo = self.cover_engine.get_gradient_card_photo(
+            stack_w, stack_h, p.hero_front_start, p.hero_front_end, page_rgb, radius=22, alpha=1.0
+        )
+        if front_layer_photo:
+            c.create_image(sx1, sy1, image=front_layer_photo, anchor="nw")
+        else:
+            draw_rounded_rect(c, sx1, sy1, sx1 + stack_w, sy1 + stack_h, radius=22, fill="#4F46E5", outline="")
+
+        # Text inside "Stacked Perspectives" Front Card
+        c.create_text(
+            sx1 + 22,
+            sy1 + 14,
+            text="Stacked Perspectives · 93-Channel OSC",
+            fill="#FFFFFF",
+            font=("Segoe UI", 13, "bold"),
+            anchor="nw",
+        )
+        c.create_text(
+            sx1 + 22,
+            sy1 + 38,
+            text="Layer 0 Override (Height + Prone/Supine) + 89 Additive Muscle Layers",
+            fill="#E0E7FF",
+            font=("Segoe UI", 8),
+            anchor="nw",
+        )
+
+        # Interactive CTA Buttons inside the Stacked Perspectives Card (`bg-white text-indigo-600 rounded-xl`)
+        self._hero_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
+
+        # Button 1: Enable OSC Streaming
+        is_en = self.enable_var.get()
+        btn1_bg = "#10B981" if is_en else "#FFFFFF"
+        btn1_fg = "#FFFFFF" if is_en else "#4F46E5"
+        btn1_txt = "● OSC 串流運行中 (ON)" if is_en else "▶ 啟用 OSC 串流 (Explore Depth)"
+        bx1, by1, bx2, by2 = sx1 + 22, sy1 + 66, sx1 + 220, sy1 + 98
+        draw_rounded_rect(c, bx1, by1, bx2, by2, radius=10, fill=btn1_bg, outline="")
+        c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=btn1_txt, fill=btn1_fg, font=("Segoe UI", 9, "bold"))
+        self._hero_btn_bounds["enable"] = (bx1, by1, bx2, by2)
+
+        # Button 2: Freeze Pose for Avatar Pose System (APS)
+        is_frz = self.freeze_var.get()
+        btn2_bg = "#F59E0B" if is_frz else "#312E81"
+        btn2_fg = "#FFFFFF"
+        btn2_txt = "❄ 已凍結 (可開 APS 鎖定)" if is_frz else "❄ 凍結姿勢 (APS Lock)"
+        fx1, fy1, fx2, fy2 = sx1 + 230, sy1 + 66, sx1 + 388, sy1 + 98
+        draw_rounded_rect(c, fx1, fy1, fx2, fy2, radius=10, fill=btn2_bg, outline="#6366F1")
+        c.create_text((fx1 + fx2) * 0.5, (fy1 + fy2) * 0.5, text=btn2_txt, fill=btn2_fg, font=("Segoe UI", 9, "bold"))
+        self._hero_btn_bounds["freeze"] = (fx1, fy1, fx2, fy2)
+
+        # Button 3: Force Resend All 93 Channels
+        rx1, ry1, rx2, ry2 = sx1 + 396, sy1 + 66, sx1 + stack_w - 16, sy1 + 98
+        draw_rounded_rect(c, rx1, ry1, rx2, ry2, radius=10, fill="#4338CA", outline="#818CF8")
+        c.create_text((rx1 + rx2) * 0.5, (ry1 + ry2) * 0.5, text="⚡ 重發", fill="#FFFFFF", font=("Segoe UI", 9, "bold"))
+        self._hero_btn_bounds["resend"] = (rx1, ry1, rx2, ry2)
+
+    def _on_hero_canvas_click(self, event) -> None:
+        for key, (x1, y1, x2, y2) in getattr(self, "_hero_btn_bounds", {}).items():
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                if key == "enable":
+                    self.enable_var.set(not self.enable_var.get())
+                    self._on_toggle_enable()
+                elif key == "freeze":
+                    self.freeze_var.set(not self.freeze_var.get())
+                    self._on_toggle_freeze()
+                elif key == "resend":
+                    self.engine.force_resend_all()
+                break
+
+    # --------------------------------------------------------------------------
+    # SECTION 3 RENDERERS: 3 FEATURE CARDS WITH OFFSET GRADIENT BACKINGS
+    # --------------------------------------------------------------------------
+
+    def _redraw_feature_col_1(self) -> None:
+        """Layer 1 Card: Pink-to-Rose offset gradient (`from-pink-500 to-rose-500`) + Category Cover Gallery."""
+        c = self.col1_canvas
+        c.delete("all")
+        w = max(260, c.winfo_width())
+        h = max(280, c.winfo_height())
+        p = self.palette
+        page_rgb = _hex_to_rgb(p.page_bg)
+
+        pad = 10
+        x1, y1, x2, y2 = 4, 4, w - pad, h - pad
+        draw_offset_gradient_feature_card(
+            c,
+            self.cover_engine,
+            x1,
+            y1,
+            x2,
+            y2,
+            p.layer1_grad_start,
+            p.layer1_grad_end,
+            p.layer1_hex,
+            p.card_bg,
+            p.card_border,
+            page_rgb,
+            offset_px=7.0,
+            radius=18.0,
+        )
+
+        # Icon Box (`w-14 h-14 bg-pink-100 rounded-xl`)
+        draw_rounded_rect(c, x1 + 16, y1 + 14, x1 + 58, y1 + 56, radius=12, fill=p.layer1_icon_bg, outline="")
+        # Swatch SVG icon in pink-600
+        c.create_rectangle(x1 + 26, y1 + 22, x1 + 36, y1 + 46, outline=p.layer1_icon_fg, width=2)
+        c.create_polygon(
+            x1 + 36, y1 + 26, x1 + 48, y1 + 32, x1 + 38, y1 + 46,
+            outline=p.layer1_icon_fg, fill="", width=2
+        )
+
+        # Title & Subtitle (`Layer 1`)
+        c.create_text(
+            x1 + 68,
+            y1 + 15,
+            text="Layer 1 · 分類封面 (cover.jpg)",
+            fill=p.text_primary,
+            font=("Segoe UI", 11, "bold"),
+            anchor="nw",
+        )
+        c.create_text(
+            x1 + 68,
+            y1 + 36,
+            text="無 cover.jpg 時自動顯示 3D 資料夾圖片",
+            fill=p.text_secondary,
+            font=("Segoe UI", 8),
+            anchor="nw",
+        )
+
+        # Action Pills in Header (`🖼️ 設為 cover.jpg` & `🔄 重掃描`)
+        self._col1_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
+        b1_x1, b1_y1, b1_x2, b1_y2 = x2 - 148, y1 + 16, x2 - 64, y1 + 38
+        draw_rounded_rect(c, b1_x1, b1_y1, b1_x2, b1_y2, radius=7, fill=p.layer1_icon_bg, outline="")
+        c.create_text((b1_x1 + b1_x2) * 0.5, (b1_y1 + b1_y2) * 0.5, text="🖼️ 設為封面", fill=p.layer1_icon_fg, font=("Segoe UI", 8, "bold"))
+        self._col1_btn_bounds["set_cover"] = (b1_x1, b1_y1, b1_x2, b1_y2)
+
+        b2_x1, b2_y1, b2_x2, b2_y2 = x2 - 58, y1 + 16, x2 - 12, y1 + 38
+        draw_rounded_rect(c, b2_x1, b2_y1, b2_x2, b2_y2, radius=7, fill=p.card_hover_bg, outline=p.card_border)
+        c.create_text((b2_x1 + b2_x2) * 0.5, (b2_y1 + b2_y2) * 0.5, text="🔄 掃描", fill=p.text_primary, font=("Segoe UI", 8))
+        self._col1_btn_bounds["rescan"] = (b2_x1, b2_y1, b2_x2, b2_y2)
+
+        c.create_window(
+            x1 + 12,
+            y1 + 66,
+            width=max(100, (x2 - x1) - 24),
+            height=max(100, (y2 - y1) - 78),
+            window=self.col1_inner,
+            anchor="nw",
+        )
+
+    def _on_col1_header_click(self, event) -> None:
+        for key, (x1, y1, x2, y2) in getattr(self, "_col1_btn_bounds", {}).items():
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                if key == "set_cover":
+                    self._set_selected_category_cover()
+                elif key == "rescan":
+                    self._rescan_avaterpose_folder()
+                break
+
+    def _redraw_feature_col_2(self) -> None:
+        """Layer 2 Card: Amber-to-Orange offset gradient (`from-amber-500 to-orange-500`) + Pose Stack Deck."""
+        c = self.col2_canvas
+        c.delete("all")
+        w = max(280, c.winfo_width())
+        h = max(280, c.winfo_height())
+        p = self.palette
+        page_rgb = _hex_to_rgb(p.page_bg)
+
+        pad = 10
+        x1, y1, x2, y2 = 4, 4, w - pad, h - pad
+        draw_offset_gradient_feature_card(
+            c,
+            self.cover_engine,
+            x1,
+            y1,
+            x2,
+            y2,
+            p.layer2_grad_start,
+            p.layer2_grad_end,
+            p.layer2_hex,
+            p.card_bg,
+            p.card_border,
+            page_rgb,
+            offset_px=7.0,
+            radius=18.0,
+        )
+
+        # Icon Box (`w-14 h-14 bg-amber-100 rounded-xl`)
+        draw_rounded_rect(c, x1 + 16, y1 + 14, x1 + 58, y1 + 56, radius=12, fill=p.layer2_icon_bg, outline="")
+        # Stacked cards SVG icon in amber-600
+        c.create_rectangle(x1 + 25, y1 + 33, x1 + 49, y1 + 47, outline=p.layer2_icon_fg, width=2)
+        c.create_line(x1 + 27, y1 + 28, x1 + 47, y1 + 28, fill=p.layer2_icon_fg, width=2)
+        c.create_line(x1 + 30, y1 + 23, x1 + 44, y1 + 23, fill=p.layer2_icon_fg, width=2)
+
+        c.create_text(
+            x1 + 68,
+            y1 + 15,
+            text="Layer 2 · 動作清單 (Pose Stack)",
+            fill=p.text_primary,
+            font=("Segoe UI", 11, "bold"),
+            anchor="nw",
+        )
+        c.create_text(
+            x1 + 68,
+            y1 + 36,
+            text="點擊任意卡片立即串流姿勢至 VRChat",
+            fill=p.text_secondary,
+            font=("Segoe UI", 8),
+            anchor="nw",
+        )
+
+        # Header quick buttons (`📂 目錄`, `📄 .anim`, `✨ 範例`)
+        self._col2_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
+        btns = [
+            ("open_dir", "📂 目錄", x2 - 158, x2 - 110),
+            ("browse", "📄 .anim", x2 - 106, x2 - 58),
+            ("demo", "✨ 範例", x2 - 54, x2 - 10),
+        ]
+        for key, label, bx1, bx2 in btns:
+            by1, by2 = y1 + 16, y1 + 38
+            draw_rounded_rect(
+                c, bx1, by1, bx2, by2, radius=7,
+                fill=p.layer2_icon_bg if key == "browse" else p.card_hover_bg,
+                outline="" if key == "browse" else p.card_border,
+            )
+            c.create_text(
+                (bx1 + bx2) * 0.5,
+                (by1 + by2) * 0.5,
+                text=label,
+                fill=p.layer2_icon_fg if key == "browse" else p.text_primary,
+                font=("Segoe UI", 8, "bold" if key == "browse" else "normal"),
+            )
+            self._col2_btn_bounds[key] = (bx1, by1, bx2, by2)
+
+        c.create_window(
+            x1 + 12,
+            y1 + 66,
+            width=max(100, (x2 - x1) - 24),
+            height=max(100, (y2 - y1) - 78),
+            window=self.col2_inner,
+            anchor="nw",
+        )
+
+    def _on_col2_header_click(self, event) -> None:
+        for key, (x1, y1, x2, y2) in getattr(self, "_col2_btn_bounds", {}).items():
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                if key == "open_dir":
+                    self._open_avaterpose_folder()
+                elif key == "browse":
+                    self._browse_anim_file()
+                elif key == "demo":
+                    self._load_demo_anim()
+                break
+
+    def _redraw_feature_col_3(self) -> None:
+        """Layer 3 Card: Emerald-to-Teal offset gradient (`from-emerald-500 to-teal-500`) + 93-Ch Telemetry."""
+        c = self.col3_canvas
+        c.delete("all")
+        w = max(260, c.winfo_width())
+        h = max(280, c.winfo_height())
+        p = self.palette
+        page_rgb = _hex_to_rgb(p.page_bg)
+
+        pad = 10
+        x1, y1, x2, y2 = 4, 4, w - pad, h - pad
+        draw_offset_gradient_feature_card(
+            c,
+            self.cover_engine,
+            x1,
+            y1,
+            x2,
+            y2,
+            p.layer3_grad_start,
+            p.layer3_grad_end,
+            p.layer3_hex,
+            p.card_bg,
+            p.card_border,
+            page_rgb,
+            offset_px=7.0,
+            radius=18.0,
+        )
+
+        # Icon Box (`w-14 h-14 bg-emerald-100 rounded-xl`)
+        draw_rounded_rect(c, x1 + 16, y1 + 14, x1 + 58, y1 + 56, radius=12, fill=p.layer3_icon_bg, outline="")
+        # Lightbulb / telemetry SVG icon in emerald-600
+        c.create_oval(x1 + 29, y1 + 22, x1 + 45, y1 + 38, outline=p.layer3_icon_fg, width=2)
+        c.create_line(x1 + 33, y1 + 42, x1 + 41, y1 + 42, fill=p.layer3_icon_fg, width=2)
+        c.create_line(x1 + 35, y1 + 46, x1 + 39, y1 + 46, fill=p.layer3_icon_fg, width=2)
+
+        c.create_text(
+            x1 + 68,
+            y1 + 15,
+            text="Layer 3 · 93 通道前景監控",
+            fill=p.text_primary,
+            font=("Segoe UI", 11, "bold"),
+            anchor="nw",
+        )
+        c.create_text(
+            x1 + 68,
+            y1 + 36,
+            text="89 肌肉 + 4 空間根骨骼 (排除眼/顎保衛 FaceEmo)",
+            fill=p.text_secondary,
+            font=("Segoe UI", 8),
+            anchor="nw",
+        )
+
+        c.create_window(
+            x1 + 12,
+            y1 + 66,
+            width=max(100, (x2 - x1) - 24),
+            height=max(100, (y2 - y1) - 78),
+            window=self.col3_inner,
+            anchor="nw",
+        )
+
+    # --------------------------------------------------------------------------
+    # CATEGORY COVER GALLERY & POSE CARDS RENDERERS
+    # --------------------------------------------------------------------------
+
+    def _redraw_category_cards(self) -> None:
+        c = self.cat_canvas
+        c.delete("all")
+        w = max(240, c.winfo_width())
+        p = self.palette
+
+        card_h = 78
+        gap_y = 12
+        pad_x = 6
+        y_cursor = 6
+        self._cat_card_bounds: List[Tuple[float, float, float, float, int]] = []
+
+        for idx, cat_info in enumerate(self.category_infos):
+            is_selected = (idx == self.selected_category_idx)
+            is_hovered = (idx == self.hovered_category_idx)
+
+            # In `46-dimensional-layering.html`, hovering shifts the offset gradient layer from +3px to +6px!
+            offset_px = 5.0 if (is_hovered or is_selected) else 3.0
+            x1 = pad_x
+            y1 = y_cursor
+            x2 = w - pad_x - 8
+            y2 = y1 + card_h
+
+            # Offset gradient backing behind each category card
+            back_hex = "#EC4899" if (is_selected or is_hovered) else ("#334155" if p.is_dark else "#F472B6")
+            draw_rounded_rect(
+                c,
+                x1 + offset_px,
+                y1 + offset_px,
+                x2 + offset_px,
+                y2 + offset_px,
+                radius=14.0,
+                fill=back_hex,
+                outline="",
+            )
+
+            # Foreground category card
+            fg_fill = p.card_active_bg if is_selected else (p.card_hover_bg if is_hovered else p.card_bg)
+            fg_border = "#EC4899" if is_selected else (p.card_hover_border if is_hovered else p.card_border)
+            draw_rounded_rect(
+                c,
+                x1,
+                y1,
+                x2,
+                y2,
+                radius=14.0,
+                fill=fg_fill,
+                outline=fg_border,
+                width=2 if is_selected else 1,
+            )
+
+            # Cover Image (`cover.jpg` if present, otherwise 3D Dimensional Folder Image `資料夾圖片`)
+            photo = self.cover_engine.get_category_photo(cat_info, is_dark=p.is_dark)
+            thumb_x = x1 + 10
+            thumb_y = y1 + (card_h - self.cover_engine.thumb_height) * 0.5
+            if photo is not None:
+                c.create_image(thumb_x, thumb_y, image=photo, anchor="nw")
+
+            text_x = thumb_x + self.cover_engine.thumb_width + 10
+
+            # Badge (`COVER.JPG` vs `FOLDER IMG`)
+            if cat_info.has_custom_cover:
+                b_txt, b_bg, b_fg, b_bd = "COVER.JPG", "#D1FAE5", "#047857", "#A7F3D0"
+            else:
+                b_txt = "ALL POSES" if cat_info.is_all_bucket else "FOLDER IMG"
+                b_bg = p.layer1_icon_bg
+                b_fg = p.layer1_icon_fg
+                b_bd = p.layer1_icon_bg
+
+            draw_pill_badge(c, text_x, y1 + 10, b_txt, bg=b_bg, fg=b_fg, border=b_bd, font_size=7, pad_x=5, pad_y=1)
+
+            # Count badge top-right
+            draw_pill_badge(
+                c,
+                x2 - 8,
+                y1 + 10,
+                f"{len(cat_info.entries)} 個動作",
+                bg="#EC4899" if is_selected else p.card_hover_bg,
+                fg="#FFFFFF" if is_selected else p.text_secondary,
+                border="#EC4899" if is_selected else p.card_border,
+                font_size=7,
+                pad_x=5,
+                pad_y=1,
+                anchor="ne",
+            )
+
+            disp_title = cat_info.category_name
+            if len(disp_title) > 20:
+                disp_title = disp_title[:19] + "…"
+            c.create_text(
+                text_x,
+                y1 + 30,
+                text=disp_title,
+                fill=p.text_primary,
+                font=("Segoe UI", 9, "bold"),
+                anchor="nw",
+            )
+
+            sub_txt = (
+                f"🖼️ {os.path.basename(cat_info.cover_path)}"
+                if (cat_info.has_custom_cover and cat_info.cover_path)
+                else ("📂 整合檢視全部動作" if cat_info.is_all_bucket else "📁 預設資料夾圖片封面")
+            )
+            c.create_text(
+                text_x,
+                y1 + 51,
+                text=sub_txt,
+                fill=p.text_secondary,
+                font=("Segoe UI", 8),
+                anchor="nw",
+            )
+
+            self._cat_card_bounds.append((x1, y1, x2, y2, idx))
+            y_cursor += card_h + gap_y
+
+        c.configure(scrollregion=(0, 0, w, max(y_cursor + 6, c.winfo_height())))
+
+    def _redraw_pose_cards(self) -> None:
+        c = self.pose_canvas
+        c.delete("all")
+        w = max(260, c.winfo_width())
+        p = self.palette
+
+        if not self.filtered_entries:
+            c.create_text(
+                w * 0.5,
+                70,
+                text="找不到符合條件的 .anim 動作檔案",
+                fill=p.text_secondary,
+                font=("Segoe UI", 9),
+            )
+            c.configure(scrollregion=(0, 0, w, 140))
+            self._pose_card_bounds = []
+            return
+
+        card_h = 48
+        gap_y = 9
+        pad_x = 6
+        y_cursor = 6
+        self._pose_card_bounds: List[Tuple[float, float, float, float, int]] = []
+
+        for idx, entry in enumerate(self.filtered_entries):
+            is_active = (self.selected_pose_filepath == entry.filepath)
+            is_hovered = (self.hovered_pose_idx == idx)
+
+            offset_px = 4.5 if (is_active or is_hovered) else 2.5
+            x1 = pad_x
+            y1 = y_cursor
+            x2 = w - pad_x - 8
+            y2 = y1 + card_h
+
+            # Amber-to-Orange offset backing (`from-amber-500 to-orange-500`)
+            back_col = "#F59E0B" if (is_active or is_hovered) else ("#334155" if p.is_dark else "#FCD34D")
+            draw_rounded_rect(
+                c,
+                x1 + offset_px,
+                y1 + offset_px,
+                x2 + offset_px,
+                y2 + offset_px,
+                radius=11.0,
+                fill=back_col,
+                outline="",
+            )
+
+            fg_fill = p.card_active_bg if is_active else (p.card_hover_bg if is_hovered else p.card_bg)
+            fg_border = "#F59E0B" if is_active else (p.card_hover_border if is_hovered else p.card_border)
+            draw_rounded_rect(
+                c,
+                x1,
+                y1,
+                x2,
+                y2,
+                radius=11.0,
+                fill=fg_fill,
+                outline=fg_border,
+                width=2 if is_active else 1,
+            )
+
+            draw_pill_badge(
+                c,
+                x1 + 10,
+                y1 + 13,
+                f"#{idx + 1:02d}",
+                bg="#F59E0B" if is_active else p.layer2_icon_bg,
+                fg="#FFFFFF" if is_active else p.layer2_icon_fg,
+                border="#F59E0B" if is_active else p.layer2_icon_bg,
+                font_size=8,
+                pad_x=6,
+                pad_y=2,
+            )
+
+            disp_name = entry.display_name
+            if len(disp_name) > 26:
+                disp_name = disp_name[:25] + "…"
+            c.create_text(
+                x1 + 52,
+                y1 + 8,
+                text=disp_name,
+                fill=p.text_primary,
+                font=("Segoe UI", 9, "bold"),
+                anchor="nw",
+            )
+            c.create_text(
+                x1 + 52,
+                y1 + 27,
+                text=f"📁 {entry.category}",
+                fill=p.text_secondary,
+                font=("Segoe UI", 8),
+                anchor="nw",
+            )
+
+            if is_active:
+                draw_pill_badge(
+                    c, x2 - 8, y1 + 14, "STREAMING", bg="#D1FAE5", fg="#047857", border="#A7F3D0",
+                    font_size=7, pad_x=6, pad_y=2, anchor="ne"
+                )
+            elif is_hovered:
+                draw_pill_badge(
+                    c, x2 - 8, y1 + 14, "套用 →", bg=p.layer2_icon_bg, fg=p.layer2_icon_fg, border=p.layer2_icon_bg,
+                    font_size=7, pad_x=6, pad_y=2, anchor="ne"
+                )
+
+            self._pose_card_bounds.append((x1, y1, x2, y2, idx))
+            y_cursor += card_h + gap_y
+
+        c.configure(scrollregion=(0, 0, w, max(y_cursor + 6, c.winfo_height())))
+
+    # --------------------------------------------------------------------------
+    # SECTION 4 RENDERER: FLOATING UI ELEMENTS DARK SLATE CONSOLE
+    # (`<section class="bg-gradient-to-br from-slate-900 to-slate-800 rounded-3xl">`)
+    # --------------------------------------------------------------------------
+
+    def _redraw_floating_console(self) -> None:
+        c = self.floating_canvas
+        c.delete("all")
+        w = max(800, c.winfo_width())
+        h = max(168, c.winfo_height())
+        p = self.palette
+        page_rgb = _hex_to_rgb(p.page_bg)
+
+        # 1. Dark Slate Rounded-3XL Background (`from-slate-900 to-slate-800`)
+        console_photo = self.cover_engine.get_gradient_card_photo(
+            w - 8, h - 8, p.floating_bg_start, p.floating_bg_end, page_rgb, radius=24, alpha=1.0
+        )
+        if console_photo:
+            c.create_image(4, 4, image=console_photo, anchor="nw")
+        else:
+            draw_rounded_rect(c, 4, 4, w - 4, h - 4, radius=24, fill="#0F172A", outline="#1E293B")
+
+        # Ambient Decorative Glow Circles (`bg-blue-500/20`, `bg-purple-500/20`)
+        c.create_oval(w - 220, -20, w - 60, 120, fill="#172554", outline="")
+        c.create_oval(20, h - 90, 140, h + 20, fill="#2E1065", outline="")
+
+        # Left Column inside Floating Elements: Title + Sliders + Action Buttons
+        c.create_text(
+            26,
+            16,
+            text="Floating Elements · 角色高度微調與時間軸控制台",
+            fill="#FFFFFF",
+            font=("Segoe UI", 13, "bold"),
+            anchor="nw",
+        )
+
+        left_w = max(420, int(w * 0.56))
+        c.create_window(
+            26,
+            46,
+            width=left_w,
+            height=64,
+            window=self.floating_sliders_frame,
+            anchor="nw",
+        )
+
+        # Playback Buttons (`bg-white text-slate-900 rounded-xl` & `bg-slate-700 text-white rounded-xl`)
+        self._floating_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
+        play_btns = [
+            ("play", "▶ 播放 (Get Started)", "#FFFFFF", "#0F172A", 26, 168),
+            ("pause", "⏸ 暫停 (Pause)", "#334155", "#FFFFFF", 176, 286),
+            ("stop", "⏹ 重置 0.0s", "#334155", "#FFFFFF", 294, 396),
+        ]
+        for key, label, bg_col, fg_col, bx1, bx2 in play_btns:
+            by1, by2 = 122, 152
+            draw_rounded_rect(c, bx1, by1, bx2, by2, radius=10, fill=bg_col, outline="")
+            c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=label, fill=fg_col, font=("Segoe UI", 9, "bold"))
+            self._floating_btn_bounds[key] = (bx1, by1, bx2, by2)
+
+        # Right Column inside Floating Elements:
+        # The Frosted Glass Card with Red/Yellow/Green dots (`bg-white/10 backdrop-blur-lg rounded-2xl`)
+        # + Floating `from-blue-500 to-violet-500 rounded-2xl` corner badge!
+        gx1 = left_w + 54
+        gy1 = 18
+        gx2 = w - 28
+        gy2 = h - 22
+
+        draw_rounded_rect(c, gx1, gy1, gx2, gy2, radius=16, fill="#1E293B", outline="#334155", width=1)
+
+        # Red / Yellow / Green traffic light dots from `46-dimensional-layering.html`
+        c.create_oval(gx1 + 14, gy1 + 12, gx1 + 24, gy1 + 22, fill="#F87171", outline="")
+        c.create_oval(gx1 + 30, gy1 + 12, gx1 + 40, gy1 + 22, fill="#FACC15", outline="")
+        c.create_oval(gx1 + 46, gy1 + 12, gx1 + 56, gy1 + 22, fill="#4ADE80", outline="")
+
+        c.create_text(
+            gx1 + 66,
+            gy1 + 10,
+            text="LAYER 0 OVERRIDE · 趴姿/臥姿傾角與高度即時進度條",
+            fill="#94A3B8",
+            font=("Consolas", 8, "bold"),
+            anchor="nw",
+        )
+
+        v_pitch = self.engine.current_values.get(CHANNEL_ROOT_PITCH, 0.0)
+        v_roll = self.engine.current_values.get(CHANNEL_ROOT_ROLL, 0.0)
+        v_yaw = self.engine.current_values.get(CHANNEL_ROOT_YAW, 0.0)
+        v_height = self.engine.current_values.get(CHANNEL_ROOT_HEIGHT, 0.0)
+
+        bars = [
+            ("CH90 Pitch", v_pitch, f"{v_pitch * 180.0:+.0f}°", "#60A5FA"),
+            ("CH91 Roll ", v_roll, f"{v_roll * 180.0:+.0f}°", "#818CF8"),
+            ("CH92 Yaw  ", v_yaw, f"{v_yaw * 180.0:+.0f}°", "#A78BFA"),
+            ("CH93 AnimY", v_height, f"{v_height * MAX_HEIGHT_OFFSET_METERS:+.2f}m", "#34D399"),
+        ]
+
+        bx_start = gx1 + 88
+        bx_end = max(bx_start + 60, gx2 - 118)
+        bx_mid = (bx_start + bx_end) * 0.5
+        bx_half = (bx_end - bx_start) * 0.5
+
+        for idx, (b_label, val, unit_txt, bar_col) in enumerate(bars):
+            by = gy1 + 34 + idx * 22
+            c.create_text(gx1 + 14, by, text=b_label, fill="#CBD5E1", font=("Consolas", 8, "bold"), anchor="nw")
+            draw_rounded_rect(c, bx_start, by + 3, bx_end, by + 11, radius=4, fill="#334155", outline="")
+            c.create_line(bx_mid, by + 1, bx_mid, by + 13, fill="#64748B", width=1)
+
+            clamped = max(-1.0, min(1.0, val))
+            if abs(clamped) > 0.005:
+                fx = bx_mid + clamped * bx_half
+                c.create_rectangle(min(bx_mid, fx), by + 3, max(bx_mid, fx), by + 11, fill=bar_col, outline="")
+
+            c.create_text(bx_end + 8, by, text=unit_txt, fill="#F8FAFC", font=("Consolas", 8, "bold"), anchor="nw")
+
+        # Floating Bottom-Right Corner Badge (`from-blue-500 to-violet-500 rounded-2xl p-4 shadow-xl`)
+        badge_w, badge_h = 98, 52
+        f_bx1, f_by1 = gx2 - badge_w - 8, gy2 - badge_h - 6
+        f_bx2, f_by2 = f_bx1 + badge_w, f_by1 + badge_h
+        draw_rounded_rect(c, f_bx1, f_by1, f_bx2, f_by2, radius=14, fill="#6366F1", outline="#818CF8", width=1)
+
+        menu_offset_m = (self.height_radial_var.get() - 0.5) * 2.0 * MAX_HEIGHT_OFFSET_METERS
+        c.create_text(
+            f_bx1 + 12,
+            f_by1 + 8,
+            text=f"{menu_offset_m:+.2f}m",
+            fill="#FFFFFF",
+            font=("Segoe UI", 11, "bold"),
+            anchor="nw",
+        )
+        c.create_text(
+            f_bx1 + 12,
+            f_by1 + 29,
+            text="Menu Height",
+            fill="#E0E7FF",
+            font=("Segoe UI", 8),
+            anchor="nw",
+        )
+
+    def _on_floating_canvas_click(self, event) -> None:
+        for key, (x1, y1, x2, y2) in getattr(self, "_floating_btn_bounds", {}).items():
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                if key == "play":
+                    self._play()
+                elif key == "pause":
+                    self._pause()
+                elif key == "stop":
+                    self._stop()
+                break
+
+    # --------------------------------------------------------------------------
+    # INTERACTION HANDLERS
+    # --------------------------------------------------------------------------
+
+    def _on_cat_canvas_motion(self, event) -> None:
+        cx = self.cat_canvas.canvasx(event.x)
+        cy = self.cat_canvas.canvasy(event.y)
+        hovered = None
+        for x1, y1, x2, y2, idx in getattr(self, "_cat_card_bounds", []):
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                hovered = idx
+                break
+        if hovered != self.hovered_category_idx:
+            self.hovered_category_idx = hovered
+            self.cat_canvas.configure(cursor="hand2" if hovered is not None else "")
+            self._redraw_category_cards()
+
+    def _on_cat_canvas_leave(self, _event) -> None:
+        if self.hovered_category_idx is not None:
+            self.hovered_category_idx = None
+            self.cat_canvas.configure(cursor="")
+            self._redraw_category_cards()
+
+    def _on_cat_canvas_click(self, event) -> None:
+        cx = self.cat_canvas.canvasx(event.x)
+        cy = self.cat_canvas.canvasy(event.y)
+        for x1, y1, x2, y2, idx in getattr(self, "_cat_card_bounds", []):
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                self._select_category_by_index(idx)
+                break
+
+    def _select_category_by_index(self, idx: int) -> None:
+        if not self.category_infos:
+            return
+        idx = max(0, min(len(self.category_infos) - 1, idx))
+        self.selected_category_idx = idx
+        self.current_category_entries = list(self.category_infos[idx].entries)
+        self._redraw_category_cards()
+        self._filter_anim_list()
+
+    def _on_pose_canvas_motion(self, event) -> None:
+        cx = self.pose_canvas.canvasx(event.x)
+        cy = self.pose_canvas.canvasy(event.y)
+        hovered = None
+        for x1, y1, x2, y2, idx in getattr(self, "_pose_card_bounds", []):
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                hovered = idx
+                break
+        if hovered != self.hovered_pose_idx:
+            self.hovered_pose_idx = hovered
+            self.pose_canvas.configure(cursor="hand2" if hovered is not None else "")
+            self._redraw_pose_cards()
+
+    def _on_pose_canvas_leave(self, _event) -> None:
+        if self.hovered_pose_idx is not None:
+            self.hovered_pose_idx = None
+            self.pose_canvas.configure(cursor="")
+            self._redraw_pose_cards()
+
+    def _on_pose_canvas_click(self, event) -> None:
+        cx = self.pose_canvas.canvasx(event.x)
+        cy = self.pose_canvas.canvasy(event.y)
+        for x1, y1, x2, y2, idx in getattr(self, "_pose_card_bounds", []):
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                if 0 <= idx < len(self.filtered_entries):
+                    entry = self.filtered_entries[idx]
+                    self.selected_pose_filepath = entry.filepath
+                    self._load_anim_from_path(entry.filepath, auto_trigger=self.auto_apply_var.get())
+                    self._redraw_pose_cards()
+                break
+
+    def _set_selected_category_cover(self) -> None:
+        if not self.category_infos:
+            return
+        cat_info = self.category_infos[self.selected_category_idx]
+        target_dir = cat_info.folder_path
+        os.makedirs(target_dir, exist_ok=True)
+
+        src_img = filedialog.askopenfilename(
+            title=f"為分類「{cat_info.category_name}」選擇封面圖片 (將自動儲存為 cover.jpg)",
+            initialdir=target_dir,
+            filetypes=[("Image Files", "*.jpg *.jpeg *.png *.webp *.bmp"), ("All Files", "*.*")],
+        )
+        if not src_img:
+            return
+
+        dst_cover = os.path.join(target_dir, "cover.jpg")
+        try:
+            if HAS_PIL:
+                with Image.open(src_img) as im:
+                    im.convert("RGB").save(dst_cover, format="JPEG", quality=92)
+            else:
+                shutil.copy2(src_img, dst_cover)
+            self.cover_engine.clear_cache()
+            self._rescan_avaterpose_folder(keep_selection=True)
+        except Exception as exc:
+            messagebox.showerror("設定封面失敗", f"無法儲存 cover.jpg:\n{exc}")
+
+    # --------------------------------------------------------------------------
+    # ENGINE & UI STATE SYNCHRONIZATION
+    # --------------------------------------------------------------------------
+
+    def _on_height_slider_change(self, val_str: str) -> None:
+        r = float(val_str)
+        offset_m = (r - 0.5) * 2.0 * MAX_HEIGHT_OFFSET_METERS
+        self.height_label_var.set(f"{int(round(r * 100))}% ({offset_m:+.2f}m)")
+        self.engine.set_menu_height_radial(r)
+        self._redraw_floating_console()
+
+    def _reset_height(self) -> None:
+        self.height_radial_var.set(0.5)
+        self.height_label_var.set("50% (+0.00m)")
+        self.engine.set_menu_height_radial(0.5)
+        self._redraw_floating_console()
+
+    def _on_rest_fallback_toggle(self) -> None:
+        self.engine.use_natural_rest_fallback = bool(self.rest_fallback_var.get())
+        self.engine.evaluate_frame(self.engine.current_time)
+        self.engine.force_resend_all()
+        self._refresh_curve_list()
+
+    def _rescan_avaterpose_folder(self, keep_selection: bool = False) -> None:
+        prev_idx = self.selected_category_idx if keep_selection else 0
+        self.avaterpose_root = get_avaterpose_root_dir()
+        self.categories_map = scan_avaterpose_directory(self.avaterpose_root)
+        self.category_infos = scan_avaterpose_categories_with_covers(self.avaterpose_root)
+
+        if self.category_infos:
+            self._select_category_by_index(min(prev_idx, len(self.category_infos) - 1))
+        else:
+            self.current_category_entries = []
+            self._redraw_category_cards()
+            self._filter_anim_list()
+
+    def _filter_anim_list(self) -> None:
+        keyword = self.search_var.get().strip().lower()
+        self.filtered_entries = []
+
+        for entry in self.current_category_entries:
+            if not keyword or keyword in entry.display_name.lower() or keyword in entry.category.lower():
+                self.filtered_entries.append(entry)
+
+        self.hovered_pose_idx = None
+        self._redraw_pose_cards()
+
+    def _open_avaterpose_folder(self) -> None:
+        os.makedirs(self.avaterpose_root, exist_ok=True)
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(self.avaterpose_root)  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", self.avaterpose_root])
+            else:
+                subprocess.Popen(["xdg-open", self.avaterpose_root])
+        except Exception as exc:
+            messagebox.showinfo("AvaterPose 目錄路徑", f"請手動開啟目錄:\n{self.avaterpose_root}\n({exc})")
+
+    def _load_anim_from_path(self, path: str, auto_trigger: bool = False) -> None:
+        try:
+            parsed = parse_unity_anim_file(path)
+            if not parsed.curves:
+                messagebox.showwarning(
+                    "未偵測到可用骨骼曲線",
+                    f"檔案: {os.path.basename(path)}\n\n"
+                    "未找到可映射的 Humanoid 肌肉、Baked MuscleClip 或骨骼旋轉曲線。\n"
+                    "若此動作包為二進位或內嵌於 FBX，可在 Unity 使用 Tools -> Minito_OSCPOSE 匯出工具轉換至 AvaterPose。",
+                )
+                return
+
+            self.engine.is_playing = False
+            self.engine.load_animation(parsed, force_resync=True)
+            self.timeline_scale.configure(to=max(0.0167, parsed.duration))
+            self.timeline_var.set(0.0)
+            self.file_label_var.set(
+                f"{parsed.name} · {len(parsed.curves)}/93 CH · {parsed.duration:.2f}s · {parsed.source_format}"
+            )
+            self._refresh_curve_list()
+
+            if auto_trigger:
+                if self.freeze_var.get():
+                    self.freeze_var.set(False)
+                    self.engine.set_pose_frozen(False)
+                if not self.enable_var.get():
+                    self.enable_var.set(True)
+                    self.engine.set_pose_enabled(True)
+                else:
+                    self.engine.force_resend_all()
+                if parsed.duration > 0.05:
+                    self.engine.is_playing = True
+
+            self._redraw_hero_section()
+            self._redraw_floating_console()
+        except Exception as exc:
+            messagebox.showerror("讀取失敗", f"無法解析動作檔案:\n{exc}")
+
+    def _apply_connection(self) -> None:
+        self.osc_client.set_target(self.ip_var.get().strip(), int(self.port_var.get()))
+
+    def _on_mode_change(self) -> None:
+        self.engine.use_tdm_sync = bool(self.tdm_var.get())
+        self.engine.tdm_buses = int(self.bus_var.get())
+
+    def _on_toggle_enable(self) -> None:
+        self.engine.set_pose_enabled(bool(self.enable_var.get()))
+        self._redraw_hero_section()
+
+    def _on_toggle_freeze(self) -> None:
+        self.engine.set_pose_frozen(bool(self.freeze_var.get()))
+        self._redraw_hero_section()
+
+    def _play(self) -> None:
+        if not self.enable_var.get():
+            self.enable_var.set(True)
+            self.engine.set_pose_enabled(True)
+            self._redraw_hero_section()
+        self.engine.is_playing = True
+
+    def _pause(self) -> None:
+        self.engine.is_playing = False
+
+    def _stop(self) -> None:
+        self.engine.is_playing = False
+        self.engine.current_time = 0.0
+        self.engine.evaluate_frame(0.0)
+        self.engine.transmit_current_state()
+        self._redraw_floating_console()
+
+    def _on_scrub(self, val_str: str) -> None:
+        t = float(val_str)
+        self.engine.current_time = t
+        self.engine.evaluate_frame(t)
+        if not self.engine.is_playing:
+            self.engine.transmit_current_state()
+        self._redraw_floating_console()
+
+    def _load_demo_anim(self) -> None:
+        self.engine.is_playing = False
+        demo = create_builtin_demo_animation()
+        self.selected_pose_filepath = None
+        self.engine.load_animation(demo, force_resync=True)
+        self.timeline_scale.configure(to=demo.duration)
+        self.file_label_var.set(f"{demo.name} · {len(demo.curves)}/93 CH · {demo.source_format}")
+        self._refresh_curve_list()
+        self._redraw_pose_cards()
+        self._redraw_hero_section()
+        self._redraw_floating_console()
+
+    def _browse_anim_file(self) -> None:
+        path = filedialog.askopenfilename(
+            title="選擇 Unity .anim 動作檔案",
+            initialdir=self.avaterpose_root,
+            filetypes=[("Unity Animation / JSON", "*.anim *.json"), ("All Files", "*.*")],
+        )
+        if path:
+            self.selected_pose_filepath = path
+            self._load_anim_from_path(path, auto_trigger=self.auto_apply_var.get())
+            self._redraw_pose_cards()
+
+    def _set_muscle_group_filter(self, group_key: str) -> None:
+        self.selected_muscle_group = group_key
+        p = self.palette
+        for k, btn in self.group_buttons.items():
+            is_sel = (k == group_key)
+            btn.configure(
+                bg="#10B981" if is_sel else p.card_hover_bg,
+                fg="#FFFFFF" if is_sel else p.text_primary,
+                activebackground="#059669" if is_sel else p.card_border,
+            )
+        self._populate_tree_rows()
+        self._refresh_curve_list()
+
+    def _muscle_matches_filter(self, m: MuscleDef) -> bool:
+        if self.selected_muscle_group == "ALL":
+            return True
+        if self.selected_muscle_group == "Fingers":
+            return m.group in ("Left Hand", "Right Hand")
+        return m.group == self.selected_muscle_group
+
+    def _populate_tree_rows(self) -> None:
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        for m in MUSCLE_TABLE:
+            if self._muscle_matches_filter(m):
+                self.tree.insert(
+                    "",
+                    "end",
+                    iid=str(m.channel_id),
+                    values=(m.channel_id, m.group, m.human_name, "-", "0.000"),
+                )
+
+    def _refresh_curve_list(self) -> None:
+        if not self.engine.anim:
+            return
+        active_set = set(self.engine.anim.curves.keys())
+        existing_items = set(self.tree.get_children())
+        for m in MUSCLE_TABLE:
+            iid = str(m.channel_id)
+            if iid not in existing_items:
+                continue
+            has_c = "● 曲線" if m.channel_id in active_set else "站姿基底"
+            val = self.engine.current_values.get(m.channel_id, 0.0)
+            self.tree.item(
+                iid,
+                values=(m.channel_id, m.group, m.human_name, has_c, f"{val:+.3f}"),
+            )
+
+    def _schedule_ui_refresh(self) -> None:
+        # Poll host OS Dark Mode setting automatically when in Auto mode
+        self._poll_os_dark_mode_if_auto()
+
+        if self.engine.anim:
+            dur = self.engine.anim.duration
+            cur = self.engine.current_time
+            self.time_label_var.set(f"{cur:.2f}s / {dur:.2f}s")
+            if self.engine.is_playing:
+                self.timeline_var.set(cur)
+
+            active_set = set(self.engine.anim.curves.keys())
+            existing_items = set(self.tree.get_children())
+            for ch_id in active_set:
+                iid = str(ch_id)
+                if iid in existing_items:
+                    m = MUSCLE_TABLE[ch_id - 1]
+                    val = self.engine.current_values.get(ch_id, 0.0)
+                    self.tree.item(
+                        iid,
+                        values=(ch_id, m.group, m.human_name, "● 曲線", f"{val:+.3f}"),
+                    )
+            self._redraw_floating_console()
+        self.root.after(60, self._schedule_ui_refresh)
+
+
+def main() -> None:
+    if not HAS_TK:
+        print("Tkinter is not available in this environment. Running headless self-test...")
+        root_dir = get_avaterpose_root_dir()
+        cat_infos = scan_avaterpose_categories_with_covers(root_dir)
+        is_dark = detect_system_dark_mode()
+        print(f"Scanned AvaterPose directory: {root_dir} -> {len(cat_infos)} category cards ready. OS Dark Mode: {is_dark}")
+        return
+
+    root = tk.Tk()
+    app = MinitoOSCPoseApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
