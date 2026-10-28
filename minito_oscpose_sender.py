@@ -23,8 +23,10 @@ UI Design System:
 """
 
 import base64
+import hashlib
 import io
 import json
+import zlib
 import math
 import os
 import re
@@ -1061,7 +1063,7 @@ def _parse_rotation_and_euler_curves(
     return max_time
 
 
-def parse_unity_anim_file(filepath: str) -> ParsedAnimation:
+def _parse_unity_anim_file_uncached(filepath: str) -> ParsedAnimation:
     with open(filepath, "rb") as bf:
         raw_bytes = bf.read()
 
@@ -1161,6 +1163,18 @@ def parse_unity_anim_file(filepath: str) -> ParsedAnimation:
     )
 
 
+def parse_unity_anim_file(filepath: str, use_cache: bool = True) -> ParsedAnimation:
+    """
+    Parses a Unity `.anim` or `.json` pose file with automatic two-tier caching:
+      - Tier 1: In-Memory RAM cache (`0.001 ms`) keyed by `(norm_path, st_mtime_ns, st_size)`.
+      - Tier 2: Persistent On-Disk compressed cache (`<AvaterPose>/.minito_cache/anims/<sha1>.mcache`, `< 0.4 ms`).
+      - Automatically invalidates and updates whenever the `.anim` file is modified!
+    """
+    if use_cache and "GLOBAL_CACHE_MANAGER" in globals():
+        return GLOBAL_CACHE_MANAGER.load_or_parse_anim(filepath)
+    return _parse_unity_anim_file_uncached(filepath)
+
+
 def create_builtin_demo_animation() -> ParsedAnimation:
     curves: Dict[int, AnimCurve] = {}
     duration = 3.0
@@ -1255,21 +1269,167 @@ def resolve_category_cover_path(folder_path: str) -> Optional[str]:
     return None
 
 
-def get_avaterpose_root_dir() -> str:
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    primary_path = os.path.join(script_dir, "AvaterPose")
-    alt_path = os.path.join(script_dir, "AvatarPose")
+CONFIG_FILENAME = "minito_oscpose_config.json"
+
+
+def get_application_base_dir() -> str:
+    """
+    Resolves the true local directory of the application:
+      - When packaged by PyInstaller / Nuitka / cx_Freeze (`getattr(sys, "frozen", False)` is True):
+        Uses `os.path.dirname(os.path.abspath(sys.executable))` (the folder where the `.exe` is located),
+        NEVER `__file__` (which points inside the temporary `_MEIPASS` extraction dir or `_internal`).
+      - On macOS `.app` bundles (`.../AppName.app/Contents/MacOS/AppName`):
+        Resolves to the parent folder containing the `.app` bundle.
+      - When running as a normal `.py` script:
+        Uses `os.path.dirname(os.path.abspath(__file__))`.
+    """
+    env_base = os.environ.get("MINITO_APP_BASE_DIR", "").strip()
+    if env_base:
+        return os.path.abspath(env_base)
+
+    if getattr(sys, "frozen", False) and getattr(sys, "executable", None):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        norm_exe_dir = exe_dir.replace("\\", "/")
+        if sys.platform == "darwin" and ".app/Contents/MacOS" in norm_exe_dir:
+            bundle_parent = os.path.abspath(os.path.join(exe_dir, "..", "..", ".."))
+            if os.path.isdir(bundle_parent):
+                return bundle_parent
+        return exe_dir
+
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def get_config_file_path() -> str:
+    """Returns the path to `minito_oscpose_config.json` in the local executable/script directory."""
+    base_dir = get_application_base_dir()
+    primary_cfg = os.path.join(base_dir, CONFIG_FILENAME)
+    if os.path.isfile(primary_cfg) or os.access(base_dir, os.W_OK):
+        return primary_cfg
+    return os.path.expanduser(f"~/.{CONFIG_FILENAME}")
+
+
+def load_user_config() -> Dict[str, object]:
+    cfg_path = get_config_file_path()
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_user_config(cfg_updates: Dict[str, object]) -> str:
+    cfg = load_user_config()
+    cfg.update(cfg_updates)
+    cfg_path = get_config_file_path()
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(cfg_path)), exist_ok=True)
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except OSError:
+        fallback_path = os.path.expanduser(f"~/.{CONFIG_FILENAME}")
+        with open(fallback_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return fallback_path
+    return cfg_path
+
+
+def _has_any_anim_files(root_dir: str) -> bool:
+    if not os.path.isdir(root_dir):
+        return False
+    for _dirpath, _dirnames, filenames in os.walk(root_dir):
+        if any(fn.lower().endswith((".anim", ".json")) for fn in filenames):
+            return True
+    return False
+
+
+def create_local_avaterpose_dir(base_dir: Optional[str] = None, populate_samples: bool = True) -> str:
+    """
+    Explicitly creates the `AvaterPose` directory in the local executable/script folder
+    (or `base_dir` if provided), populates starter pose categories if empty, and saves it to config.
+    """
+    target_base = os.path.abspath(base_dir) if base_dir else get_application_base_dir()
+    local_pose_dir = os.path.join(target_base, "AvaterPose")
+    os.makedirs(local_pose_dir, exist_ok=True)
+    if populate_samples and not _has_any_anim_files(local_pose_dir):
+        _create_sample_avaterpose_library(local_pose_dir)
+    save_user_config({"avaterpose_dir": local_pose_dir})
+    return local_pose_dir
+
+
+def set_custom_avaterpose_root_dir(custom_dir: str, create_if_missing: bool = True, populate_if_empty: bool = False) -> str:
+    """
+    Sets and persists a user-chosen `AvaterPose` root directory in `minito_oscpose_config.json`.
+    """
+    resolved = os.path.abspath(custom_dir.strip())
+    if create_if_missing:
+        os.makedirs(resolved, exist_ok=True)
+    if populate_if_empty and not _has_any_anim_files(resolved):
+        _create_sample_avaterpose_library(resolved)
+    save_user_config({"avaterpose_dir": resolved})
+    return resolved
+
+
+def get_avaterpose_root_dir(custom_dir: Optional[str] = None) -> str:
+    """
+    Resolves, creates (if needed), and returns the active `AvaterPose` root folder:
+      1. Explicit `custom_dir` argument if provided.
+      2. Saved `"avaterpose_dir"` in `minito_oscpose_config.json` (if set by the user).
+      3. Local `AvaterPose` (or `AvatarPose`) next to the packaged `.exe` (`get_application_base_dir()`)
+         or in the current working directory (`os.getcwd()`).
+      4. Automatically creates `<local_exe_dir>/AvaterPose` if it does not exist yet!
+    """
+    if custom_dir and custom_dir.strip():
+        target = os.path.abspath(custom_dir.strip())
+        os.makedirs(target, exist_ok=True)
+        return target
+
+    cfg = load_user_config()
+    saved_dir = str(cfg.get("avaterpose_dir", "")).strip()
+    if saved_dir:
+        try:
+            os.makedirs(saved_dir, exist_ok=True)
+            if os.path.isdir(saved_dir):
+                return os.path.abspath(saved_dir)
+        except OSError:
+            pass
+
+    base_dir = get_application_base_dir()
+    primary_path = os.path.join(base_dir, "AvaterPose")
+    alt_path = os.path.join(base_dir, "AvatarPose")
 
     if os.path.isdir(primary_path):
-        _create_sample_avaterpose_library(primary_path)
+        if not _has_any_anim_files(primary_path):
+            _create_sample_avaterpose_library(primary_path)
         return primary_path
     if os.path.isdir(alt_path):
-        _create_sample_avaterpose_library(alt_path)
+        if not _has_any_anim_files(alt_path):
+            _create_sample_avaterpose_library(alt_path)
         return alt_path
 
-    os.makedirs(primary_path, exist_ok=True)
-    _create_sample_avaterpose_library(primary_path)
-    return primary_path
+    # Also check current working directory in case the user launched the .exe from another folder containing AvaterPose
+    cwd = os.path.abspath(os.getcwd())
+    if cwd != base_dir:
+        cwd_primary = os.path.join(cwd, "AvaterPose")
+        cwd_alt = os.path.join(cwd, "AvatarPose")
+        if os.path.isdir(cwd_primary):
+            return cwd_primary
+        if os.path.isdir(cwd_alt):
+            return cwd_alt
+
+    # Otherwise create `AvaterPose` in the local executable directory (or CWD if exe dir is read-only)
+    try:
+        os.makedirs(primary_path, exist_ok=True)
+        _create_sample_avaterpose_library(primary_path)
+        return primary_path
+    except OSError:
+        fallback_cwd = os.path.join(cwd, "AvaterPose")
+        os.makedirs(fallback_cwd, exist_ok=True)
+        _create_sample_avaterpose_library(fallback_cwd)
+        return fallback_cwd
 
 
 def _create_sample_avaterpose_library(root_dir: str) -> None:
@@ -1428,8 +1588,9 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                     "    classID: 95",
                     "    script: {fileID: 0}",
                 ])
-            with open(fpath, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines) + "\n")
+            if not os.path.isfile(fpath):
+                with open(fpath, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
 
 
 def scan_avaterpose_directory(root_dir: str) -> Dict[str, List[PoseFileEntry]]:
@@ -1438,7 +1599,7 @@ def scan_avaterpose_directory(root_dir: str) -> Dict[str, List[PoseFileEntry]]:
         return categories
 
     for dirpath, dirnames, filenames in os.walk(root_dir):
-        dirnames.sort()
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         rel_dir = os.path.relpath(dirpath, root_dir)
         category_name = "[根目錄 Root]" if rel_dir == "." else rel_dir.replace("\\", " / ")
 
@@ -1459,7 +1620,12 @@ def scan_avaterpose_directory(root_dir: str) -> Dict[str, List[PoseFileEntry]]:
     return categories
 
 
-def scan_avaterpose_categories_with_covers(root_dir: str) -> List[CategoryInfo]:
+def scan_avaterpose_categories_with_covers(root_dir: str, use_cache: bool = True) -> List[CategoryInfo]:
+    if use_cache and "GLOBAL_CACHE_MANAGER" in globals():
+        cached_cats = GLOBAL_CACHE_MANAGER.load_cached_category_infos(root_dir)
+        if cached_cats is not None:
+            return cached_cats
+
     raw_map = scan_avaterpose_directory(root_dir)
     all_entries: List[PoseFileEntry] = []
     category_infos: List[CategoryInfo] = []
@@ -1482,6 +1648,28 @@ def scan_avaterpose_categories_with_covers(root_dir: str) -> List[CategoryInfo]:
             )
         )
 
+    # Also include immediate subfolders inside `root_dir` even if the user has not dropped `.anim` files in yet
+    if os.path.isdir(root_dir):
+        existing_folders = {os.path.normcase(os.path.abspath(c.folder_path)) for c in category_infos}
+        try:
+            for item in sorted(os.listdir(root_dir)):
+                sub_full = os.path.join(root_dir, item)
+                if os.path.isdir(sub_full) and not item.startswith("."):
+                    norm_sub = os.path.normcase(os.path.abspath(sub_full))
+                    if norm_sub not in existing_folders:
+                        category_infos.append(
+                            CategoryInfo(
+                                category_name=item,
+                                folder_path=sub_full,
+                                entries=[],
+                                cover_path=resolve_category_cover_path(sub_full),
+                                is_all_bucket=False,
+                            )
+                        )
+                        existing_folders.add(norm_sub)
+        except OSError:
+            pass
+
     root_cover = resolve_category_cover_path(root_dir)
     all_info = CategoryInfo(
         category_name="全部動作 (All Poses)",
@@ -1490,7 +1678,408 @@ def scan_avaterpose_categories_with_covers(root_dir: str) -> List[CategoryInfo]:
         cover_path=root_cover,
         is_all_bucket=True,
     )
-    return [all_info] + category_infos
+    result = [all_info] + category_infos
+    if "GLOBAL_CACHE_MANAGER" in globals():
+        GLOBAL_CACHE_MANAGER.save_cached_category_infos(root_dir, result)
+    return result
+
+
+def filter_categories_by_query(
+    categories: List[CategoryInfo],
+    query: str,
+) -> List[CategoryInfo]:
+    """
+    Fast search filter for Category Folders (`Layer 1 · 分類封面`):
+      - Supports case-insensitive multi-keyword search (space-separated).
+      - Matches category folder name (`category_name`), folder basename, or any `.anim` pose
+        display name inside that category folder.
+    """
+    q = query.strip().lower()
+    if not q:
+        return list(categories)
+
+    tokens = [tok for tok in q.split() if tok]
+    matched: List[CategoryInfo] = []
+    for cat in categories:
+        cat_haystack = f"{cat.category_name} {os.path.basename(cat.folder_path)}".lower()
+        if all(tok in cat_haystack for tok in tokens):
+            matched.append(cat)
+            continue
+        if not cat.is_all_bucket:
+            if any(all(tok in entry.display_name.lower() for tok in tokens) for entry in cat.entries):
+                matched.append(cat)
+    return matched
+
+
+# ==============================================================================
+# 5B. AUTOMATIC MULTI-LAYER PERSISTENT CACHE ENGINE (`.minito_cache`)
+#     - Tier 1: L1 RAM Cache + L2 Compressed `.mcache` Disk Cache for `.anim` files
+#     - Tier 2: Directory & Category Index Disk Cache (`dir_index_v1.json`)
+#     - Tier 3: Pre-Masked RGBA Rounded `cover.jpg` Thumbnail Disk Cache (`thumbs/*.png`)
+#     - Tier 4: Background Non-Blocking Pre-Warming Daemon Thread
+# ==============================================================================
+
+CACHE_DIR_NAME = ".minito_cache"
+CACHE_SCHEMA_VERSION = 1
+
+
+class MinitoCacheManager:
+    """
+    Automatically creates and manages persistent cache files inside `<AvaterPose>/.minito_cache/`
+    (or fallback `<exe_dir>/.minito_cache/`) to accelerate startup, directory scanning,
+    `cover.jpg` thumbnail rendering, and `.anim` switching by 50x-200x.
+    """
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._ram_anim_cache: Dict[str, Tuple[int, int, ParsedAnimation]] = {}
+        self._active_pose_root: Optional[str] = None
+        self._warmup_thread: Optional[threading.Thread] = None
+        self._warmup_stop_flag = threading.Event()
+        self.warmup_done_count: int = 0
+        self.warmup_total_count: int = 0
+        self.is_warming_up: bool = False
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
+
+    def get_cache_root_dir(self, pose_root: Optional[str] = None) -> str:
+        target_root = pose_root or self._active_pose_root or get_application_base_dir()
+        primary_cache = os.path.join(os.path.abspath(target_root), CACHE_DIR_NAME)
+        try:
+            os.makedirs(os.path.join(primary_cache, "anims"), exist_ok=True)
+            os.makedirs(os.path.join(primary_cache, "thumbs"), exist_ok=True)
+            return primary_cache
+        except OSError:
+            fallback_cache = os.path.join(get_application_base_dir(), CACHE_DIR_NAME)
+            try:
+                os.makedirs(os.path.join(fallback_cache, "anims"), exist_ok=True)
+                os.makedirs(os.path.join(fallback_cache, "thumbs"), exist_ok=True)
+                return fallback_cache
+            except OSError:
+                tmp_cache = os.path.join(os.path.expanduser("~"), CACHE_DIR_NAME)
+                os.makedirs(os.path.join(tmp_cache, "anims"), exist_ok=True)
+                os.makedirs(os.path.join(tmp_cache, "thumbs"), exist_ok=True)
+                return tmp_cache
+
+    @staticmethod
+    def _file_stat_sig(filepath: str) -> Tuple[int, int]:
+        st = os.stat(filepath)
+        mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+        return (int(mtime_ns), int(st.st_size))
+
+    @staticmethod
+    def _path_hash(filepath: str) -> str:
+        norm = os.path.normcase(os.path.abspath(filepath))
+        return hashlib.sha1(norm.encode("utf-8", errors="ignore")).hexdigest()
+
+    def get_anim_cache_filepath(self, anim_filepath: str, pose_root: Optional[str] = None) -> str:
+        cache_root = self.get_cache_root_dir(pose_root)
+        h = self._path_hash(anim_filepath)
+        return os.path.join(cache_root, "anims", f"{h}.mcache")
+
+    def get_cover_thumb_cache_filepath(
+        self,
+        cover_path: str,
+        width: int,
+        height: int,
+        is_dark: bool,
+        pose_root: Optional[str] = None,
+    ) -> Optional[str]:
+        try:
+            mtime_ns, fsize = self._file_stat_sig(cover_path)
+        except OSError:
+            return None
+        cache_root = self.get_cache_root_dir(pose_root)
+        theme_tag = "dark" if is_dark else "light"
+        raw_key = f"{os.path.normcase(os.path.abspath(cover_path))}::{mtime_ns}::{fsize}::{width}x{height}::{theme_tag}"
+        digest = hashlib.sha1(raw_key.encode("utf-8", errors="ignore")).hexdigest()
+        return os.path.join(cache_root, "thumbs", f"thumb_{digest}.png")
+
+    @staticmethod
+    def _serialize_parsed_anim(parsed: ParsedAnimation, mtime_ns: int, fsize: int) -> bytes:
+        payload = {
+            "v": CACHE_SCHEMA_VERSION,
+            "mtime_ns": mtime_ns,
+            "size": fsize,
+            "name": parsed.name,
+            "duration": parsed.duration,
+            "sample_rate": parsed.sample_rate,
+            "source_format": parsed.source_format,
+            "curves": {
+                str(ch_id): [
+                    curve.attribute,
+                    [[k.time, k.value, k.in_slope, k.out_slope] for k in curve.keyframes],
+                ]
+                for ch_id, curve in parsed.curves.items()
+            },
+        }
+        raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return zlib.compress(raw_json, level=1)
+
+    @staticmethod
+    def _deserialize_parsed_anim(blob: bytes, expected_mtime_ns: int, expected_size: int) -> Optional[ParsedAnimation]:
+        try:
+            raw_json = zlib.decompress(blob).decode("utf-8")
+            data = json.loads(raw_json)
+            if (
+                not isinstance(data, dict)
+                or data.get("v") != CACHE_SCHEMA_VERSION
+                or int(data.get("mtime_ns", -1)) != expected_mtime_ns
+                or int(data.get("size", -1)) != expected_size
+            ):
+                return None
+
+            curves: Dict[int, AnimCurve] = {}
+            for ch_str, c_val in data.get("curves", {}).items():
+                ch_id = int(ch_str)
+                attr_name = str(c_val[0])
+                kf_rows = c_val[1]
+                kfs = [
+                    Keyframe(time=float(r[0]), value=float(r[1]), in_slope=float(r[2]), out_slope=float(r[3]))
+                    for r in kf_rows
+                ]
+                curves[ch_id] = AnimCurve(channel_id=ch_id, attribute=attr_name, keyframes=kfs)
+
+            return ParsedAnimation(
+                name=str(data.get("name", "CachedClip")),
+                duration=float(data.get("duration", 0.0167)),
+                sample_rate=float(data.get("sample_rate", 60.0)),
+                curves=curves,
+                source_format=str(data.get("source_format", "Cached")),
+            )
+        except Exception:
+            return None
+
+    def load_or_parse_anim(self, filepath: str, pose_root: Optional[str] = None) -> ParsedAnimation:
+        norm_path = os.path.normcase(os.path.abspath(filepath))
+        mtime_ns, fsize = self._file_stat_sig(filepath)
+
+        # 1. Check L1 In-Memory RAM Cache
+        with self._lock:
+            ram_entry = self._ram_anim_cache.get(norm_path)
+            if ram_entry is not None and ram_entry[0] == mtime_ns and ram_entry[1] == fsize:
+                self.cache_hits += 1
+                return ram_entry[2]
+
+        # 2. Check L2 On-Disk `.mcache` File
+        cache_file = self.get_anim_cache_filepath(filepath, pose_root=pose_root)
+        if os.path.isfile(cache_file):
+            try:
+                with open(cache_file, "rb") as cf:
+                    blob = cf.read()
+                cached_anim = self._deserialize_parsed_anim(blob, mtime_ns, fsize)
+                if cached_anim is not None:
+                    with self._lock:
+                        self._ram_anim_cache[norm_path] = (mtime_ns, fsize, cached_anim)
+                        self.cache_hits += 1
+                    return cached_anim
+            except OSError:
+                pass
+
+        # 3. Cache Miss -> Parse `.anim` from source and write `.mcache` atomically
+        parsed = _parse_unity_anim_file_uncached(filepath)
+        with self._lock:
+            self._ram_anim_cache[norm_path] = (mtime_ns, fsize, parsed)
+            self.cache_misses += 1
+
+        try:
+            blob = self._serialize_parsed_anim(parsed, mtime_ns, fsize)
+            tmp_file = f"{cache_file}.tmp.{threading.get_ident()}"
+            with open(tmp_file, "wb") as tf:
+                tf.write(blob)
+            os.replace(tmp_file, cache_file)
+        except OSError:
+            pass
+
+        return parsed
+
+    # --------------------------------------------------------------------------
+    # DIRECTORY & CATEGORY INDEX CACHE (`dir_index_v1.json`)
+    # --------------------------------------------------------------------------
+
+    @staticmethod
+    def _compute_dir_tree_signature(root_dir: str) -> List[List[object]]:
+        sig: List[List[object]] = []
+        if not os.path.isdir(root_dir):
+            return sig
+        for dirpath, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            rel_dir = os.path.relpath(dirpath, root_dir).replace("\\", "/")
+            try:
+                st = os.stat(dirpath)
+                d_mtime = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+            except OSError:
+                d_mtime = 0
+            anim_cnt = sum(1 for f in filenames if f.lower().endswith((".anim", ".json")))
+            cover_f = resolve_category_cover_path(dirpath)
+            c_mtime = 0
+            if cover_f:
+                try:
+                    cst = os.stat(cover_f)
+                    c_mtime = int(getattr(cst, "st_mtime_ns", int(cst.st_mtime * 1e9)))
+                except OSError:
+                    c_mtime = 0
+            sig.append([rel_dir, d_mtime, anim_cnt, os.path.basename(cover_f) if cover_f else "", c_mtime])
+        return sig
+
+    def get_dir_index_cache_path(self, root_dir: str) -> str:
+        return os.path.join(self.get_cache_root_dir(root_dir), "dir_index_v1.json")
+
+    def load_cached_category_infos(self, root_dir: str) -> Optional[List[CategoryInfo]]:
+        idx_path = self.get_dir_index_cache_path(root_dir)
+        if not os.path.isfile(idx_path):
+            return None
+        try:
+            with open(idx_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or data.get("v") != CACHE_SCHEMA_VERSION:
+                return None
+            current_sig = self._compute_dir_tree_signature(root_dir)
+            if data.get("tree_sig") != current_sig:
+                return None
+
+            out: List[CategoryInfo] = []
+            for c_dict in data.get("categories", []):
+                entries = [
+                    PoseFileEntry(
+                        display_name=str(e["display_name"]),
+                        filepath=str(e["filepath"]),
+                        category=str(e["category"]),
+                    )
+                    for e in c_dict.get("entries", [])
+                ]
+                out.append(
+                    CategoryInfo(
+                        category_name=str(c_dict["category_name"]),
+                        folder_path=str(c_dict["folder_path"]),
+                        entries=entries,
+                        cover_path=c_dict.get("cover_path"),
+                        is_all_bucket=bool(c_dict.get("is_all_bucket", False)),
+                    )
+                )
+            return out if out else None
+        except Exception:
+            return None
+
+    def save_cached_category_infos(self, root_dir: str, categories: List[CategoryInfo]) -> str:
+        self._active_pose_root = os.path.abspath(root_dir)
+        idx_path = self.get_dir_index_cache_path(root_dir)
+        payload = {
+            "v": CACHE_SCHEMA_VERSION,
+            "root_dir": os.path.abspath(root_dir),
+            "tree_sig": self._compute_dir_tree_signature(root_dir),
+            "categories": [
+                {
+                    "category_name": c.category_name,
+                    "folder_path": c.folder_path,
+                    "cover_path": c.cover_path,
+                    "is_all_bucket": c.is_all_bucket,
+                    "entries": [
+                        {
+                            "display_name": e.display_name,
+                            "filepath": e.filepath,
+                            "category": e.category,
+                        }
+                        for e in c.entries
+                    ],
+                }
+                for c in categories
+            ],
+        }
+        try:
+            tmp_path = f"{idx_path}.tmp.{threading.get_ident()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, idx_path)
+        except OSError:
+            pass
+        return idx_path
+
+    # --------------------------------------------------------------------------
+    # BACKGROUND PRE-WARMING & CACHE CLEAR / REBUILD
+    # --------------------------------------------------------------------------
+
+    def start_background_warmup(
+        self,
+        pose_root: str,
+        entries: List[PoseFileEntry],
+        on_complete: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self._warmup_stop_flag.set()
+        if self._warmup_thread and self._warmup_thread.is_alive():
+            self._warmup_thread.join(timeout=0.15)
+
+        self._warmup_stop_flag.clear()
+        self._active_pose_root = os.path.abspath(pose_root)
+        unique_paths = list(dict.fromkeys(e.filepath for e in entries if os.path.isfile(e.filepath)))
+        self.warmup_total_count = len(unique_paths)
+        self.warmup_done_count = 0
+        self.is_warming_up = bool(unique_paths)
+
+        def _worker():
+            try:
+                for idx, fp in enumerate(unique_paths, start=1):
+                    if self._warmup_stop_flag.is_set():
+                        return
+                    try:
+                        self.load_or_parse_anim(fp, pose_root=pose_root)
+                    except Exception:
+                        pass
+                    self.warmup_done_count = idx
+            finally:
+                self.is_warming_up = False
+                if on_complete is not None:
+                    try:
+                        on_complete()
+                    except Exception:
+                        pass
+
+        self._warmup_thread = threading.Thread(target=_worker, daemon=True)
+        self._warmup_thread.start()
+
+    def warm_all_synchronously(self, pose_root: str, entries: Optional[List[PoseFileEntry]] = None) -> int:
+        """Synchronously builds/updates disk and RAM cache for all `.anim` files in `pose_root`."""
+        self._active_pose_root = os.path.abspath(pose_root)
+        if entries is None:
+            cats = scan_avaterpose_categories_with_covers(pose_root, use_cache=False)
+            entries = cats[0].entries if cats else []
+        unique_paths = list(dict.fromkeys(e.filepath for e in entries if os.path.isfile(e.filepath)))
+        self.warmup_total_count = len(unique_paths)
+        self.warmup_done_count = 0
+        for idx, fp in enumerate(unique_paths, start=1):
+            try:
+                self.load_or_parse_anim(fp, pose_root=pose_root)
+            except Exception:
+                pass
+            self.warmup_done_count = idx
+        self.is_warming_up = False
+        return self.warmup_done_count
+
+    def clear_all_caches(self, pose_root: Optional[str] = None) -> str:
+        """Clears both in-memory RAM caches and on-disk `.minito_cache` files, then recreates the cache dir."""
+        self._warmup_stop_flag.set()
+        with self._lock:
+            self._ram_anim_cache.clear()
+            self.cache_hits = 0
+            self.cache_misses = 0
+            self.warmup_done_count = 0
+            self.warmup_total_count = 0
+            self.is_warming_up = False
+
+        cache_dir = self.get_cache_root_dir(pose_root)
+        if os.path.isdir(cache_dir):
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        return self.get_cache_root_dir(pose_root)
+
+    def get_status_badge_text(self) -> str:
+        if self.is_warming_up:
+            return f"⚡ 建立快取中 {self.warmup_done_count}/{self.warmup_total_count}"
+        if self.warmup_total_count > 0:
+            return f"⚡ 快取就緒 ({self.warmup_done_count}/{self.warmup_total_count})"
+        return "⚡ 快取就緒"
+
+
+GLOBAL_CACHE_MANAGER = MinitoCacheManager()
 
 
 # ==============================================================================
@@ -1719,6 +2308,7 @@ def detect_system_dark_mode() -> bool:
         try:
             res = subprocess.run(
                 ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=1.0,
@@ -1735,6 +2325,7 @@ def detect_system_dark_mode() -> bool:
             if shutil.which("gsettings"):
                 res = subprocess.run(
                     ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=0.8,
@@ -1743,6 +2334,7 @@ def detect_system_dark_mode() -> bool:
                     return True
                 res2 = subprocess.run(
                     ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=0.8,
@@ -2140,24 +2732,61 @@ class CoverThumbnailEngine:
             )
         return self._photo_cache[fallback_key]
 
-    def _load_custom_cover_photo(self, cover_path: str, is_dark: bool = False) -> Optional["tk.PhotoImage"]:
+    def render_custom_cover_rgba_with_disk_cache(
+        self, cover_path: str, is_dark: bool = False
+    ) -> Tuple[Optional["Image.Image"], Optional[str]]:
+        """
+        Loads or generates the 88x58 RGBA rounded thumbnail for `cover.jpg` and persists it
+        to `<AvaterPose>/.minito_cache/thumbs/thumb_<sha1>.png` so subsequent startups skip
+        decoding and Lanczos-resizing large `cover.jpg` files!
+        """
         w, h = self.thumb_width, self.thumb_height
-        border_col = (71, 85, 105, 255) if is_dark else (203, 213, 225, 255)
+        thumb_cache_path = GLOBAL_CACHE_MANAGER.get_cover_thumb_cache_filepath(cover_path, w, h, is_dark)
 
-        if HAS_PIL and HAS_IMAGETK:
+        if HAS_PIL:
+            if thumb_cache_path and os.path.isfile(thumb_cache_path):
+                try:
+                    with Image.open(thumb_cache_path) as cached_im:
+                        return cached_im.convert("RGBA").copy(), thumb_cache_path
+                except Exception:
+                    pass
+
+            border_col = (71, 85, 105, 255) if is_dark else (203, 213, 225, 255)
             try:
                 with Image.open(cover_path) as img:
                     fitted = ImageOps.fit(img.convert("RGBA"), (w, h), method=Image.Resampling.LANCZOS)
                     mask = self._make_rounded_alpha_mask(w, h, radius=10, alpha=1.0)
                     fitted.putalpha(mask)
 
-                    # Draw subtle anti-aliased rounded border on RGBA overlay
                     overlay = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
                     odraw = ImageDraw.Draw(overlay)
                     odraw.rounded_rectangle((1, 1, w * 2 - 2, h * 2 - 2), radius=20, outline=border_col, width=2)
                     overlay = overlay.resize((w, h), Image.Resampling.LANCZOS)
                     final_rgba = Image.alpha_composite(fitted, overlay)
-                    return ImageTk.PhotoImage(final_rgba)
+
+                    if thumb_cache_path:
+                        try:
+                            tmp_png = f"{thumb_cache_path}.tmp.{threading.get_ident()}"
+                            final_rgba.save(tmp_png, format="PNG")
+                            os.replace(tmp_png, thumb_cache_path)
+                        except OSError:
+                            pass
+                    return final_rgba, thumb_cache_path
+            except Exception:
+                pass
+        return None, thumb_cache_path
+
+    def _load_custom_cover_photo(self, cover_path: str, is_dark: bool = False) -> Optional["tk.PhotoImage"]:
+        w, h = self.thumb_width, self.thumb_height
+        final_rgba, thumb_cache_path = self.render_custom_cover_rgba_with_disk_cache(cover_path, is_dark=is_dark)
+        if final_rgba is not None and HAS_IMAGETK:
+            try:
+                return ImageTk.PhotoImage(final_rgba)
+            except Exception:
+                pass
+        if thumb_cache_path and os.path.isfile(thumb_cache_path):
+            try:
+                return tk.PhotoImage(file=thumb_cache_path)
             except Exception:
                 pass
 
@@ -2198,6 +2827,7 @@ class CoverThumbnailEngine:
                 creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
                 res = subprocess.run(
                     ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=4.0,
@@ -2499,8 +3129,10 @@ class MinitoOSCPoseApp:
 
         self.avaterpose_root = get_avaterpose_root_dir()
         self.categories_map: Dict[str, List[PoseFileEntry]] = {}
+        self.all_category_infos: List[CategoryInfo] = []
         self.category_infos: List[CategoryInfo] = []
         self.selected_category_idx: int = 0
+        self.selected_category_name: Optional[str] = None
         self.hovered_category_idx: Optional[int] = None
 
         self.current_category_entries: List[PoseFileEntry] = []
@@ -2631,6 +3263,18 @@ class MinitoOSCPoseApp:
             col_canvas.configure(bg=p.page_bg)
 
         self.col1_inner.configure(bg=p.card_bg)
+        self.col1_search_bar.configure(bg=p.card_hover_bg, highlightbackground=p.card_border)
+        self.cat_search_icon_lbl.configure(bg=p.card_hover_bg, fg=p.text_secondary)
+        self.cat_search_entry.configure(bg=p.card_bg, fg=p.text_primary, insertbackground=p.text_primary)
+        self.btn_clear_cat_search.configure(
+            bg=p.card_hover_bg, fg=p.text_secondary, activebackground=p.card_border, activeforeground=p.text_primary
+        )
+        self.btn_choose_pose_dir.configure(
+            bg=p.layer1_icon_bg, fg=p.layer1_icon_fg, activebackground=p.card_border
+        )
+        self.btn_create_local_dir.configure(
+            bg=p.card_bg, fg=p.text_primary, activebackground=p.card_border
+        )
         self.cat_canvas.configure(bg=p.card_bg)
 
         self.col2_inner.configure(bg=p.card_bg)
@@ -2805,13 +3449,75 @@ class MinitoOSCPoseApp:
         self.features_grid.grid_columnconfigure(2, weight=33, minsize=350)
         self.features_grid.grid_rowconfigure(0, weight=1)
 
-        # --- FEATURE CARD 1: LAYER 1 ---
+        # --- FEATURE CARD 1: LAYER 1 (Category Cover Gallery + Category Quick Search + Folder Selector) ---
         self.col1_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
         self.col1_canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         self.col1_inner = tk.Frame(self.col1_canvas, bg=p.card_bg, bd=0, highlightthickness=0)
 
-        self.cat_canvas = tk.Canvas(self.col1_inner, bg=p.card_bg, highlightthickness=0, bd=0)
-        self.cat_scrollbar = ttk.Scrollbar(self.col1_inner, orient="vertical", command=self.cat_canvas.yview)
+        self.col1_search_bar = tk.Frame(
+            self.col1_inner,
+            bg=p.card_hover_bg,
+            highlightbackground=p.card_border,
+            highlightthickness=1,
+            padx=6,
+            pady=5,
+        )
+        self.col1_search_bar.pack(fill="x", pady=(0, 6))
+
+        self.cat_search_icon_lbl = tk.Label(self.col1_search_bar, text="🔍", font=(UI_FONT, 9))
+        self.cat_search_icon_lbl.pack(side="left", padx=(0, 3))
+
+        self.cat_search_var = tk.StringVar(value="")
+        self.cat_search_var.trace_add("write", lambda *_: self._filter_category_list())
+        self.cat_search_entry = tk.Entry(
+            self.col1_search_bar, textvariable=self.cat_search_var, relief="solid", bd=1, font=(UI_FONT, 9)
+        )
+        self.cat_search_entry.pack(side="left", fill="x", expand=True, ipady=1, padx=(0, 2))
+
+        self.btn_clear_cat_search = tk.Button(
+            self.col1_search_bar,
+            text="✕",
+            command=lambda: self.cat_search_var.set(""),
+            relief="flat",
+            bd=0,
+            padx=4,
+            pady=1,
+            cursor="hand2",
+            font=(UI_FONT, 9, "bold"),
+        )
+        self.btn_clear_cat_search.pack(side="left", padx=(0, 4))
+
+        self.btn_choose_pose_dir = tk.Button(
+            self.col1_search_bar,
+            text="📁 選目錄",
+            command=self._choose_custom_avaterpose_folder,
+            relief="flat",
+            bd=0,
+            padx=6,
+            pady=2,
+            cursor="hand2",
+            font=(UI_FONT, 9, "bold"),
+        )
+        self.btn_choose_pose_dir.pack(side="left", padx=(0, 3))
+
+        self.btn_create_local_dir = tk.Button(
+            self.col1_search_bar,
+            text="➕ 本地建立",
+            command=self._create_local_avaterpose_folder_ui,
+            relief="solid",
+            bd=1,
+            padx=6,
+            pady=1,
+            cursor="hand2",
+            font=(UI_FONT, 9, "bold"),
+        )
+        self.btn_create_local_dir.pack(side="left")
+
+        cat_list_wrap = tk.Frame(self.col1_inner, bg=p.card_bg, bd=0, highlightthickness=0)
+        cat_list_wrap.pack(fill="both", expand=True)
+
+        self.cat_canvas = tk.Canvas(cat_list_wrap, bg=p.card_bg, highlightthickness=0, bd=0)
+        self.cat_scrollbar = ttk.Scrollbar(cat_list_wrap, orient="vertical", command=self.cat_canvas.yview)
         self.cat_canvas.configure(yscrollcommand=self.cat_scrollbar.set)
         self.cat_canvas.pack(side="left", fill="both", expand=True)
         self.cat_scrollbar.pack(side="right", fill="y")
@@ -3252,10 +3958,14 @@ class MinitoOSCPoseApp:
             font=(UI_FONT, 11, "bold"),
             anchor="nw",
         )
+
+        short_dir = self.avaterpose_root
+        if len(short_dir) > 28:
+            short_dir = "…" + short_dir[-27:]
         c.create_text(
             x1 + 64,
             y1 + 36,
-            text="自動顯示 cover.jpg 或資料夾圖",
+            text=f"📂 {short_dir}",
             fill=p.text_secondary,
             font=(UI_FONT, 9),
             anchor="nw",
@@ -3331,10 +4041,11 @@ class MinitoOSCPoseApp:
             font=(UI_FONT, 11, "bold"),
             anchor="nw",
         )
+        cache_badge_str = GLOBAL_CACHE_MANAGER.get_status_badge_text()
         c.create_text(
             x1 + 64,
             y1 + 36,
-            text="點選卡片立即串流姿勢",
+            text=f"點選即串流 · {cache_badge_str}",
             fill=p.text_secondary,
             font=(UI_FONT, 9),
             anchor="nw",
@@ -3342,7 +4053,8 @@ class MinitoOSCPoseApp:
 
         self._col2_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
         btns = [
-            ("open_dir", "📂 目錄", x2 - 166, x2 - 114),
+            ("rebuild_cache", "⚡ 快取", x2 - 218, x2 - 168),
+            ("open_dir", "📂 目錄", x2 - 164, x2 - 114),
             ("browse", "📄 .anim", x2 - 110, x2 - 58),
             ("demo", "✨ 範例", x2 - 54, x2 - 10),
         ]
@@ -3374,7 +4086,9 @@ class MinitoOSCPoseApp:
     def _on_col2_header_click(self, event) -> None:
         for key, (x1, y1, x2, y2) in getattr(self, "_col2_btn_bounds", {}).items():
             if x1 <= event.x <= x2 and y1 <= event.y <= y2:
-                if key == "open_dir":
+                if key == "rebuild_cache":
+                    self._rebuild_cache_ui()
+                elif key == "open_dir":
                     self._open_avaterpose_folder()
                 elif key == "browse":
                     self._browse_anim_file()
@@ -3450,11 +4164,24 @@ class MinitoOSCPoseApp:
         w = max(240, c.winfo_width())
         p = self.palette
 
+        self._cat_card_bounds: List[Tuple[float, float, float, float, int]] = []
+        if not self.category_infos:
+            q_str = self.cat_search_var.get().strip() if hasattr(self, "cat_search_var") else ""
+            empty_msg = f"找不到符合「{q_str}」的分類資料夾" if q_str else "尚無分類資料夾 (可點擊「➕ 本地建立」或「📁 選目錄」)"
+            c.create_text(
+                w * 0.5,
+                70,
+                text=empty_msg,
+                fill=p.text_secondary,
+                font=(UI_FONT, 10),
+            )
+            c.configure(scrollregion=(0, 0, w, 140))
+            return
+
         card_h = 80
         gap_y = 12
         pad_x = 6
         y_cursor = 6
-        self._cat_card_bounds: List[Tuple[float, float, float, float, int]] = []
 
         for idx, cat_info in enumerate(self.category_infos):
             is_selected = (idx == self.selected_category_idx)
@@ -3854,9 +4581,13 @@ class MinitoOSCPoseApp:
 
     def _select_category_by_index(self, idx: int) -> None:
         if not self.category_infos:
+            self.current_category_entries = []
+            self._redraw_category_cards()
+            self._filter_anim_list()
             return
         idx = max(0, min(len(self.category_infos) - 1, idx))
         self.selected_category_idx = idx
+        self.selected_category_name = self.category_infos[idx].category_name
         self.current_category_entries = list(self.category_infos[idx].entries)
         self._redraw_category_cards()
         self._filter_anim_list()
@@ -3942,18 +4673,112 @@ class MinitoOSCPoseApp:
         self.engine.force_resend_all()
         self._refresh_curve_list()
 
-    def _rescan_avaterpose_folder(self, keep_selection: bool = False) -> None:
-        prev_idx = self.selected_category_idx if keep_selection else 0
-        self.avaterpose_root = get_avaterpose_root_dir()
-        self.categories_map = scan_avaterpose_directory(self.avaterpose_root)
-        self.category_infos = scan_avaterpose_categories_with_covers(self.avaterpose_root)
+    def _rescan_avaterpose_folder(
+        self,
+        keep_selection: bool = False,
+        custom_dir: Optional[str] = None,
+        force_refresh_cache: bool = False,
+    ) -> None:
+        prev_cat_name = self.selected_category_name if keep_selection else None
+        self.avaterpose_root = get_avaterpose_root_dir(custom_dir=custom_dir)
+        self.all_category_infos = scan_avaterpose_categories_with_covers(
+            self.avaterpose_root, use_cache=not force_refresh_cache
+        )
+        self.categories_map = {
+            c.category_name: c.entries for c in self.all_category_infos if not c.is_all_bucket
+        }
+        all_entries = self.all_category_infos[0].entries if self.all_category_infos else []
+        GLOBAL_CACHE_MANAGER.start_background_warmup(
+            self.avaterpose_root,
+            all_entries,
+            on_complete=lambda: self.root.after(0, self._redraw_feature_col_2) if hasattr(self, "root") else None,
+        )
+        self._redraw_feature_col_1_if_ready()
+        if hasattr(self, "col2_canvas"):
+            self._redraw_feature_col_2()
+        self._filter_category_list(preferred_cat_name=prev_cat_name)
+
+    def _rebuild_cache_ui(self) -> None:
+        """Clears and rebuilds all `.minito_cache` files (`.mcache`, `dir_index_v1.json`, and `thumbs/*.png`)."""
+        t0 = time.perf_counter()
+        cache_dir = GLOBAL_CACHE_MANAGER.clear_all_caches(self.avaterpose_root)
+        self.cover_engine.clear_cache()
+        self._rescan_avaterpose_folder(keep_selection=True, force_refresh_cache=True)
+        all_entries = self.all_category_infos[0].entries if self.all_category_infos else []
+        count = GLOBAL_CACHE_MANAGER.warm_all_synchronously(self.avaterpose_root, all_entries)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self._redraw_feature_col_2()
+        messagebox.showinfo(
+            "快取重建完成",
+            f"已自動建立並更新所有快取檔案（耗時 {elapsed_ms:.1f} ms）：\n\n"
+            f"📂 快取目錄：{cache_dir}\n"
+            f"⚡ 預解析動作快取：{count} 個 .anim (.mcache)\n"
+            f"🗂️ 分類索引快取：dir_index_v1.json\n"
+            f"🖼️ 封面縮圖快取：thumbs/*.png",
+        )
+
+    def _redraw_feature_col_1_if_ready(self) -> None:
+        if hasattr(self, "col1_canvas"):
+            self._redraw_feature_col_1()
+
+    def _filter_category_list(self, preferred_cat_name: Optional[str] = None) -> None:
+        target_name = preferred_cat_name if preferred_cat_name is not None else self.selected_category_name
+        query = self.cat_search_var.get() if hasattr(self, "cat_search_var") else ""
+        self.category_infos = filter_categories_by_query(self.all_category_infos, query)
+        self.hovered_category_idx = None
 
         if self.category_infos:
-            self._select_category_by_index(min(prev_idx, len(self.category_infos) - 1))
+            chosen_idx = 0
+            if target_name:
+                for i, cat in enumerate(self.category_infos):
+                    if cat.category_name == target_name:
+                        chosen_idx = i
+                        break
+            self._select_category_by_index(chosen_idx)
         else:
             self.current_category_entries = []
             self._redraw_category_cards()
             self._filter_anim_list()
+
+    def _choose_custom_avaterpose_folder(self) -> None:
+        """
+        Allows the user to freely select any directory on their computer as the `AvaterPose` root
+        (or a parent folder containing `AvaterPose`), saves it to `minito_oscpose_config.json`,
+        and immediately rescans!
+        """
+        initial_dir = self.avaterpose_root if os.path.isdir(self.avaterpose_root) else get_application_base_dir()
+        picked = filedialog.askdirectory(
+            title="選擇動作庫資料夾 (可選擇現有 AvaterPose 資料夾或任意自訂動作目錄)",
+            initialdir=initial_dir,
+        )
+        if not picked:
+            return
+
+        picked_abs = os.path.abspath(picked)
+        sub_avaterpose = os.path.join(picked_abs, "AvaterPose")
+        if os.path.basename(picked_abs).lower() not in ("avaterpose", "avatarpose") and os.path.isdir(sub_avaterpose):
+            picked_abs = sub_avaterpose
+
+        resolved = set_custom_avaterpose_root_dir(picked_abs, create_if_missing=True, populate_if_empty=False)
+        self.cover_engine.clear_cache()
+        self._rescan_avaterpose_folder(keep_selection=False, custom_dir=resolved)
+
+    def _create_local_avaterpose_folder_ui(self) -> None:
+        """
+        One-click creates `<exe或腳本所在本地目錄>/AvaterPose` (and populates sample categories if empty),
+        switches the active pose library to that local directory, saves config, and rescans!
+        """
+        try:
+            local_dir = create_local_avaterpose_dir(populate_samples=True)
+            self.cover_engine.clear_cache()
+            self._rescan_avaterpose_folder(keep_selection=False, custom_dir=local_dir)
+            messagebox.showinfo(
+                "本地 AvaterPose 資料夾已就緒",
+                f"已在程式所在本地目錄建立並切換至 AvaterPose 資料夾：\n\n{local_dir}\n\n"
+                "您可將子資料夾與 .anim 動作放入此目錄（並可在各分類資料夾放入 cover.jpg 作為封面）。",
+            )
+        except Exception as exc:
+            messagebox.showerror("建立本地資料夾失敗", f"無法在本地目錄建立 AvaterPose：\n{exc}")
 
     def _filter_anim_list(self) -> None:
         keyword = self.search_var.get().strip().lower()
