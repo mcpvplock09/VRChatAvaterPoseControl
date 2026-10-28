@@ -6,7 +6,7 @@ Minito_OSCPOSE - Standalone Unity .anim to VRChat OSC Pose Streamer
 UI Design System:
   Faithfully modeled after `46-dimensional-layering.html` (`joshhu/uitest` #46 Dimensional Layering):
   - Sticky Frosted Top Navbar (`#46 Dimensional Layering` · `Design in Depth`)
-  - Hero "Stacked Perspectives" Banner with rotated/offset multi-layer gradients:
+  - Hero "Stacked Perspectives" Banner with rotated/offset multi-layer RGBA gradients (zero corner artifacts):
     * Back Layer: `from-indigo-500 to-purple-600` (#6366F1 -> #9333EA)
     * Middle Layer: `from-violet-500 to-indigo-600` (#8B5CF6 -> #4F46E5)
     * Front Layer: `from-blue-500 to-violet-600` (#3B82F6 -> #7C3AED)
@@ -14,10 +14,12 @@ UI Design System:
     * Layer 1 (Category Cover Gallery): `from-pink-500 to-rose-500` (#EC4899 -> #F43F5E) + `bg-pink-100` swatch icon
     * Layer 2 (Pose Stack Deck): `from-amber-500 to-orange-500` (#F59E0B -> #F97316) + `bg-amber-100` stack icon
     * Layer 3 (93-Channel Telemetry): `from-emerald-500 to-teal-500` (#10B981 -> #14B8A6) + `bg-emerald-100` bulb icon
-  - "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800` rounded-3xl) with ambient glowing orbs,
-    Mac-style traffic-light frosted glass telemetry card (`bg-white/10`), and floating `+Pitch/Height` gradient badge.
-  - Automatic OS Dark Mode Detection & Live Auto-Switching (Windows Registry `AppsUseLightTheme`, macOS `AppleInterfaceStyle`, Linux `gsettings`/`GTK_THEME`).
-  - Category Cover Gallery: Displays `<category_folder>/cover.jpg` as each category's cover; falls back to a 3D Dimensional Folder Image (`資料夾圖片`).
+  - "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800` rounded-3xl) with internal clipped glow orbs,
+    Mac-style traffic-light frosted glass telemetry card (`CH90..CH93`), and non-overlapping `Menu Height` badge.
+  - Native Traditional Chinese Typography (`Microsoft JhengHei UI` / `PingFang TC` / `Noto Sans CJK TC`) — prevents
+    half-width monospace (`Consolas`) CJK character squishing/overlapping.
+  - True RGBA Alpha-Masked Rounded Corners & Trigonometric Arc Polygons — eliminates black corner spikes.
+  - Automatic OS Dark Mode Detection & Live Auto-Switching.
 """
 
 import base64
@@ -44,10 +46,36 @@ except ImportError:
     HAS_TK = False
 
 try:
-    from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
+
+try:
+    from PIL import ImageTk
+    HAS_IMAGETK = True
+except ImportError:
+    HAS_IMAGETK = False
+
+
+# ==============================================================================
+# 0. NATIVE TRADITIONAL CHINESE (CJK) FONT RESOLVER
+#    Prevents half-width `Consolas` from squishing/overlapping CJK characters!
+# ==============================================================================
+
+def get_cjk_ui_font_family() -> str:
+    """
+    Returns a native Traditional Chinese-capable UI font family so CJK characters
+    never fall back to half-width `Consolas` or bitmap `MingLiU` and never squish together.
+    """
+    if sys.platform.startswith("win"):
+        return "Microsoft JhengHei UI"
+    elif sys.platform == "darwin":
+        return "PingFang TC"
+    return "Noto Sans CJK TC"
+
+
+UI_FONT = get_cjk_ui_font_family()
 
 
 # ==============================================================================
@@ -1205,11 +1233,6 @@ class CategoryInfo:
 
 
 def resolve_category_cover_path(folder_path: str) -> Optional[str]:
-    """
-    Checks `folder_path` for `cover.jpg` first (exact and case-insensitive),
-    and falls back to `cover.jpeg` or `cover.png` if present.
-    Returns `None` when no cover file exists so the UI renders the Folder Image (`資料夾圖片`).
-    """
     if not folder_path or not os.path.isdir(folder_path):
         return None
 
@@ -1678,7 +1701,6 @@ def detect_system_dark_mode() -> bool:
     if env_override in ("light", "0", "false"):
         return False
 
-    # 1. Windows Registry (Instant, 0ms, built-in `winreg`)
     if sys.platform.startswith("win"):
         try:
             import winreg  # type: ignore
@@ -1693,7 +1715,6 @@ def detect_system_dark_mode() -> bool:
         except Exception:
             pass
 
-    # 2. macOS (`AppleInterfaceStyle`)
     elif sys.platform == "darwin":
         try:
             res = subprocess.run(
@@ -1706,7 +1727,6 @@ def detect_system_dark_mode() -> bool:
         except Exception:
             pass
 
-    # 3. Linux (GNOME / freedesktop / GTK / KDE)
     else:
         gtk_env = os.environ.get("GTK_THEME", "").lower()
         if "dark" in gtk_env:
@@ -1751,7 +1771,6 @@ def detect_system_dark_mode() -> bool:
 @dataclass(frozen=True)
 class DimensionalPalette:
     is_dark: bool
-    # Page & Navbar (`bg-slate-100` in Light, `bg-slate-950` in Dark)
     page_bg: str
     nav_bg: str
     nav_border: str
@@ -1759,7 +1778,6 @@ class DimensionalPalette:
     text_secondary: str
     text_muted: str
 
-    # Card Surfaces (`bg-white border-slate-200` in Light, `bg-slate-900 border-slate-800` in Dark)
     card_bg: str
     card_hover_bg: str
     card_active_bg: str
@@ -1769,7 +1787,6 @@ class DimensionalPalette:
     input_border: str
 
     # Hero "Stacked Perspectives" 3-Layer Gradients (from `46-dimensional-layering.html`)
-    # Back: `from-indigo-500 to-purple-600`, Mid: `from-violet-500 to-indigo-600`, Front: `from-blue-500 to-violet-600`
     hero_back_start: Tuple[int, int, int] = (99, 102, 241)     # #6366F1 indigo-500
     hero_back_end: Tuple[int, int, int] = (147, 51, 234)       # #9333EA purple-600
     hero_mid_start: Tuple[int, int, int] = (139, 92, 246)      # #8B5CF6 violet-500
@@ -1852,7 +1869,6 @@ DARK_PALETTE = DimensionalPalette(
 )
 
 
-# Backward-compatibility alias for external test scripts
 class DesignInDepthTheme:
     L0_CANVAS = LIGHT_PALETTE.page_bg
     L1_SURFACE = LIGHT_PALETTE.card_bg
@@ -1862,7 +1878,7 @@ class DesignInDepthTheme:
 
 
 # ==============================================================================
-# 9. GRADIENT CARD & FOLDER COVER IMAGE GENERATORS (PIL + PURE-PYTHON PPM)
+# 9. TRUE RGBA GRADIENT CARD & FOLDER COVER GENERATORS (ZERO BLACK CORNERS!)
 # ==============================================================================
 
 def _in_rounded_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: float, r: float) -> bool:
@@ -1875,17 +1891,26 @@ def _in_rounded_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: fl
     return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
 
 
+def _hex_to_rgb(hex_str: str) -> Tuple[int, int, int]:
+    h = hex_str.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
 def build_folder_cover_ppm_bytes(
-    width: int = 92,
-    height: int = 62,
+    width: int = 88,
+    height: int = 58,
     is_all_bucket: bool = False,
     is_dark: bool = False,
+    card_bg_rgb: Optional[Tuple[int, int, int]] = None,
 ) -> bytes:
     """
     Pure-Python (zero external dependency) generator for the 3D Dimensional Layering
-    Folder Image (`資料夾圖片`) in binary PPM (`P6`) format, directly readable by `tk.PhotoImage(data=...)`.
+    Folder Image (`資料夾圖片`) in binary PPM (`P6`) format.
+    Uses `card_bg_rgb` outside the rounded border so the 4 corners NEVER show dark/black spikes!
     """
     out = bytearray(f"P6\n{width} {height}\n255\n".encode("ascii"))
+
+    outer_rgb = card_bg_rgb if card_bg_rgb is not None else ((17, 24, 39) if is_dark else (255, 255, 255))
 
     if is_all_bucket:
         back_col = (99, 102, 241)     # indigo-500
@@ -1910,34 +1935,34 @@ def build_folder_cover_ppm_bytes(
     for y in range(height):
         v_grad = y / max(1, height - 1)
         if is_dark:
-            bg_r = int(30 - 8 * v_grad)
-            bg_g = int(41 - 10 * v_grad)
-            bg_b = int(59 - 12 * v_grad)
+            bg_r = int(30 - 6 * v_grad)
+            bg_g = int(41 - 8 * v_grad)
+            bg_b = int(59 - 10 * v_grad)
         else:
-            bg_r = int(248 - 10 * v_grad)
-            bg_g = int(250 - 10 * v_grad)
-            bg_b = int(252 - 6 * v_grad)
+            bg_r = int(248 - 8 * v_grad)
+            bg_g = int(250 - 8 * v_grad)
+            bg_b = int(252 - 5 * v_grad)
 
         for x in range(width):
+            # Clip outer corners to `outer_rgb` so corners are never black!
+            if not _in_rounded_rect(x, y, 0, 0, width - 1, height - 1, 10.0):
+                out.extend(outer_rgb)
+                continue
+
             r, g, b = bg_r, bg_g, bg_b
 
-            # Offset gradient shadow behind folder (matches #46 translate-x-2 translate-y-2!)
             if _in_rounded_rect(x, y, fx0 + 3, fy0 + 4, fx1 + 3, fy1 + 4, 6.0):
                 r, g, b = (236, 72, 153) if not is_all_bucket else (99, 102, 241)
 
-            # Back folder body + tab
             if _in_rounded_rect(x, y, fx0, fy0, fx1, fy1, 5.0) or _in_rounded_rect(x, y, tab_x0, tab_y0, tab_x1, tab_y1, 4.0):
                 r, g, b = back_col
 
-            # Peek-through Sheet 2
             if _in_rounded_rect(x, y, sheet2_x0, sheet2_y0, sheet2_x1, sheet2_y1, 3.0):
                 r, g, b = (226, 232, 240)
 
-            # Peek-through Sheet 1
             if _in_rounded_rect(x, y, sheet1_x0, sheet1_y0, sheet1_x1, sheet1_y1, 3.0):
                 r, g, b = (255, 255, 255)
 
-            # Front elevated gradient folder flap
             if _in_rounded_rect(x, y, fx0, flap_y0, fx1, fy1, 5.0):
                 t_flap = ((x - fx0) / max(1.0, fy1 - flap_y0) + (y - flap_y0) / max(1.0, fy1 - flap_y0)) * 0.5
                 t_flap = max(0.0, min(1.0, t_flap))
@@ -1953,10 +1978,6 @@ def build_folder_cover_ppm_bytes(
                     if abs(abs(x - cx) - 10) <= 1 or abs(abs(y - cy) - 5) <= 1:
                         r, g, b = badge_col
 
-            border_rgb = (51, 65, 85) if is_dark else (226, 232, 240)
-            if x in (0, width - 1) or y in (0, height - 1):
-                r, g, b = border_rgb
-
             out.extend((r, g, b))
 
     return bytes(out)
@@ -1964,11 +1985,11 @@ def build_folder_cover_ppm_bytes(
 
 class CoverThumbnailEngine:
     """
-    Loads `<category_folder>/cover.jpg` into a rounded `tk.PhotoImage`, or generates
-    the `#46 Dimensional Layering` 3D Folder Image (`資料夾圖片`) when `cover.jpg` is absent.
+    Renders true **RGBA transparent-corner** rounded thumbnails and multi-layer gradient cards
+    so overlapping rounded cards NEVER exhibit black/dark rectangular corner spikes!
     """
 
-    def __init__(self, thumb_width: int = 86, thumb_height: int = 58):
+    def __init__(self, thumb_width: int = 88, thumb_height: int = 58):
         self.thumb_width = thumb_width
         self.thumb_height = thumb_height
         self._photo_cache: Dict[str, "tk.PhotoImage"] = {}
@@ -1977,6 +1998,36 @@ class CoverThumbnailEngine:
     def clear_cache(self) -> None:
         self._photo_cache.clear()
         self._gradient_cache.clear()
+
+    def _make_diagonal_gradient_rgb(
+        self,
+        width: int,
+        height: int,
+        c_start: Tuple[int, int, int],
+        c_end: Tuple[int, int, int],
+    ) -> "Image.Image":
+        gw, gh = 32, 32
+        grad = Image.new("RGB", (gw, gh))
+        g_px = []
+        for gy in range(gh):
+            for gx in range(gw):
+                t = (gx / (gw - 1) * 0.65) + (gy / (gh - 1) * 0.35)
+                r = int(c_start[0] * (1.0 - t) + c_end[0] * t)
+                g = int(c_start[1] * (1.0 - t) + c_end[1] * t)
+                b = int(c_start[2] * (1.0 - t) + c_end[2] * t)
+                g_px.append((r, g, b))
+        grad.putdata(g_px)
+        return grad.resize((max(1, width), max(1, height)), Image.Resampling.BICUBIC)
+
+    def _make_rounded_alpha_mask(self, width: int, height: int, radius: int, alpha: float = 1.0) -> "Image.Image":
+        """Generates a 2x-supersampled anti-aliased rounded rectangle alpha mask with `0` at corners."""
+        w2, h2 = max(2, width * 2), max(2, height * 2)
+        r2 = min(radius * 2, w2 // 2, h2 // 2)
+        fill_val = max(0, min(255, int(round(255 * alpha))))
+        mask = Image.new("L", (w2, h2), 0)
+        mdraw = ImageDraw.Draw(mask)
+        mdraw.rounded_rectangle((0, 0, w2 - 1, h2 - 1), radius=r2, fill=fill_val)
+        return mask.resize((max(1, width), max(1, height)), Image.Resampling.LANCZOS)
 
     def get_gradient_card_photo(
         self,
@@ -1989,61 +2040,87 @@ class CoverThumbnailEngine:
         alpha: float = 1.0,
     ) -> Optional["tk.PhotoImage"]:
         """
-        Renders a smooth diagonal gradient rounded card (`bg-gradient-to-br` / `bg-gradient-to-r`)
-        matching `46-dimensional-layering.html` using Pillow when available.
+        Renders a diagonal gradient rounded card (`RGBA` with transparent corners!)
+        so stacking multiple cards never paints dark/black corner triangles over lower layers!
         """
-        if not HAS_TK or not HAS_PIL or width <= 4 or height <= 4:
+        if not HAS_TK or not HAS_PIL or not HAS_IMAGETK or width <= 4 or height <= 4:
             return None
 
-        key = f"grad::{width}x{height}::{c_start}::{c_end}::{bg_rgb}::r{radius}::a{alpha:.2f}"
+        key = f"grad_rgba::{width}x{height}::{c_start}::{c_end}::r{radius}::a{alpha:.2f}"
         if key in self._gradient_cache:
             return self._gradient_cache[key]
 
         try:
-            # Create small 32x32 diagonal gradient and upscale smoothly with BICUBIC
-            gw, gh = 32, 32
-            grad = Image.new("RGB", (gw, gh))
-            g_px = []
-            for gy in range(gh):
-                for gx in range(gw):
-                    t = (gx / (gw - 1) * 0.65) + (gy / (gh - 1) * 0.35)
-                    r = int(c_start[0] * (1.0 - t) + c_end[0] * t)
-                    g = int(c_start[1] * (1.0 - t) + c_end[1] * t)
-                    b = int(c_start[2] * (1.0 - t) + c_end[2] * t)
-                    if alpha < 0.999:
-                        r = int(bg_rgb[0] * (1.0 - alpha) + r * alpha)
-                        g = int(bg_rgb[1] * (1.0 - alpha) + g * alpha)
-                        b = int(bg_rgb[2] * (1.0 - alpha) + b * alpha)
-                    g_px.append((r, g, b))
-            grad.putdata(g_px)
-            grad = grad.resize((width, height), Image.Resampling.BICUBIC)
+            grad_rgb = self._make_diagonal_gradient_rgb(width, height, c_start, c_end)
+            mask = self._make_rounded_alpha_mask(width, height, radius, alpha=alpha)
+            rgba = grad_rgb.convert("RGBA")
+            rgba.putalpha(mask)
 
-            base = Image.new("RGB", (width, height), bg_rgb)
-            mask = Image.new("L", (width * 2, height * 2), 0)
-            mdraw = ImageDraw.Draw(mask)
-            mdraw.rounded_rectangle((0, 0, width * 2 - 1, height * 2 - 1), radius=radius * 2, fill=255)
-            mask = mask.resize((width, height), Image.Resampling.LANCZOS)
-            base.paste(grad, (0, 0), mask)
-
-            photo = ImageTk.PhotoImage(base)
-            if len(self._gradient_cache) > 80:
+            photo = ImageTk.PhotoImage(rgba)
+            if len(self._gradient_cache) > 90:
                 self._gradient_cache.clear()
             self._gradient_cache[key] = photo
             return photo
         except Exception:
             return None
 
-    def get_category_photo(self, cat_info: CategoryInfo, is_dark: bool = False) -> Optional["tk.PhotoImage"]:
+    def get_floating_console_photo(
+        self,
+        width: int,
+        height: int,
+        c_start: Tuple[int, int, int],
+        c_end: Tuple[int, int, int],
+        radius: int = 24,
+    ) -> Optional["tk.PhotoImage"]:
+        """
+        Renders the bottom "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800 rounded-3xl`)
+        with the ambient blue/purple glowing orbs clipped INSIDE the rounded-3xl RGBA mask so nothing ever
+        spills outside the rounded corners!
+        """
+        if not HAS_TK or not HAS_PIL or not HAS_IMAGETK or width <= 10 or height <= 10:
+            return None
+
+        key = f"floating_console::{width}x{height}::{c_start}::{c_end}::r{radius}"
+        if key in self._gradient_cache:
+            return self._gradient_cache[key]
+
+        try:
+            grad_rgb = self._make_diagonal_gradient_rgb(width, height, c_start, c_end).convert("RGBA")
+
+            # Draw soft ambient blue/purple glow orbs on an overlay and blur inside the image
+            glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            gdraw = ImageDraw.Draw(glow)
+            gdraw.ellipse((width - 240, -30, width - 50, 130), fill=(59, 130, 246, 48))
+            gdraw.ellipse((20, height - 110, 180, height + 30), fill=(168, 85, 247, 45))
+            glow = glow.filter(ImageFilter.GaussianBlur(radius=18))
+
+            composited = Image.alpha_composite(grad_rgb, glow)
+            mask = self._make_rounded_alpha_mask(width, height, radius, alpha=1.0)
+            composited.putalpha(mask)
+
+            photo = ImageTk.PhotoImage(composited)
+            self._gradient_cache[key] = photo
+            return photo
+        except Exception:
+            return None
+
+    def get_category_photo(
+        self,
+        cat_info: CategoryInfo,
+        is_dark: bool = False,
+        card_bg_hex: Optional[str] = None,
+    ) -> Optional["tk.PhotoImage"]:
         if not HAS_TK:
             return None
 
+        bg_tag = card_bg_hex or ("dark" if is_dark else "light")
         if cat_info.has_custom_cover and cat_info.cover_path:
             mtime = 0.0
             try:
                 mtime = os.path.getmtime(cat_info.cover_path)
             except OSError:
                 pass
-            cache_key = f"cover::{cat_info.cover_path}::{mtime}::{is_dark}::{self.thumb_width}x{self.thumb_height}"
+            cache_key = f"cover_rgba::{cat_info.cover_path}::{mtime}::{bg_tag}::{self.thumb_width}x{self.thumb_height}"
             if cache_key in self._photo_cache:
                 return self._photo_cache[cache_key]
 
@@ -2053,36 +2130,34 @@ class CoverThumbnailEngine:
                 return photo
 
         fallback_key = (
-            f"folder_default::{'all' if cat_info.is_all_bucket else 'cat'}::"
-            f"{'dark' if is_dark else 'light'}::{self.thumb_width}x{self.thumb_height}"
+            f"folder_rgba::{'all' if cat_info.is_all_bucket else 'cat'}::"
+            f"{bg_tag}::{self.thumb_width}x{self.thumb_height}"
         )
         if fallback_key not in self._photo_cache:
+            card_rgb = _hex_to_rgb(card_bg_hex) if card_bg_hex else None
             self._photo_cache[fallback_key] = self._build_folder_default_photo(
-                cat_info.is_all_bucket, is_dark=is_dark
+                cat_info.is_all_bucket, is_dark=is_dark, card_bg_rgb=card_rgb
             )
         return self._photo_cache[fallback_key]
 
     def _load_custom_cover_photo(self, cover_path: str, is_dark: bool = False) -> Optional["tk.PhotoImage"]:
         w, h = self.thumb_width, self.thumb_height
-        bg_col = (17, 24, 39) if is_dark else (255, 255, 255)
-        border_col = (51, 65, 85) if is_dark else (226, 232, 240)
+        border_col = (71, 85, 105, 255) if is_dark else (203, 213, 225, 255)
 
-        if HAS_PIL:
+        if HAS_PIL and HAS_IMAGETK:
             try:
                 with Image.open(cover_path) as img:
-                    img_rgb = img.convert("RGB")
-                    fitted = ImageOps.fit(img_rgb, (w, h), method=Image.Resampling.LANCZOS)
+                    fitted = ImageOps.fit(img.convert("RGBA"), (w, h), method=Image.Resampling.LANCZOS)
+                    mask = self._make_rounded_alpha_mask(w, h, radius=10, alpha=1.0)
+                    fitted.putalpha(mask)
 
-                    bg = Image.new("RGB", (w, h), bg_col)
-                    mask = Image.new("L", (w * 2, h * 2), 0)
-                    mdraw = ImageDraw.Draw(mask)
-                    mdraw.rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), radius=20, fill=255)
-                    mask = mask.resize((w, h), Image.Resampling.LANCZOS)
-                    bg.paste(fitted, (0, 0), mask)
-
-                    bdraw = ImageDraw.Draw(bg)
-                    bdraw.rounded_rectangle((0, 0, w - 1, h - 1), radius=10, outline=border_col, width=1)
-                    return ImageTk.PhotoImage(bg)
+                    # Draw subtle anti-aliased rounded border on RGBA overlay
+                    overlay = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
+                    odraw = ImageDraw.Draw(overlay)
+                    odraw.rounded_rectangle((1, 1, w * 2 - 2, h * 2 - 2), radius=20, outline=border_col, width=2)
+                    overlay = overlay.resize((w, h), Image.Resampling.LANCZOS)
+                    final_rgba = Image.alpha_composite(fitted, overlay)
+                    return ImageTk.PhotoImage(final_rgba)
             except Exception:
                 pass
 
@@ -2146,27 +2221,34 @@ class CoverThumbnailEngine:
             pass
         return None
 
-    def _build_folder_default_photo(self, is_all_bucket: bool = False, is_dark: bool = False) -> "tk.PhotoImage":
+    def _build_folder_default_photo(
+        self,
+        is_all_bucket: bool = False,
+        is_dark: bool = False,
+        card_bg_rgb: Optional[Tuple[int, int, int]] = None,
+    ) -> "tk.PhotoImage":
         w, h = self.thumb_width, self.thumb_height
-        if HAS_PIL:
+        if HAS_PIL and HAS_IMAGETK:
             try:
                 scale = 2
                 sw, sh = w * scale, h * scale
-                bg_rgb = (24, 33, 52) if is_dark else (248, 250, 252)
-                img = Image.new("RGB", (sw, sh), bg_rgb)
+                # Start with 100% transparent RGBA so outer corners never show black spikes!
+                img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
                 draw = ImageDraw.Draw(img)
+
+                bg_fill = (30, 41, 59, 255) if is_dark else (248, 250, 252, 255)
+                border_col = (71, 85, 105, 255) if is_dark else (226, 232, 240, 255)
+                draw.rounded_rectangle((1, 1, sw - 2, sh - 2), radius=20, fill=bg_fill, outline=border_col, width=2)
 
                 fx0, fy0, fx1, fy1 = int(sw * 0.16), int(sh * 0.24), int(sw * 0.84), int(sh * 0.84)
 
-                # #46 Dimensional Layering offset gradient backing card behind folder icon!
-                offset_col = (99, 102, 241) if is_all_bucket else (236, 72, 153)
+                offset_col = (99, 102, 241, 255) if is_all_bucket else (236, 72, 153, 255)
                 draw.rounded_rectangle((fx0 + 6, fy0 + 6, fx1 + 6, fy1 + 6), radius=12, fill=offset_col)
 
-                back_fill = (79, 70, 229) if is_all_bucket else (219, 39, 119)
-                front_fill = (59, 130, 246) if is_all_bucket else (124, 58, 237)
-                accent_rim = (199, 210, 254) if is_all_bucket else (244, 114, 182)
+                back_fill = (79, 70, 229, 255) if is_all_bucket else (219, 39, 119, 255)
+                front_fill = (59, 130, 246, 255) if is_all_bucket else (124, 58, 237, 255)
+                accent_rim = (199, 210, 254, 255) if is_all_bucket else (244, 114, 182, 255)
 
-                # Folder back plate & top-left tab
                 draw.rounded_rectangle(
                     (fx0, int(sh * 0.14), int(sw * 0.46), int(sh * 0.32)),
                     radius=8,
@@ -2174,19 +2256,17 @@ class CoverThumbnailEngine:
                 )
                 draw.rounded_rectangle((fx0, fy0, fx1, fy1), radius=10, fill=back_fill)
 
-                # Peek-through stacked inner pose sheets
                 draw.rounded_rectangle(
                     (int(sw * 0.26), int(sh * 0.19), int(sw * 0.78), int(sh * 0.45)),
                     radius=6,
-                    fill=(226, 232, 240),
+                    fill=(226, 232, 240, 255),
                 )
                 draw.rounded_rectangle(
                     (int(sw * 0.21), int(sh * 0.25), int(sw * 0.73), int(sh * 0.48)),
                     radius=6,
-                    fill=(255, 255, 255),
+                    fill=(255, 255, 255, 255),
                 )
 
-                # Front elevated folder flap
                 flap_y0 = int(sh * 0.37)
                 draw.rounded_rectangle((fx0, flap_y0, fx1, fy1), radius=10, fill=front_fill)
                 draw.line([(fx0 + 8, flap_y0 + 2), (fx1 - 8, flap_y0 + 2)], fill=accent_rim, width=3)
@@ -2195,28 +2275,59 @@ class CoverThumbnailEngine:
                 draw.rounded_rectangle(
                     (cx - 16, cy - 7, cx + 16, cy + 7),
                     radius=5,
-                    outline=(255, 255, 255),
+                    outline=(255, 255, 255, 255),
                     width=2,
                 )
 
-                border_col = (51, 65, 85) if is_dark else (226, 232, 240)
-                draw.rounded_rectangle((0, 0, sw - 1, sh - 1), radius=18, outline=border_col, width=2)
                 img_small = img.resize((w, h), Image.Resampling.LANCZOS)
                 return ImageTk.PhotoImage(img_small)
             except Exception:
                 pass
 
-        ppm_bytes = build_folder_cover_ppm_bytes(w, h, is_all_bucket=is_all_bucket, is_dark=is_dark)
+        ppm_bytes = build_folder_cover_ppm_bytes(
+            w, h, is_all_bucket=is_all_bucket, is_dark=is_dark, card_bg_rgb=card_bg_rgb
+        )
         return tk.PhotoImage(data=ppm_bytes)
 
 
 # ==============================================================================
-# 10. TKINTER CANVAS GEOMETRY & #46 VECTOR ICON HELPERS
+# 10. EXACT TRIGONOMETRIC ROUNDED RECTANGLES (NO SPLINE SPIKE BUGS!)
 # ==============================================================================
 
-def _hex_to_rgb(hex_str: str) -> Tuple[int, int, int]:
-    h = hex_str.lstrip("#")
-    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+def _build_rounded_rect_arc_points(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    radius: float,
+    arc_steps: int = 8,
+) -> List[float]:
+    """
+    Computes exact circular arc vertices for all 4 corners of a rounded rectangle.
+    Unlike `create_polygon(..., smooth=True)`, `smooth=False` with true circular arc
+    vertices never produces Windows GDI spline miter spikes or dark corner artifacts!
+    """
+    r = max(0.0, min(radius, (x2 - x1) * 0.5, (y2 - y1) * 0.5))
+    if r < 0.5:
+        return [x1, y1, x2, y1, x2, y2, x1, y2]
+
+    pts: List[float] = []
+    # Top-right: -90° -> 0°
+    # Bottom-right: 0° -> 90°
+    # Bottom-left: 90° -> 180°
+    # Top-left: 180° -> 270°
+    corners = [
+        (x2 - r, y1 + r, -math.pi * 0.5, 0.0),
+        (x2 - r, y2 - r, 0.0, math.pi * 0.5),
+        (x1 + r, y2 - r, math.pi * 0.5, math.pi),
+        (x1 + r, y1 + r, math.pi, math.pi * 1.5),
+    ]
+    for cx, cy, a_start, a_end in corners:
+        for i in range(arc_steps + 1):
+            ang = a_start + (a_end - a_start) * (i / arc_steps)
+            pts.append(cx + r * math.cos(ang))
+            pts.append(cy + r * math.sin(ang))
+    return pts
 
 
 def draw_rounded_rect(
@@ -2228,22 +2339,10 @@ def draw_rounded_rect(
     radius: float = 16.0,
     **kwargs,
 ) -> int:
-    r = max(0.0, min(radius, (x2 - x1) * 0.5, (y2 - y1) * 0.5))
-    points = [
-        x1 + r, y1,
-        x2 - r, y1,
-        x2, y1,
-        x2, y1 + r,
-        x2, y2 - r,
-        x2, y2,
-        x2 - r, y2,
-        x1 + r, y2,
-        x1, y2,
-        x1, y2 - r,
-        x1, y1 + r,
-        x1, y1,
-    ]
-    return canvas.create_polygon(points, smooth=True, **kwargs)
+    kwargs.pop("smooth", None)
+    kwargs.setdefault("joinstyle", "round")
+    pts = _build_rounded_rect_arc_points(x1, y1, x2, y2, radius, arc_steps=8)
+    return canvas.create_polygon(pts, smooth=False, **kwargs)
 
 
 def draw_offset_gradient_feature_card(
@@ -2263,17 +2362,10 @@ def draw_offset_gradient_feature_card(
     radius: float = 18.0,
     border_width: int = 1,
 ) -> None:
-    """
-    Replicates the exact HTML/Tailwind structure from `46-dimensional-layering.html`:
-      <div class="relative group">
-        <div class="absolute inset-0 bg-gradient-to-r from-... to-... rounded-2xl transform translate-x-2 translate-y-2"></div>
-        <div class="relative bg-white rounded-2xl border border-slate-200">...</div>
-      </div>
-    """
     w = int(max(10, x2 - x1))
     h = int(max(10, y2 - y1))
 
-    # 1. Offset Gradient Backing Layer (`translate-x-2 translate-y-2`)
+    # 1. Offset Gradient Backing Layer (`RGBA` with transparent corners!)
     grad_photo = cover_engine.get_gradient_card_photo(
         w, h, grad_start, grad_end, page_bg_rgb, radius=int(radius), alpha=1.0
     )
@@ -2291,7 +2383,7 @@ def draw_offset_gradient_feature_card(
             outline="",
         )
 
-    # 2. Foreground Crisp Card (`bg-white rounded-2xl border border-slate-200`)
+    # 2. Foreground Crisp Card (`smooth=False` exact trigonometric arc rounded rectangle!)
     draw_rounded_rect(
         canvas,
         x1,
@@ -2313,18 +2405,23 @@ def draw_pill_badge(
     bg: str = "#F1F5F9",
     fg: str = "#475569",
     border: str = "#E2E8F0",
-    font_size: int = 8,
-    pad_x: int = 7,
-    pad_y: int = 3,
+    font_size: int = 9,
+    pad_x: int = 9,
+    pad_y: int = 4,
     anchor: str = "nw",
     tags: Tuple[str, ...] = (),
 ) -> Tuple[int, int, float, float]:
+    """
+    Draws a rounded pill badge using `UI_FONT` (native Traditional Chinese font, minimum 9pt)
+    so CJK text inside badges never squishes together!
+    """
+    effective_size = max(9, int(font_size))
     tid = canvas.create_text(
-        0, 0, text=text, font=("Segoe UI", font_size, "bold"), fill=fg, anchor="nw", tags=tags
+        0, 0, text=text, font=(UI_FONT, effective_size, "bold"), fill=fg, anchor="nw", tags=tags
     )
     bbox = canvas.bbox(tid)
-    tw = (bbox[2] - bbox[0]) if bbox else len(text) * 6
-    th = (bbox[3] - bbox[1]) if bbox else 12
+    tw = (bbox[2] - bbox[0]) if bbox else len(text) * 9
+    th = (bbox[3] - bbox[1]) if bbox else 15
     bw = tw + pad_x * 2
     bh = th + pad_y * 2
 
@@ -2344,25 +2441,51 @@ def draw_pill_badge(
     return rid, tid, bw, bh
 
 
+def compute_floating_glass_bar_layout(
+    gx1: float,
+    gy1: float,
+    gx2: float,
+    gy2: float,
+) -> Dict[str, object]:
+    """
+    Computes strictly non-overlapping coordinates inside the right-hand Frosted Glass Card
+    of the Floating Console so the `Menu Height` badge NEVER overlaps `CH90..CH93` angle/height text!
+    Returns a dictionary of coordinates verified by unit tests.
+    """
+    badge_w = 104.0
+    badge_h = 56.0
+    badge_x2 = gx2 - 12.0
+    badge_x1 = badge_x2 - badge_w
+    badge_y2 = gy2 - 12.0
+    badge_y1 = badge_y2 - badge_h
+
+    # Reserve at least 14px horizontal clearance to the left of `badge_x1` for CH90..93 values!
+    value_right_x = badge_x1 - 14.0
+    value_col_width = 58.0
+    bar_x1 = gx1 + 104.0
+    bar_x2 = max(bar_x1 + 54.0, value_right_x - value_col_width - 8.0)
+
+    row_ys = [gy1 + 36.0 + idx * 23.0 for idx in range(4)]
+
+    return {
+        "bar_x1": bar_x1,
+        "bar_x2": bar_x2,
+        "value_right_x": value_right_x,
+        "row_ys": row_ys,
+        "badge_bounds": (badge_x1, badge_y1, badge_x2, badge_y2),
+    }
+
+
 # ==============================================================================
 # 11. STANDALONE GUI — #46 DIMENSIONAL LAYERING + AUTO OS DARK MODE
 # ==============================================================================
 
 class MinitoOSCPoseApp:
-    """
-    Main GUI faithful to `46-dimensional-layering.html` (`#46 Dimensional Layering`):
-      - Auto-detects host OS Dark Mode (`detect_system_dark_mode()`) and switches palettes automatically.
-      - Top Sticky Navbar (`#46 Dimensional Layering` · `Design in Depth` + Theme Mode Switcher).
-      - Hero "Stacked Perspectives" Banner (`from-indigo-500 to-purple-600` / `from-violet-500 to-indigo-600` / `from-blue-500 to-violet-600`).
-      - 3 Feature Cards with Offset Gradient Layers (`Pink->Rose`, `Amber->Orange`, `Emerald->Teal`).
-      - Bottom "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800`) with Mac traffic-light glass card & `+Pitch/Height` badge.
-    """
-
     def __init__(self, root: "tk.Tk"):
         self.root = root
         self.root.title("Dimensional Layering - UI Style #46 · Minito_OSCPOSE (Design in Depth)")
-        self.root.geometry("1280x880")
-        self.root.minsize(1080, 760)
+        self.root.geometry("1300x890")
+        self.root.minsize(1120, 780)
 
         self.osc_client = MinitoOSCClient("127.0.0.1", 9000)
         self.engine = TDMStreamEngine(self.osc_client)
@@ -2386,9 +2509,6 @@ class MinitoOSCPoseApp:
         self.hovered_pose_idx: Optional[int] = None
         self.selected_muscle_group: str = "ALL"
 
-        # Hover states for the 3 main feature cards (expands translate-x-2 -> translate-x-3!)
-        self.hovered_feature_col: Optional[int] = None
-
         self._build_ui()
         self._apply_theme_palette()
         self._rescan_avaterpose_folder()
@@ -2402,7 +2522,6 @@ class MinitoOSCPoseApp:
     # --------------------------------------------------------------------------
 
     def set_theme_mode(self, mode: str) -> None:
-        """Sets theme mode to `'auto'`, `'dark'`, or `'light'` and immediately updates the UI."""
         self.theme_mode = mode
         if mode == "auto":
             target_dark = detect_system_dark_mode()
@@ -2422,7 +2541,6 @@ class MinitoOSCPoseApp:
         self.set_theme_mode(order[next_idx])
 
     def _poll_os_dark_mode_if_auto(self) -> None:
-        """Checks host OS Dark Mode every 1.2s when `theme_mode == 'auto'` and switches automatically."""
         if self.theme_mode != "auto":
             return
         now = time.monotonic()
@@ -2452,7 +2570,6 @@ class MinitoOSCPoseApp:
         self.main_container.configure(bg=p.page_bg)
         self.features_grid.configure(bg=p.page_bg)
 
-        # Configure ttk Treeview & Scale styles for current Light/Dark palette
         style = ttk.Style(self.root)
         try:
             style.theme_use("clam")
@@ -2464,25 +2581,32 @@ class MinitoOSCPoseApp:
             background=p.card_bg,
             fieldbackground=p.card_bg,
             foreground=p.text_primary,
-            rowheight=24,
+            rowheight=28,
             borderwidth=0,
-            font=("Segoe UI", 9),
+            font=(UI_FONT, 9),
         )
         style.configure(
             "Depth.Treeview.Heading",
             background=p.card_hover_bg,
             foreground=p.text_primary,
             borderwidth=0,
-            font=("Segoe UI", 9, "bold"),
-            padding=(6, 4),
+            font=(UI_FONT, 9, "bold"),
+            padding=(6, 5),
         )
         style.map(
             "Depth.Treeview",
             background=[("selected", "#10B981")],
             foreground=[("selected", "#FFFFFF")],
         )
+        style.configure(
+            "Floating.Horizontal.TScale",
+            background="#162033",
+            troughcolor="#334155",
+            borderwidth=0,
+            lightcolor="#162033",
+            darkcolor="#162033",
+        )
 
-        # Update Navbar widgets
         self.navbar_frame.configure(bg=p.nav_bg, highlightbackground=p.nav_border)
         self.nav_left_lbl.configure(bg=p.nav_bg, fg=p.text_secondary)
         self.nav_center_lbl.configure(bg=p.nav_bg, fg=p.text_primary)
@@ -2502,12 +2626,10 @@ class MinitoOSCPoseApp:
             activebackground="#334155" if p.is_dark else "#E2E8F0",
         )
 
-        # Update Hero canvas & Feature column canvases
         self.hero_canvas.configure(bg=p.page_bg)
         for col_canvas in (self.col1_canvas, self.col2_canvas, self.col3_canvas):
             col_canvas.configure(bg=p.page_bg)
 
-        # Update embedded frames inside the 3 Feature Cards
         self.col1_inner.configure(bg=p.card_bg)
         self.cat_canvas.configure(bg=p.card_bg)
 
@@ -2538,15 +2660,13 @@ class MinitoOSCPoseApp:
         self._redraw_floating_console()
 
     # --------------------------------------------------------------------------
-    # BUILD UI LAYOUT (MATCHING `46-dimensional-layering.html` STRUCTURE)
+    # BUILD UI LAYOUT
     # --------------------------------------------------------------------------
 
     def _build_ui(self) -> None:
         p = self.palette
 
-        # ======================================================================
-        # 1. STICKY TOP NAVBAR (`<nav class="bg-white/80 backdrop-blur-lg border-b">`)
-        # ======================================================================
+        # 1. STICKY TOP NAVBAR
         self.navbar_frame = tk.Frame(
             self.root,
             bg=p.nav_bg,
@@ -2562,7 +2682,7 @@ class MinitoOSCPoseApp:
             text="← Minito_OSCPOSE",
             bg=p.nav_bg,
             fg=p.text_secondary,
-            font=("Segoe UI", 10, "bold"),
+            font=(UI_FONT, 10, "bold"),
         )
         self.nav_left_lbl.pack(side="left", padx=(0, 14))
 
@@ -2571,11 +2691,10 @@ class MinitoOSCPoseApp:
             text="#46 Dimensional Layering · Design in Depth",
             bg=p.nav_bg,
             fg=p.text_primary,
-            font=("Segoe UI", 11, "bold"),
+            font=(UI_FONT, 11, "bold"),
         )
         self.nav_center_lbl.pack(side="left")
 
-        # Right side of Navbar: Theme Auto-Detect Switcher + OSC Connection Bar
         self.btn_theme_toggle = tk.Button(
             self.navbar_frame,
             text=self._get_theme_badge_text(),
@@ -2584,10 +2703,10 @@ class MinitoOSCPoseApp:
             fg="#0F172A",
             relief="flat",
             bd=0,
-            padx=10,
+            padx=12,
             pady=4,
             cursor="hand2",
-            font=("Segoe UI", 8, "bold"),
+            font=(UI_FONT, 9, "bold"),
         )
         self.btn_theme_toggle.pack(side="right", padx=(8, 0))
 
@@ -2602,21 +2721,21 @@ class MinitoOSCPoseApp:
         self.enable_var = tk.BooleanVar(value=False)
         self.freeze_var = tk.BooleanVar(value=False)
 
-        lbl_osc = tk.Label(self.nav_conn_box, text="OSC IP:", font=("Segoe UI", 8, "bold"))
-        lbl_osc.pack(side="left", padx=(0, 3))
+        lbl_osc = tk.Label(self.nav_conn_box, text="OSC 目標:", font=(UI_FONT, 9, "bold"))
+        lbl_osc.pack(side="left", padx=(0, 4))
         self.nav_conn_labels.append(lbl_osc)
 
         self.ip_entry = tk.Entry(
-            self.nav_conn_box, textvariable=self.ip_var, width=11, relief="solid", bd=1, font=("Consolas", 9)
+            self.nav_conn_box, textvariable=self.ip_var, width=11, relief="solid", bd=1, font=(UI_FONT, 9)
         )
         self.ip_entry.pack(side="left", padx=2, ipady=1)
 
-        lbl_colon = tk.Label(self.nav_conn_box, text=":", font=("Consolas", 9, "bold"))
+        lbl_colon = tk.Label(self.nav_conn_box, text=":", font=(UI_FONT, 9, "bold"))
         lbl_colon.pack(side="left")
         self.nav_conn_labels.append(lbl_colon)
 
         self.port_entry = tk.Entry(
-            self.nav_conn_box, textvariable=self.port_var, width=5, relief="solid", bd=1, font=("Consolas", 9)
+            self.nav_conn_box, textvariable=self.port_var, width=5, relief="solid", bd=1, font=(UI_FONT, 9)
         )
         self.port_entry.pack(side="left", padx=2, ipady=1)
 
@@ -2630,10 +2749,10 @@ class MinitoOSCPoseApp:
             activeforeground="#FFFFFF",
             relief="flat",
             bd=0,
-            padx=8,
+            padx=9,
             pady=2,
             cursor="hand2",
-            font=("Segoe UI", 8, "bold"),
+            font=(UI_FONT, 9, "bold"),
         ).pack(side="left", padx=(4, 10))
 
         self.tdm_chk = tk.Checkbutton(
@@ -2641,11 +2760,11 @@ class MinitoOSCPoseApp:
             text="TDM 多工同步",
             variable=self.tdm_var,
             command=self._on_mode_change,
-            font=("Segoe UI", 8, "bold"),
+            font=(UI_FONT, 9, "bold"),
         )
         self.tdm_chk.pack(side="left", padx=2)
 
-        lbl_bus = tk.Label(self.nav_conn_box, text="Buses:", font=("Segoe UI", 8))
+        lbl_bus = tk.Label(self.nav_conn_box, text="匯流排:", font=(UI_FONT, 9))
         lbl_bus.pack(side="left", padx=(4, 2))
         self.nav_conn_labels.append(lbl_bus)
 
@@ -2658,19 +2777,15 @@ class MinitoOSCPoseApp:
             command=self._on_mode_change,
             relief="solid",
             bd=1,
-            font=("Consolas", 9, "bold"),
+            font=(UI_FONT, 9, "bold"),
         )
         self.bus_spin.pack(side="left", padx=2)
 
-        # ======================================================================
-        # MAIN CONTAINER (`<div class="max-w-6xl mx-auto p-8">`)
-        # ======================================================================
+        # MAIN CONTAINER
         self.main_container = tk.Frame(self.root, bg=p.page_bg)
         self.main_container.pack(fill="both", expand=True, padx=22, pady=(8, 14))
 
-        # ----------------------------------------------------------------------
-        # 2. HERO WITH LAYERED CARDS ("Design in Depth" + "Stacked Perspectives")
-        # ----------------------------------------------------------------------
+        # 2. HERO WITH LAYERED CARDS
         self.hero_canvas = tk.Canvas(
             self.main_container,
             height=138,
@@ -2682,23 +2797,18 @@ class MinitoOSCPoseApp:
         self.hero_canvas.bind("<Configure>", lambda _e: self._redraw_hero_section())
         self.hero_canvas.bind("<Button-1>", self._on_hero_canvas_click)
 
-        # ----------------------------------------------------------------------
-        # 3. FEATURE CARDS WITH OFFSET GRADIENT SHADOWS (`grid grid-cols-3 gap-8`)
-        #    Layer 1: Pink->Rose (`cover.jpg` / Folder Image Category Gallery)
-        #    Layer 2: Amber->Orange (Pose Stack Deck)
-        #    Layer 3: Emerald->Teal (93-Channel Foreground Telemetry)
-        # ----------------------------------------------------------------------
+        # 3. FEATURE CARDS WITH OFFSET GRADIENT SHADOWS
         self.features_grid = tk.Frame(self.main_container, bg=p.page_bg)
         self.features_grid.pack(fill="both", expand=True, pady=(0, 10))
-        self.features_grid.grid_columnconfigure(0, weight=33, minsize=330)
-        self.features_grid.grid_columnconfigure(1, weight=34, minsize=350)
-        self.features_grid.grid_columnconfigure(2, weight=33, minsize=340)
+        self.features_grid.grid_columnconfigure(0, weight=33, minsize=340)
+        self.features_grid.grid_columnconfigure(1, weight=34, minsize=360)
+        self.features_grid.grid_columnconfigure(2, weight=33, minsize=350)
         self.features_grid.grid_rowconfigure(0, weight=1)
 
-        # --- FEATURE CARD 1: LAYER 1 (Category Cover Gallery — Pink/Rose) ---
+        # --- FEATURE CARD 1: LAYER 1 ---
         self.col1_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
         self.col1_canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.col1_inner = tk.Frame(self.col1_canvas, bg=p.card_bg)
+        self.col1_inner = tk.Frame(self.col1_canvas, bg=p.card_bg, bd=0, highlightthickness=0)
 
         self.cat_canvas = tk.Canvas(self.col1_inner, bg=p.card_bg, highlightthickness=0, bd=0)
         self.cat_scrollbar = ttk.Scrollbar(self.col1_inner, orient="vertical", command=self.cat_canvas.yview)
@@ -2716,10 +2826,10 @@ class MinitoOSCPoseApp:
         self.cat_canvas.bind("<Button-4>", lambda _e: self.cat_canvas.yview_scroll(-1, "units"))
         self.cat_canvas.bind("<Button-5>", lambda _e: self.cat_canvas.yview_scroll(1, "units"))
 
-        # --- FEATURE CARD 2: LAYER 2 (Pose Stack Deck — Amber/Orange) ---
+        # --- FEATURE CARD 2: LAYER 2 ---
         self.col2_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
         self.col2_canvas.grid(row=0, column=1, sticky="nsew", padx=8)
-        self.col2_inner = tk.Frame(self.col2_canvas, bg=p.card_bg)
+        self.col2_inner = tk.Frame(self.col2_canvas, bg=p.card_bg, bd=0, highlightthickness=0)
 
         self.col2_search_bar = tk.Frame(
             self.col2_inner,
@@ -2731,36 +2841,36 @@ class MinitoOSCPoseApp:
         )
         self.col2_search_bar.pack(fill="x", pady=(0, 6))
 
-        self.search_icon_lbl = tk.Label(self.col2_search_bar, text="🔍", font=("Segoe UI", 9))
+        self.search_icon_lbl = tk.Label(self.col2_search_bar, text="🔍", font=(UI_FONT, 9))
         self.search_icon_lbl.pack(side="left", padx=(0, 4))
 
         self.search_var = tk.StringVar(value="")
         self.search_var.trace_add("write", lambda *_: self._filter_anim_list())
         self.search_entry = tk.Entry(
-            self.col2_search_bar, textvariable=self.search_var, relief="solid", bd=1, font=("Segoe UI", 9)
+            self.col2_search_bar, textvariable=self.search_var, relief="solid", bd=1, font=(UI_FONT, 9)
         )
         self.search_entry.pack(side="left", fill="x", expand=True, ipady=1, padx=(0, 6))
 
         self.auto_apply_var = tk.BooleanVar(value=True)
         self.chk_auto_apply = tk.Checkbutton(
             self.col2_search_bar,
-            text="點選即套用",
+            text="點選套用",
             variable=self.auto_apply_var,
-            font=("Segoe UI", 8, "bold"),
+            font=(UI_FONT, 9, "bold"),
         )
         self.chk_auto_apply.pack(side="left", padx=2)
 
         self.rest_fallback_var = tk.BooleanVar(value=True)
         self.chk_rest_pose = tk.Checkbutton(
             self.col2_search_bar,
-            text="自然站姿基底",
+            text="自然站姿",
             variable=self.rest_fallback_var,
             command=self._on_rest_fallback_toggle,
-            font=("Segoe UI", 8, "bold"),
+            font=(UI_FONT, 9, "bold"),
         )
         self.chk_rest_pose.pack(side="left", padx=2)
 
-        pose_list_wrap = tk.Frame(self.col2_inner, bg=p.card_bg)
+        pose_list_wrap = tk.Frame(self.col2_inner, bg=p.card_bg, bd=0, highlightthickness=0)
         pose_list_wrap.pack(fill="both", expand=True)
 
         self.pose_canvas = tk.Canvas(pose_list_wrap, bg=p.card_bg, highlightthickness=0, bd=0)
@@ -2779,12 +2889,12 @@ class MinitoOSCPoseApp:
         self.pose_canvas.bind("<Button-4>", lambda _e: self.pose_canvas.yview_scroll(-1, "units"))
         self.pose_canvas.bind("<Button-5>", lambda _e: self.pose_canvas.yview_scroll(1, "units"))
 
-        # --- FEATURE CARD 3: LAYER 3 (93-Channel Telemetry — Emerald/Teal) ---
+        # --- FEATURE CARD 3: LAYER 3 ---
         self.col3_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
         self.col3_canvas.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
-        self.col3_inner = tk.Frame(self.col3_canvas, bg=p.card_bg)
+        self.col3_inner = tk.Frame(self.col3_canvas, bg=p.card_bg, bd=0, highlightthickness=0)
 
-        self.col3_filter_bar = tk.Frame(self.col3_inner, bg=p.card_bg)
+        self.col3_filter_bar = tk.Frame(self.col3_inner, bg=p.card_bg, bd=0, highlightthickness=0)
         self.col3_filter_bar.pack(fill="x", pady=(0, 6))
 
         self.group_buttons: Dict[str, tk.Button] = {}
@@ -2803,15 +2913,15 @@ class MinitoOSCPoseApp:
                 command=lambda k=g_key: self._set_muscle_group_filter(k),
                 relief="flat",
                 bd=0,
-                padx=6,
+                padx=7,
                 pady=3,
                 cursor="hand2",
-                font=("Segoe UI", 8, "bold"),
+                font=(UI_FONT, 9, "bold"),
             )
             btn.pack(side="left", padx=(0, 3))
             self.group_buttons[g_key] = btn
 
-        tree_wrap = tk.Frame(self.col3_inner, bg=p.card_bg)
+        tree_wrap = tk.Frame(self.col3_inner, bg=p.card_bg, bd=0, highlightthickness=0)
         tree_wrap.pack(fill="both", expand=True)
 
         cols = ("channel_id", "group", "muscle_name", "has_curve", "current_val")
@@ -2822,11 +2932,11 @@ class MinitoOSCPoseApp:
         self.tree.heading("has_curve", text="狀態")
         self.tree.heading("current_val", text="數值")
 
-        self.tree.column("channel_id", width=34, anchor="center")
-        self.tree.column("group", width=74, anchor="center")
-        self.tree.column("muscle_name", width=150, anchor="w")
-        self.tree.column("has_curve", width=48, anchor="center")
-        self.tree.column("current_val", width=58, anchor="e")
+        self.tree.column("channel_id", width=36, anchor="center")
+        self.tree.column("group", width=78, anchor="center")
+        self.tree.column("muscle_name", width=148, anchor="w")
+        self.tree.column("has_curve", width=56, anchor="center")
+        self.tree.column("current_val", width=62, anchor="e")
 
         tree_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
@@ -2838,12 +2948,10 @@ class MinitoOSCPoseApp:
 
         # ----------------------------------------------------------------------
         # 4. FLOATING UI ELEMENTS SECTION (`bg-gradient-to-br from-slate-900 to-slate-800 rounded-3xl`)
-        #    Left: Height Adjustment Radial + Timeline Controls + White/Slate CTA Buttons
-        #    Right: Frosted Glass Card (`bg-white/10`) with Red/Yellow/Green dots + Root Bars + `+Pitch` Badge
         # ----------------------------------------------------------------------
         self.floating_canvas = tk.Canvas(
             self.main_container,
-            height=176,
+            height=178,
             bg=p.page_bg,
             highlightthickness=0,
             bd=0,
@@ -2852,20 +2960,21 @@ class MinitoOSCPoseApp:
         self.floating_canvas.bind("<Configure>", lambda _e: self._redraw_floating_console())
         self.floating_canvas.bind("<Button-1>", self._on_floating_canvas_click)
 
-        # Embedded Sliders inside the Floating Elements Dark Slate Console
-        self.floating_sliders_frame = tk.Frame(self.floating_canvas, bg="#0F172A")
+        # Match the exact mid-slate color `#162033` of the console gradient so there are no dark box corners!
+        console_mid_hex = "#162033"
+        self.floating_sliders_frame = tk.Frame(self.floating_canvas, bg=console_mid_hex, bd=0, highlightthickness=0)
 
         # Row 1: Height Radial Slider (`Minito/OSC/Height`)
-        h_row = tk.Frame(self.floating_sliders_frame, bg="#0F172A")
+        h_row = tk.Frame(self.floating_sliders_frame, bg=console_mid_hex, bd=0, highlightthickness=0)
         h_row.pack(fill="x", pady=(0, 6))
 
         tk.Label(
             h_row,
-            text="📏 高度調整 Height Radial:",
-            bg="#0F172A",
-            fg="#E2E8F0",
-            font=("Segoe UI", 9, "bold"),
-            width=22,
+            text="📏 角色高度調整 (Height):",
+            bg=console_mid_hex,
+            fg="#F1F5F9",
+            font=(UI_FONT, 9, "bold"),
+            width=21,
             anchor="w",
         ).pack(side="left")
 
@@ -2878,6 +2987,7 @@ class MinitoOSCPoseApp:
             orient="horizontal",
             variable=self.height_radial_var,
             command=self._on_height_slider_change,
+            style="Floating.Horizontal.TScale",
         )
         self.height_scale.pack(side="left", fill="x", expand=True, padx=8)
 
@@ -2887,10 +2997,10 @@ class MinitoOSCPoseApp:
             bg="#1E293B",
             fg="#38BDF8",
             padx=6,
-            pady=1,
-            font=("Consolas", 8, "bold"),
+            pady=2,
+            font=(UI_FONT, 9, "bold"),
             width=13,
-        ).pack(side="left", padx=(0, 4))
+        ).pack(side="left", padx=(0, 6))
 
         tk.Button(
             h_row,
@@ -2902,23 +3012,23 @@ class MinitoOSCPoseApp:
             activeforeground="#FFFFFF",
             relief="flat",
             bd=0,
-            padx=7,
-            pady=1,
+            padx=8,
+            pady=2,
             cursor="hand2",
-            font=("Segoe UI", 8, "bold"),
+            font=(UI_FONT, 9, "bold"),
         ).pack(side="left")
 
-        # Row 2: Timeline Scrubber + Speed/Hz
-        t_row = tk.Frame(self.floating_sliders_frame, bg="#0F172A")
+        # Row 2: Timeline Scrubber
+        t_row = tk.Frame(self.floating_sliders_frame, bg=console_mid_hex, bd=0, highlightthickness=0)
         t_row.pack(fill="x")
 
         tk.Label(
             t_row,
-            text="⏱️ 時間軸與播放控制:",
-            bg="#0F172A",
-            fg="#E2E8F0",
-            font=("Segoe UI", 9, "bold"),
-            width=22,
+            text="⏱️ 時間軸與播放進度:",
+            bg=console_mid_hex,
+            fg="#F1F5F9",
+            font=(UI_FONT, 9, "bold"),
+            width=21,
             anchor="w",
         ).pack(side="left")
 
@@ -2930,6 +3040,7 @@ class MinitoOSCPoseApp:
             orient="horizontal",
             variable=self.timeline_var,
             command=self._on_scrub,
+            style="Floating.Horizontal.TScale",
         )
         self.timeline_scale.pack(side="left", fill="x", expand=True, padx=8)
 
@@ -2940,31 +3051,30 @@ class MinitoOSCPoseApp:
             bg="#1E293B",
             fg="#A5B4FC",
             padx=6,
-            pady=1,
-            font=("Consolas", 8, "bold"),
+            pady=2,
+            font=(UI_FONT, 9, "bold"),
             width=13,
-        ).pack(side="left", padx=(0, 4))
+        ).pack(side="left", padx=(0, 6))
 
         self.loop_var = tk.BooleanVar(value=True)
         tk.Checkbutton(
             t_row,
-            text="循環",
+            text="循環播放",
             variable=self.loop_var,
             command=lambda: setattr(self.engine, "loop", self.loop_var.get()),
-            bg="#0F172A",
-            fg="#CBD5E1",
-            activebackground="#0F172A",
+            bg=console_mid_hex,
+            fg="#E2E8F0",
+            activebackground=console_mid_hex,
             selectcolor="#1E293B",
-            font=("Segoe UI", 8, "bold"),
+            font=(UI_FONT, 9, "bold"),
         ).pack(side="left")
 
         self.speed_var = tk.DoubleVar(value=1.0)
         self.hz_var = tk.DoubleVar(value=45.0)
         self.file_label_var = tk.StringVar(
-            value="BuiltIn_Wave_And_Fingers_Demo · 50/93 CH · Built-In Demo"
+            value="BuiltIn_Wave_And_Fingers_Demo · 50/93 通道 · 內建範例"
         )
 
-        # Backward compatibility aliases
         self.cat_listbox = None
         self.anim_listbox = None
 
@@ -2980,46 +3090,43 @@ class MinitoOSCPoseApp:
         p = self.palette
         page_rgb = _hex_to_rgb(p.page_bg)
 
-        # Left Side: Hero Typography ("Design in Depth")
         c.create_text(
             8,
-            14,
+            12,
             text="Design in Depth",
             fill=p.text_primary,
-            font=("Segoe UI", 26, "bold"),
+            font=(UI_FONT, 24, "bold"),
             anchor="nw",
         )
         c.create_text(
             10,
-            60,
+            56,
             text="Create visual hierarchy through layered elements, shadows, and depth.\n"
-                 "自動讀取分類資料夾 cover.jpg 封面 · 無封面自動顯示 3D 資料夾圖片 · 自動偵測系統深色模式。",
+                 "自動顯示分類 cover.jpg 封面 · 無封面自動顯示 3D 資料夾圖片 · 自動偵測系統深色模式。",
             fill=p.text_secondary,
-            font=("Segoe UI", 9),
+            font=(UI_FONT, 9),
             anchor="nw",
         )
 
-        # Active Clip Pill under Hero text
         draw_pill_badge(
             c,
             10,
-            104,
+            102,
             f"🎞️ {self.file_label_var.get()}",
             bg="#1E293B" if p.is_dark else "#E2E8F0",
             fg="#F8FAFC" if p.is_dark else "#0F172A",
             border="#334155" if p.is_dark else "#CBD5E1",
-            font_size=8,
+            font_size=9,
             pad_x=10,
             pad_y=4,
         )
 
-        # Right Side: "Stacked Perspectives" 3-Layer Gradient Card Stack (from `46-dimensional-layering.html`!)
-        stack_w = min(500, int(w * 0.45))
+        # Right Side: "Stacked Perspectives" 3-Layer RGBA Gradient Card Stack (zero black corner spikes!)
+        stack_w = min(510, int(w * 0.45))
         stack_h = h - 22
         sx1 = w - stack_w - 18
         sy1 = 6
 
-        # Layer 1 (Back): `from-indigo-500 to-purple-600 translate-x-8 translate-y-8 opacity-20`
         bg_layer_photo = self.cover_engine.get_gradient_card_photo(
             stack_w, stack_h, p.hero_back_start, p.hero_back_end, page_rgb, radius=22, alpha=0.25 if not p.is_dark else 0.35
         )
@@ -3028,7 +3135,6 @@ class MinitoOSCPoseApp:
         else:
             draw_rounded_rect(c, sx1 + 14, sy1 + 12, sx1 + stack_w + 14, sy1 + stack_h + 12, radius=22, fill="#C7D2FE", outline="")
 
-        # Layer 2 (Middle): `from-violet-500 to-indigo-600 translate-x-4 translate-y-4 opacity-40`
         mid_layer_photo = self.cover_engine.get_gradient_card_photo(
             stack_w, stack_h, p.hero_mid_start, p.hero_mid_end, page_rgb, radius=22, alpha=0.50 if not p.is_dark else 0.60
         )
@@ -3037,7 +3143,6 @@ class MinitoOSCPoseApp:
         else:
             draw_rounded_rect(c, sx1 + 7, sy1 + 6, sx1 + stack_w + 7, sy1 + stack_h + 6, radius=22, fill="#818CF8", outline="")
 
-        # Layer 3 (Front): `from-blue-500 to-violet-600 rounded-3xl shadow-2xl`
         front_layer_photo = self.cover_engine.get_gradient_card_photo(
             stack_w, stack_h, p.hero_front_start, p.hero_front_end, page_rgb, radius=22, alpha=1.0
         )
@@ -3046,51 +3151,46 @@ class MinitoOSCPoseApp:
         else:
             draw_rounded_rect(c, sx1, sy1, sx1 + stack_w, sy1 + stack_h, radius=22, fill="#4F46E5", outline="")
 
-        # Text inside "Stacked Perspectives" Front Card
         c.create_text(
             sx1 + 22,
-            sy1 + 14,
-            text="Stacked Perspectives · 93-Channel OSC",
+            sy1 + 12,
+            text="Stacked Perspectives · 93 通道動作串流",
             fill="#FFFFFF",
-            font=("Segoe UI", 13, "bold"),
+            font=(UI_FONT, 12, "bold"),
             anchor="nw",
         )
         c.create_text(
             sx1 + 22,
             sy1 + 38,
-            text="Layer 0 Override (Height + Prone/Supine) + 89 Additive Muscle Layers",
+            text="第 0 層 Override (高度與趴姿/臥姿傾角) + 89 層 Additive 全身與手指肌肉",
             fill="#E0E7FF",
-            font=("Segoe UI", 8),
+            font=(UI_FONT, 9),
             anchor="nw",
         )
 
-        # Interactive CTA Buttons inside the Stacked Perspectives Card (`bg-white text-indigo-600 rounded-xl`)
         self._hero_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
 
-        # Button 1: Enable OSC Streaming
         is_en = self.enable_var.get()
         btn1_bg = "#10B981" if is_en else "#FFFFFF"
         btn1_fg = "#FFFFFF" if is_en else "#4F46E5"
-        btn1_txt = "● OSC 串流運行中 (ON)" if is_en else "▶ 啟用 OSC 串流 (Explore Depth)"
-        bx1, by1, bx2, by2 = sx1 + 22, sy1 + 66, sx1 + 220, sy1 + 98
+        btn1_txt = "● OSC 串流運行中 (ON)" if is_en else "▶ 啟用 OSC 串流 (OFF)"
+        bx1, by1, bx2, by2 = sx1 + 22, sy1 + 66, sx1 + 218, sy1 + 98
         draw_rounded_rect(c, bx1, by1, bx2, by2, radius=10, fill=btn1_bg, outline="")
-        c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=btn1_txt, fill=btn1_fg, font=("Segoe UI", 9, "bold"))
+        c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=btn1_txt, fill=btn1_fg, font=(UI_FONT, 9, "bold"))
         self._hero_btn_bounds["enable"] = (bx1, by1, bx2, by2)
 
-        # Button 2: Freeze Pose for Avatar Pose System (APS)
         is_frz = self.freeze_var.get()
         btn2_bg = "#F59E0B" if is_frz else "#312E81"
         btn2_fg = "#FFFFFF"
-        btn2_txt = "❄ 已凍結 (可開 APS 鎖定)" if is_frz else "❄ 凍結姿勢 (APS Lock)"
-        fx1, fy1, fx2, fy2 = sx1 + 230, sy1 + 66, sx1 + 388, sy1 + 98
+        btn2_txt = "❄ 已凍結 (可開 APS)" if is_frz else "❄ 凍結姿勢 (APS 鎖定)"
+        fx1, fy1, fx2, fy2 = sx1 + 226, sy1 + 66, sx1 + 392, sy1 + 98
         draw_rounded_rect(c, fx1, fy1, fx2, fy2, radius=10, fill=btn2_bg, outline="#6366F1")
-        c.create_text((fx1 + fx2) * 0.5, (fy1 + fy2) * 0.5, text=btn2_txt, fill=btn2_fg, font=("Segoe UI", 9, "bold"))
+        c.create_text((fx1 + fx2) * 0.5, (fy1 + fy2) * 0.5, text=btn2_txt, fill=btn2_fg, font=(UI_FONT, 9, "bold"))
         self._hero_btn_bounds["freeze"] = (fx1, fy1, fx2, fy2)
 
-        # Button 3: Force Resend All 93 Channels
-        rx1, ry1, rx2, ry2 = sx1 + 396, sy1 + 66, sx1 + stack_w - 16, sy1 + 98
+        rx1, ry1, rx2, ry2 = sx1 + 400, sy1 + 66, sx1 + stack_w - 16, sy1 + 98
         draw_rounded_rect(c, rx1, ry1, rx2, ry2, radius=10, fill="#4338CA", outline="#818CF8")
-        c.create_text((rx1 + rx2) * 0.5, (ry1 + ry2) * 0.5, text="⚡ 重發", fill="#FFFFFF", font=("Segoe UI", 9, "bold"))
+        c.create_text((rx1 + rx2) * 0.5, (ry1 + ry2) * 0.5, text="⚡ 重發", fill="#FFFFFF", font=(UI_FONT, 9, "bold"))
         self._hero_btn_bounds["resend"] = (rx1, ry1, rx2, ry2)
 
     def _on_hero_canvas_click(self, event) -> None:
@@ -3111,7 +3211,6 @@ class MinitoOSCPoseApp:
     # --------------------------------------------------------------------------
 
     def _redraw_feature_col_1(self) -> None:
-        """Layer 1 Card: Pink-to-Rose offset gradient (`from-pink-500 to-rose-500`) + Category Cover Gallery."""
         c = self.col1_canvas
         c.delete("all")
         w = max(260, c.winfo_width())
@@ -3138,50 +3237,47 @@ class MinitoOSCPoseApp:
             radius=18.0,
         )
 
-        # Icon Box (`w-14 h-14 bg-pink-100 rounded-xl`)
-        draw_rounded_rect(c, x1 + 16, y1 + 14, x1 + 58, y1 + 56, radius=12, fill=p.layer1_icon_bg, outline="")
-        # Swatch SVG icon in pink-600
-        c.create_rectangle(x1 + 26, y1 + 22, x1 + 36, y1 + 46, outline=p.layer1_icon_fg, width=2)
+        draw_rounded_rect(c, x1 + 14, y1 + 14, x1 + 54, y1 + 54, radius=12, fill=p.layer1_icon_bg, outline="")
+        c.create_rectangle(x1 + 24, y1 + 22, x1 + 34, y1 + 45, outline=p.layer1_icon_fg, width=2)
         c.create_polygon(
-            x1 + 36, y1 + 26, x1 + 48, y1 + 32, x1 + 38, y1 + 46,
+            x1 + 34, y1 + 25, x1 + 45, y1 + 31, x1 + 36, y1 + 45,
             outline=p.layer1_icon_fg, fill="", width=2
         )
 
-        # Title & Subtitle (`Layer 1`)
         c.create_text(
-            x1 + 68,
-            y1 + 15,
-            text="Layer 1 · 分類封面 (cover.jpg)",
+            x1 + 64,
+            y1 + 14,
+            text="Layer 1 · 分類封面",
             fill=p.text_primary,
-            font=("Segoe UI", 11, "bold"),
+            font=(UI_FONT, 11, "bold"),
             anchor="nw",
         )
         c.create_text(
-            x1 + 68,
+            x1 + 64,
             y1 + 36,
-            text="無 cover.jpg 時自動顯示 3D 資料夾圖片",
+            text="自動顯示 cover.jpg 或資料夾圖",
             fill=p.text_secondary,
-            font=("Segoe UI", 8),
+            font=(UI_FONT, 9),
             anchor="nw",
         )
 
-        # Action Pills in Header (`🖼️ 設為 cover.jpg` & `🔄 重掃描`)
         self._col1_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
-        b1_x1, b1_y1, b1_x2, b1_y2 = x2 - 148, y1 + 16, x2 - 64, y1 + 38
-        draw_rounded_rect(c, b1_x1, b1_y1, b1_x2, b1_y2, radius=7, fill=p.layer1_icon_bg, outline="")
-        c.create_text((b1_x1 + b1_x2) * 0.5, (b1_y1 + b1_y2) * 0.5, text="🖼️ 設為封面", fill=p.layer1_icon_fg, font=("Segoe UI", 8, "bold"))
+        b1_x1, b1_y1, b1_x2, b1_y2 = x2 - 148, y1 + 15, x2 - 66, y1 + 39
+        draw_rounded_rect(c, b1_x1, b1_y1, b1_x2, b1_y2, radius=8, fill=p.layer1_icon_bg, outline="")
+        c.create_text((b1_x1 + b1_x2) * 0.5, (b1_y1 + b1_y2) * 0.5, text="🖼️ 設為封面", fill=p.layer1_icon_fg, font=(UI_FONT, 9, "bold"))
         self._col1_btn_bounds["set_cover"] = (b1_x1, b1_y1, b1_x2, b1_y2)
 
-        b2_x1, b2_y1, b2_x2, b2_y2 = x2 - 58, y1 + 16, x2 - 12, y1 + 38
-        draw_rounded_rect(c, b2_x1, b2_y1, b2_x2, b2_y2, radius=7, fill=p.card_hover_bg, outline=p.card_border)
-        c.create_text((b2_x1 + b2_x2) * 0.5, (b2_y1 + b2_y2) * 0.5, text="🔄 掃描", fill=p.text_primary, font=("Segoe UI", 8))
+        b2_x1, b2_y1, b2_x2, b2_y2 = x2 - 60, y1 + 15, x2 - 12, y1 + 39
+        draw_rounded_rect(c, b2_x1, b2_y1, b2_x2, b2_y2, radius=8, fill=p.card_hover_bg, outline=p.card_border)
+        c.create_text((b2_x1 + b2_x2) * 0.5, (b2_y1 + b2_y2) * 0.5, text="🔄 掃描", fill=p.text_primary, font=(UI_FONT, 9))
         self._col1_btn_bounds["rescan"] = (b2_x1, b2_y1, b2_x2, b2_y2)
 
+        # Inset inner frame by 16px from bottom/sides so rectangular Frame never pokes out of 18px rounded corners!
         c.create_window(
-            x1 + 12,
-            y1 + 66,
-            width=max(100, (x2 - x1) - 24),
-            height=max(100, (y2 - y1) - 78),
+            x1 + 14,
+            y1 + 64,
+            width=max(100, (x2 - x1) - 28),
+            height=max(100, (y2 - y1) - 80),
             window=self.col1_inner,
             anchor="nw",
         )
@@ -3196,7 +3292,6 @@ class MinitoOSCPoseApp:
                 break
 
     def _redraw_feature_col_2(self) -> None:
-        """Layer 2 Card: Amber-to-Orange offset gradient (`from-amber-500 to-orange-500`) + Pose Stack Deck."""
         c = self.col2_canvas
         c.delete("all")
         w = max(280, c.winfo_width())
@@ -3223,41 +3318,38 @@ class MinitoOSCPoseApp:
             radius=18.0,
         )
 
-        # Icon Box (`w-14 h-14 bg-amber-100 rounded-xl`)
-        draw_rounded_rect(c, x1 + 16, y1 + 14, x1 + 58, y1 + 56, radius=12, fill=p.layer2_icon_bg, outline="")
-        # Stacked cards SVG icon in amber-600
-        c.create_rectangle(x1 + 25, y1 + 33, x1 + 49, y1 + 47, outline=p.layer2_icon_fg, width=2)
-        c.create_line(x1 + 27, y1 + 28, x1 + 47, y1 + 28, fill=p.layer2_icon_fg, width=2)
-        c.create_line(x1 + 30, y1 + 23, x1 + 44, y1 + 23, fill=p.layer2_icon_fg, width=2)
+        draw_rounded_rect(c, x1 + 14, y1 + 14, x1 + 54, y1 + 54, radius=12, fill=p.layer2_icon_bg, outline="")
+        c.create_rectangle(x1 + 23, y1 + 32, x1 + 45, y1 + 45, outline=p.layer2_icon_fg, width=2)
+        c.create_line(x1 + 25, y1 + 27, x1 + 43, y1 + 27, fill=p.layer2_icon_fg, width=2)
+        c.create_line(x1 + 28, y1 + 22, x1 + 40, y1 + 22, fill=p.layer2_icon_fg, width=2)
 
         c.create_text(
-            x1 + 68,
-            y1 + 15,
-            text="Layer 2 · 動作清單 (Pose Stack)",
+            x1 + 64,
+            y1 + 14,
+            text="Layer 2 · 動作清單",
             fill=p.text_primary,
-            font=("Segoe UI", 11, "bold"),
+            font=(UI_FONT, 11, "bold"),
             anchor="nw",
         )
         c.create_text(
-            x1 + 68,
+            x1 + 64,
             y1 + 36,
-            text="點擊任意卡片立即串流姿勢至 VRChat",
+            text="點選卡片立即串流姿勢",
             fill=p.text_secondary,
-            font=("Segoe UI", 8),
+            font=(UI_FONT, 9),
             anchor="nw",
         )
 
-        # Header quick buttons (`📂 目錄`, `📄 .anim`, `✨ 範例`)
         self._col2_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
         btns = [
-            ("open_dir", "📂 目錄", x2 - 158, x2 - 110),
-            ("browse", "📄 .anim", x2 - 106, x2 - 58),
+            ("open_dir", "📂 目錄", x2 - 166, x2 - 114),
+            ("browse", "📄 .anim", x2 - 110, x2 - 58),
             ("demo", "✨ 範例", x2 - 54, x2 - 10),
         ]
         for key, label, bx1, bx2 in btns:
-            by1, by2 = y1 + 16, y1 + 38
+            by1, by2 = y1 + 15, y1 + 39
             draw_rounded_rect(
-                c, bx1, by1, bx2, by2, radius=7,
+                c, bx1, by1, bx2, by2, radius=8,
                 fill=p.layer2_icon_bg if key == "browse" else p.card_hover_bg,
                 outline="" if key == "browse" else p.card_border,
             )
@@ -3266,15 +3358,15 @@ class MinitoOSCPoseApp:
                 (by1 + by2) * 0.5,
                 text=label,
                 fill=p.layer2_icon_fg if key == "browse" else p.text_primary,
-                font=("Segoe UI", 8, "bold" if key == "browse" else "normal"),
+                font=(UI_FONT, 9, "bold" if key == "browse" else "normal"),
             )
             self._col2_btn_bounds[key] = (bx1, by1, bx2, by2)
 
         c.create_window(
-            x1 + 12,
-            y1 + 66,
-            width=max(100, (x2 - x1) - 24),
-            height=max(100, (y2 - y1) - 78),
+            x1 + 14,
+            y1 + 64,
+            width=max(100, (x2 - x1) - 28),
+            height=max(100, (y2 - y1) - 80),
             window=self.col2_inner,
             anchor="nw",
         )
@@ -3291,7 +3383,6 @@ class MinitoOSCPoseApp:
                 break
 
     def _redraw_feature_col_3(self) -> None:
-        """Layer 3 Card: Emerald-to-Teal offset gradient (`from-emerald-500 to-teal-500`) + 93-Ch Telemetry."""
         c = self.col3_canvas
         c.delete("all")
         w = max(260, c.winfo_width())
@@ -3318,35 +3409,33 @@ class MinitoOSCPoseApp:
             radius=18.0,
         )
 
-        # Icon Box (`w-14 h-14 bg-emerald-100 rounded-xl`)
-        draw_rounded_rect(c, x1 + 16, y1 + 14, x1 + 58, y1 + 56, radius=12, fill=p.layer3_icon_bg, outline="")
-        # Lightbulb / telemetry SVG icon in emerald-600
-        c.create_oval(x1 + 29, y1 + 22, x1 + 45, y1 + 38, outline=p.layer3_icon_fg, width=2)
-        c.create_line(x1 + 33, y1 + 42, x1 + 41, y1 + 42, fill=p.layer3_icon_fg, width=2)
-        c.create_line(x1 + 35, y1 + 46, x1 + 39, y1 + 46, fill=p.layer3_icon_fg, width=2)
+        draw_rounded_rect(c, x1 + 14, y1 + 14, x1 + 54, y1 + 54, radius=12, fill=p.layer3_icon_bg, outline="")
+        c.create_oval(x1 + 26, y1 + 21, x1 + 42, y1 + 37, outline=p.layer3_icon_fg, width=2)
+        c.create_line(x1 + 30, y1 + 41, x1 + 38, y1 + 41, fill=p.layer3_icon_fg, width=2)
+        c.create_line(x1 + 32, y1 + 45, x1 + 36, y1 + 45, fill=p.layer3_icon_fg, width=2)
 
         c.create_text(
-            x1 + 68,
-            y1 + 15,
+            x1 + 64,
+            y1 + 14,
             text="Layer 3 · 93 通道前景監控",
             fill=p.text_primary,
-            font=("Segoe UI", 11, "bold"),
+            font=(UI_FONT, 11, "bold"),
             anchor="nw",
         )
         c.create_text(
-            x1 + 68,
+            x1 + 64,
             y1 + 36,
-            text="89 肌肉 + 4 空間根骨骼 (排除眼/顎保衛 FaceEmo)",
+            text="89 肌肉 + 4 根骨骼 (保護 FaceEmo)",
             fill=p.text_secondary,
-            font=("Segoe UI", 8),
+            font=(UI_FONT, 9),
             anchor="nw",
         )
 
         c.create_window(
-            x1 + 12,
-            y1 + 66,
-            width=max(100, (x2 - x1) - 24),
-            height=max(100, (y2 - y1) - 78),
+            x1 + 14,
+            y1 + 64,
+            width=max(100, (x2 - x1) - 28),
+            height=max(100, (y2 - y1) - 80),
             window=self.col3_inner,
             anchor="nw",
         )
@@ -3361,7 +3450,7 @@ class MinitoOSCPoseApp:
         w = max(240, c.winfo_width())
         p = self.palette
 
-        card_h = 78
+        card_h = 80
         gap_y = 12
         pad_x = 6
         y_cursor = 6
@@ -3371,14 +3460,12 @@ class MinitoOSCPoseApp:
             is_selected = (idx == self.selected_category_idx)
             is_hovered = (idx == self.hovered_category_idx)
 
-            # In `46-dimensional-layering.html`, hovering shifts the offset gradient layer from +3px to +6px!
             offset_px = 5.0 if (is_hovered or is_selected) else 3.0
             x1 = pad_x
             y1 = y_cursor
             x2 = w - pad_x - 8
             y2 = y1 + card_h
 
-            # Offset gradient backing behind each category card
             back_hex = "#EC4899" if (is_selected or is_hovered) else ("#334155" if p.is_dark else "#F472B6")
             draw_rounded_rect(
                 c,
@@ -3391,7 +3478,6 @@ class MinitoOSCPoseApp:
                 outline="",
             )
 
-            # Foreground category card
             fg_fill = p.card_active_bg if is_selected else (p.card_hover_bg if is_hovered else p.card_bg)
             fg_border = "#EC4899" if is_selected else (p.card_hover_border if is_hovered else p.card_border)
             draw_rounded_rect(
@@ -3406,8 +3492,8 @@ class MinitoOSCPoseApp:
                 width=2 if is_selected else 1,
             )
 
-            # Cover Image (`cover.jpg` if present, otherwise 3D Dimensional Folder Image `資料夾圖片`)
-            photo = self.cover_engine.get_category_photo(cat_info, is_dark=p.is_dark)
+            # Pass `card_bg_hex=fg_fill` so even without PIL, PPM corners match the card surface!
+            photo = self.cover_engine.get_category_photo(cat_info, is_dark=p.is_dark, card_bg_hex=fg_fill)
             thumb_x = x1 + 10
             thumb_y = y1 + (card_h - self.cover_engine.thumb_height) * 0.5
             if photo is not None:
@@ -3415,41 +3501,39 @@ class MinitoOSCPoseApp:
 
             text_x = thumb_x + self.cover_engine.thumb_width + 10
 
-            # Badge (`COVER.JPG` vs `FOLDER IMG`)
             if cat_info.has_custom_cover:
                 b_txt, b_bg, b_fg, b_bd = "COVER.JPG", "#D1FAE5", "#047857", "#A7F3D0"
             else:
-                b_txt = "ALL POSES" if cat_info.is_all_bucket else "FOLDER IMG"
+                b_txt = "ALL POSES" if cat_info.is_all_bucket else "FOLDER"
                 b_bg = p.layer1_icon_bg
                 b_fg = p.layer1_icon_fg
                 b_bd = p.layer1_icon_bg
 
-            draw_pill_badge(c, text_x, y1 + 10, b_txt, bg=b_bg, fg=b_fg, border=b_bd, font_size=7, pad_x=5, pad_y=1)
+            draw_pill_badge(c, text_x, y1 + 9, b_txt, bg=b_bg, fg=b_fg, border=b_bd, font_size=9, pad_x=6, pad_y=2)
 
-            # Count badge top-right
             draw_pill_badge(
                 c,
                 x2 - 8,
-                y1 + 10,
-                f"{len(cat_info.entries)} 個動作",
+                y1 + 9,
+                f"{len(cat_info.entries)} 動作",
                 bg="#EC4899" if is_selected else p.card_hover_bg,
                 fg="#FFFFFF" if is_selected else p.text_secondary,
                 border="#EC4899" if is_selected else p.card_border,
-                font_size=7,
-                pad_x=5,
-                pad_y=1,
+                font_size=9,
+                pad_x=6,
+                pad_y=2,
                 anchor="ne",
             )
 
             disp_title = cat_info.category_name
-            if len(disp_title) > 20:
-                disp_title = disp_title[:19] + "…"
+            if len(disp_title) > 18:
+                disp_title = disp_title[:17] + "…"
             c.create_text(
                 text_x,
-                y1 + 30,
+                y1 + 33,
                 text=disp_title,
                 fill=p.text_primary,
-                font=("Segoe UI", 9, "bold"),
+                font=(UI_FONT, 10, "bold"),
                 anchor="nw",
             )
 
@@ -3460,10 +3544,10 @@ class MinitoOSCPoseApp:
             )
             c.create_text(
                 text_x,
-                y1 + 51,
+                y1 + 55,
                 text=sub_txt,
                 fill=p.text_secondary,
-                font=("Segoe UI", 8),
+                font=(UI_FONT, 9),
                 anchor="nw",
             )
 
@@ -3484,13 +3568,13 @@ class MinitoOSCPoseApp:
                 70,
                 text="找不到符合條件的 .anim 動作檔案",
                 fill=p.text_secondary,
-                font=("Segoe UI", 9),
+                font=(UI_FONT, 10),
             )
             c.configure(scrollregion=(0, 0, w, 140))
             self._pose_card_bounds = []
             return
 
-        card_h = 48
+        card_h = 52
         gap_y = 9
         pad_x = 6
         y_cursor = 6
@@ -3506,7 +3590,6 @@ class MinitoOSCPoseApp:
             x2 = w - pad_x - 8
             y2 = y1 + card_h
 
-            # Amber-to-Orange offset backing (`from-amber-500 to-orange-500`)
             back_col = "#F59E0B" if (is_active or is_hovered) else ("#334155" if p.is_dark else "#FCD34D")
             draw_rounded_rect(
                 c,
@@ -3514,7 +3597,7 @@ class MinitoOSCPoseApp:
                 y1 + offset_px,
                 x2 + offset_px,
                 y2 + offset_px,
-                radius=11.0,
+                radius=12.0,
                 fill=back_col,
                 outline="",
             )
@@ -3527,7 +3610,7 @@ class MinitoOSCPoseApp:
                 y1,
                 x2,
                 y2,
-                radius=11.0,
+                radius=12.0,
                 fill=fg_fill,
                 outline=fg_border,
                 width=2 if is_active else 1,
@@ -3541,40 +3624,40 @@ class MinitoOSCPoseApp:
                 bg="#F59E0B" if is_active else p.layer2_icon_bg,
                 fg="#FFFFFF" if is_active else p.layer2_icon_fg,
                 border="#F59E0B" if is_active else p.layer2_icon_bg,
-                font_size=8,
-                pad_x=6,
-                pad_y=2,
+                font_size=9,
+                pad_x=7,
+                pad_y=3,
             )
 
             disp_name = entry.display_name
-            if len(disp_name) > 26:
-                disp_name = disp_name[:25] + "…"
+            if len(disp_name) > 24:
+                disp_name = disp_name[:23] + "…"
             c.create_text(
-                x1 + 52,
+                x1 + 56,
                 y1 + 8,
                 text=disp_name,
                 fill=p.text_primary,
-                font=("Segoe UI", 9, "bold"),
+                font=(UI_FONT, 10, "bold"),
                 anchor="nw",
             )
             c.create_text(
-                x1 + 52,
-                y1 + 27,
+                x1 + 56,
+                y1 + 29,
                 text=f"📁 {entry.category}",
                 fill=p.text_secondary,
-                font=("Segoe UI", 8),
+                font=(UI_FONT, 9),
                 anchor="nw",
             )
 
             if is_active:
                 draw_pill_badge(
-                    c, x2 - 8, y1 + 14, "STREAMING", bg="#D1FAE5", fg="#047857", border="#A7F3D0",
-                    font_size=7, pad_x=6, pad_y=2, anchor="ne"
+                    c, x2 - 8, y1 + 14, "串流中", bg="#D1FAE5", fg="#047857", border="#A7F3D0",
+                    font_size=9, pad_x=7, pad_y=2, anchor="ne"
                 )
             elif is_hovered:
                 draw_pill_badge(
                     c, x2 - 8, y1 + 14, "套用 →", bg=p.layer2_icon_bg, fg=p.layer2_icon_fg, border=p.layer2_icon_bg,
-                    font_size=7, pad_x=6, pad_y=2, anchor="ne"
+                    font_size=9, pad_x=7, pad_y=2, anchor="ne"
                 )
 
             self._pose_card_bounds.append((x1, y1, x2, y2, idx))
@@ -3584,86 +3667,94 @@ class MinitoOSCPoseApp:
 
     # --------------------------------------------------------------------------
     # SECTION 4 RENDERER: FLOATING UI ELEMENTS DARK SLATE CONSOLE
-    # (`<section class="bg-gradient-to-br from-slate-900 to-slate-800 rounded-3xl">`)
+    # Fixes:
+    #   1. Clipped RGBA console background (no glow ovals spilling into corners)
+    #   2. Native `UI_FONT` for Traditional Chinese labels (no squishing)
+    #   3. Non-overlapping `CH90..CH93` angles vs right-side `Menu Height` card!
     # --------------------------------------------------------------------------
 
     def _redraw_floating_console(self) -> None:
         c = self.floating_canvas
         c.delete("all")
-        w = max(800, c.winfo_width())
-        h = max(168, c.winfo_height())
+        w = max(840, c.winfo_width())
+        h = max(172, c.winfo_height())
         p = self.palette
-        page_rgb = _hex_to_rgb(p.page_bg)
 
-        # 1. Dark Slate Rounded-3XL Background (`from-slate-900 to-slate-800`)
-        console_photo = self.cover_engine.get_gradient_card_photo(
-            w - 8, h - 8, p.floating_bg_start, p.floating_bg_end, page_rgb, radius=24, alpha=1.0
+        # 1. Clipped RGBA Dark Slate Rounded-3XL Background (glow orbs are clipped inside the mask!)
+        console_photo = self.cover_engine.get_floating_console_photo(
+            w - 8, h - 8, p.floating_bg_start, p.floating_bg_end, radius=24
         )
         if console_photo:
             c.create_image(4, 4, image=console_photo, anchor="nw")
         else:
-            draw_rounded_rect(c, 4, 4, w - 4, h - 4, radius=24, fill="#0F172A", outline="#1E293B")
+            draw_rounded_rect(c, 4, 4, w - 4, h - 4, radius=24, fill="#162033", outline="#1E293B")
 
-        # Ambient Decorative Glow Circles (`bg-blue-500/20`, `bg-purple-500/20`)
-        c.create_oval(w - 220, -20, w - 60, 120, fill="#172554", outline="")
-        c.create_oval(20, h - 90, 140, h + 20, fill="#2E1065", outline="")
-
-        # Left Column inside Floating Elements: Title + Sliders + Action Buttons
+        # Left Column inside Floating Elements
         c.create_text(
             26,
-            16,
+            15,
             text="Floating Elements · 角色高度微調與時間軸控制台",
             fill="#FFFFFF",
-            font=("Segoe UI", 13, "bold"),
+            font=(UI_FONT, 12, "bold"),
             anchor="nw",
         )
 
-        left_w = max(420, int(w * 0.56))
+        left_w = max(420, int(w * 0.52))
         c.create_window(
             26,
-            46,
+            45,
             width=left_w,
-            height=64,
+            height=68,
             window=self.floating_sliders_frame,
             anchor="nw",
         )
 
-        # Playback Buttons (`bg-white text-slate-900 rounded-xl` & `bg-slate-700 text-white rounded-xl`)
         self._floating_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
         play_btns = [
-            ("play", "▶ 播放 (Get Started)", "#FFFFFF", "#0F172A", 26, 168),
-            ("pause", "⏸ 暫停 (Pause)", "#334155", "#FFFFFF", 176, 286),
-            ("stop", "⏹ 重置 0.0s", "#334155", "#FFFFFF", 294, 396),
+            ("play", "▶ 播放 (Play)", "#FFFFFF", "#0F172A", 26, 158),
+            ("pause", "⏸ 暫停 (Pause)", "#334155", "#FFFFFF", 166, 286),
+            ("stop", "⏹ 重置 0.0s", "#334155", "#FFFFFF", 294, 404),
         ]
         for key, label, bg_col, fg_col, bx1, bx2 in play_btns:
-            by1, by2 = 122, 152
+            by1, by2 = 124, 154
             draw_rounded_rect(c, bx1, by1, bx2, by2, radius=10, fill=bg_col, outline="")
-            c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=label, fill=fg_col, font=("Segoe UI", 9, "bold"))
+            c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=label, fill=fg_col, font=(UI_FONT, 9, "bold"))
             self._floating_btn_bounds[key] = (bx1, by1, bx2, by2)
 
         # Right Column inside Floating Elements:
-        # The Frosted Glass Card with Red/Yellow/Green dots (`bg-white/10 backdrop-blur-lg rounded-2xl`)
-        # + Floating `from-blue-500 to-violet-500 rounded-2xl` corner badge!
-        gx1 = left_w + 54
-        gy1 = 18
-        gx2 = w - 28
-        gy2 = h - 22
+        # Frosted Glass Card (`gx1..gx2`) split into:
+        #   - Left sub-zone: `CH90..CH93` progress bars + right-aligned angle/meter readouts
+        #   - Right sub-zone: Dedicated `Menu Height` floating badge (ZERO overlap with CH92/CH93!)
+        gx1 = left_w + 44
+        gy1 = 16
+        gx2 = w - 24
+        gy2 = h - 18
 
         draw_rounded_rect(c, gx1, gy1, gx2, gy2, radius=16, fill="#1E293B", outline="#334155", width=1)
 
-        # Red / Yellow / Green traffic light dots from `46-dimensional-layering.html`
+        # Traffic light dots
         c.create_oval(gx1 + 14, gy1 + 12, gx1 + 24, gy1 + 22, fill="#F87171", outline="")
         c.create_oval(gx1 + 30, gy1 + 12, gx1 + 40, gy1 + 22, fill="#FACC15", outline="")
         c.create_oval(gx1 + 46, gy1 + 12, gx1 + 56, gy1 + 22, fill="#4ADE80", outline="")
 
         c.create_text(
             gx1 + 66,
-            gy1 + 10,
-            text="LAYER 0 OVERRIDE · 趴姿/臥姿傾角與高度即時進度條",
-            fill="#94A3B8",
-            font=("Consolas", 8, "bold"),
+            gy1 + 9,
+            text="LAYER 0 · 趴姿/臥姿傾角與高度即時進度條",
+            fill="#CBD5E1",
+            font=(UI_FONT, 9, "bold"),
             anchor="nw",
         )
+
+        layout = compute_floating_glass_bar_layout(gx1, gy1, gx2, gy2)
+        bx_start = float(layout["bar_x1"])
+        bx_end = float(layout["bar_x2"])
+        val_right_x = float(layout["value_right_x"])
+        row_ys = layout["row_ys"]
+        f_bx1, f_by1, f_bx2, f_by2 = layout["badge_bounds"]
+
+        bx_mid = (bx_start + bx_end) * 0.5
+        bx_half = (bx_end - bx_start) * 0.5
 
         v_pitch = self.engine.current_values.get(CHANNEL_ROOT_PITCH, 0.0)
         v_roll = self.engine.current_values.get(CHANNEL_ROOT_ROLL, 0.0)
@@ -3671,52 +3762,52 @@ class MinitoOSCPoseApp:
         v_height = self.engine.current_values.get(CHANNEL_ROOT_HEIGHT, 0.0)
 
         bars = [
-            ("CH90 Pitch", v_pitch, f"{v_pitch * 180.0:+.0f}°", "#60A5FA"),
-            ("CH91 Roll ", v_roll, f"{v_roll * 180.0:+.0f}°", "#818CF8"),
-            ("CH92 Yaw  ", v_yaw, f"{v_yaw * 180.0:+.0f}°", "#A78BFA"),
-            ("CH93 AnimY", v_height, f"{v_height * MAX_HEIGHT_OFFSET_METERS:+.2f}m", "#34D399"),
+            ("CH90 俯仰", v_pitch, f"{v_pitch * 180.0:+.0f}°", "#60A5FA"),
+            ("CH91 側傾", v_roll, f"{v_roll * 180.0:+.0f}°", "#818CF8"),
+            ("CH92 朝向", v_yaw, f"{v_yaw * 180.0:+.0f}°", "#A78BFA"),
+            ("CH93 高度", v_height, f"{v_height * MAX_HEIGHT_OFFSET_METERS:+.2f}m", "#34D399"),
         ]
 
-        bx_start = gx1 + 88
-        bx_end = max(bx_start + 60, gx2 - 118)
-        bx_mid = (bx_start + bx_end) * 0.5
-        bx_half = (bx_end - bx_start) * 0.5
-
         for idx, (b_label, val, unit_txt, bar_col) in enumerate(bars):
-            by = gy1 + 34 + idx * 22
-            c.create_text(gx1 + 14, by, text=b_label, fill="#CBD5E1", font=("Consolas", 8, "bold"), anchor="nw")
-            draw_rounded_rect(c, bx_start, by + 3, bx_end, by + 11, radius=4, fill="#334155", outline="")
-            c.create_line(bx_mid, by + 1, bx_mid, by + 13, fill="#64748B", width=1)
+            by = float(row_ys[idx])
+            c.create_text(gx1 + 14, by, text=b_label, fill="#E2E8F0", font=(UI_FONT, 9, "bold"), anchor="nw")
+            draw_rounded_rect(c, bx_start, by + 4, bx_end, by + 12, radius=4, fill="#334155", outline="")
+            c.create_line(bx_mid, by + 2, bx_mid, by + 14, fill="#64748B", width=1)
 
             clamped = max(-1.0, min(1.0, val))
             if abs(clamped) > 0.005:
                 fx = bx_mid + clamped * bx_half
-                c.create_rectangle(min(bx_mid, fx), by + 3, max(bx_mid, fx), by + 11, fill=bar_col, outline="")
+                c.create_rectangle(min(bx_mid, fx), by + 4, max(bx_mid, fx), by + 12, fill=bar_col, outline="")
 
-            c.create_text(bx_end + 8, by, text=unit_txt, fill="#F8FAFC", font=("Consolas", 8, "bold"), anchor="nw")
+            # Right-aligned at `val_right_x` (`f_bx1 - 14`), strictly to the left of the Menu Height badge!
+            c.create_text(
+                val_right_x,
+                by,
+                text=unit_txt,
+                fill="#F8FAFC",
+                font=(UI_FONT, 9, "bold"),
+                anchor="ne",
+            )
 
-        # Floating Bottom-Right Corner Badge (`from-blue-500 to-violet-500 rounded-2xl p-4 shadow-xl`)
-        badge_w, badge_h = 98, 52
-        f_bx1, f_by1 = gx2 - badge_w - 8, gy2 - badge_h - 6
-        f_bx2, f_by2 = f_bx1 + badge_w, f_by1 + badge_h
+        # Dedicated Right-Hand Floating Badge (`Menu Height`) — never covers CH92 or CH93!
         draw_rounded_rect(c, f_bx1, f_by1, f_bx2, f_by2, radius=14, fill="#6366F1", outline="#818CF8", width=1)
 
         menu_offset_m = (self.height_radial_var.get() - 0.5) * 2.0 * MAX_HEIGHT_OFFSET_METERS
         c.create_text(
-            f_bx1 + 12,
-            f_by1 + 8,
+            (f_bx1 + f_bx2) * 0.5,
+            f_by1 + 10,
             text=f"{menu_offset_m:+.2f}m",
             fill="#FFFFFF",
-            font=("Segoe UI", 11, "bold"),
-            anchor="nw",
+            font=(UI_FONT, 11, "bold"),
+            anchor="n",
         )
         c.create_text(
-            f_bx1 + 12,
-            f_by1 + 29,
+            (f_bx1 + f_bx2) * 0.5,
+            f_by1 + 32,
             text="Menu Height",
             fill="#E0E7FF",
-            font=("Segoe UI", 8),
-            anchor="nw",
+            font=(UI_FONT, 8, "bold"),
+            anchor="n",
         )
 
     def _on_floating_canvas_click(self, event) -> None:
@@ -3904,7 +3995,7 @@ class MinitoOSCPoseApp:
             self.timeline_scale.configure(to=max(0.0167, parsed.duration))
             self.timeline_var.set(0.0)
             self.file_label_var.set(
-                f"{parsed.name} · {len(parsed.curves)}/93 CH · {parsed.duration:.2f}s · {parsed.source_format}"
+                f"{parsed.name} · {len(parsed.curves)}/93 通道 · {parsed.duration:.2f}s · {parsed.source_format}"
             )
             self._refresh_curve_list()
 
@@ -3971,7 +4062,7 @@ class MinitoOSCPoseApp:
         self.selected_pose_filepath = None
         self.engine.load_animation(demo, force_resync=True)
         self.timeline_scale.configure(to=demo.duration)
-        self.file_label_var.set(f"{demo.name} · {len(demo.curves)}/93 CH · {demo.source_format}")
+        self.file_label_var.set(f"{demo.name} · {len(demo.curves)}/93 通道 · {demo.source_format}")
         self._refresh_curve_list()
         self._redraw_pose_cards()
         self._redraw_hero_section()
@@ -4037,7 +4128,6 @@ class MinitoOSCPoseApp:
             )
 
     def _schedule_ui_refresh(self) -> None:
-        # Poll host OS Dark Mode setting automatically when in Auto mode
         self._poll_os_dark_mode_if_auto()
 
         if self.engine.anim:
