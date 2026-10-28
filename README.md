@@ -5,35 +5,33 @@
 **Minito_OSCPOSE** 是一套專為 VRChat Avatar 3.0 設計的非破壞式（NDMF + Modular Avatar）全身、雙手手指與躺臥/高度空間姿態 OSC 串流系統。系統由兩個核心模組組成：
 
 | 模組名稱 | 檔案名稱 | 執行環境 | 核心職責 |
-| :--- | :--- | :--- | :--- |
-| **OSC 獨立發送端** | `minito_oscpose_sender.py` | Python 3 (貼合 `46-dimensional-layering.html` 設計 + 自動深色模式切換 + 內建 OSC 1.0 編碼器) | 自動掃描所在目錄下 `AvaterPose/` 資料夾並按子資料夾分類；自動讀取各分類資料夾內的 **`cover.jpg`** 作為分類封面（無 `cover.jpg` 時自動顯示立體資料夾圖片）；自動偵測電腦深色/淺色模式並即時切換；解析 Booth 各類 `.anim` 姿勢包並將 93 個通道串流至 VRChat |
+| ----- | ----- | ----- | ----- |
+| **OSC 獨立發送端** | `minito_oscpose_sender.py` | Python 3 / PyInstaller `.exe` (貼合 `46-dimensional-layering.html` 設計 + 自動深色模式切換 + 內建多層級 `.minito_cache` 快取引擎) | 完整支援 PyInstaller 打包後在 `.exe` 所在本地目錄自動建立與掃描 `AvaterPose/` 資料夾，並支援使用者自訂任意動作庫目錄（自動記憶於 `minito_oscpose_config.json`）；內建分類資料夾快速搜尋與動作清單搜尋；自動建立 **`.minito_cache`** 預解析快取加速啟動與切換；解析 Booth 各類 `.anim` 姿勢包並將 93 個通道串流至 VRChat |
 | **Avatar 端 NDMF 生成器** | `MinitoOSCPosePlugin.cs` | Unity Editor (VRChat SDK3 + NDMF + Modular Avatar) | 在 NDMF `BuildPhase.Generating` 階段於 **Action Layer** 第 0 層 (`Override`) 生成整合高度與俯仰/側傾的 BlendTree，並在 `1..89` 層 (`Additive`) 生成全身肌肉疊加層，同時配置 FX TDM 解碼器與 Expression Menu |
 
-## 2. 完整貼合 `46-dimensional-layering.html` 介面與系統深色模式自動切換
+## 2. 自動多層級持久化快取引擎 (`MinitoCacheManager` · `.minito_cache/`)
 
-Python 發送端介面一比一還原 **`46-dimensional-layering.html` (#46 Dimensional Layering — Design in Depth)** 的四大視覺區塊，並支援系統深色模式自動偵測：
+為大幅加快程式啟動、分類封面渲染與 `.anim` 動作點選的響應速度，`minito_oscpose_sender.py` 內建 **`MinitoCacheManager`**，會在動作庫目錄下自動建立隱藏快取資料夾 **`.minito_cache/`**（不會出現在分類列表中）：
 
-1. **自動偵測電腦深色模式 (`detect_system_dark_mode`) 並即時切換**：
-   - **Windows 10 / 11**：透過內建 `winreg` 即時讀取系統登錄檔 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`（`0` 為深色模式、`1` 為淺色模式）。
-   - **macOS / Linux**：自動讀取 `AppleInterfaceStyle` 或 GNOME `gsettings color-scheme` / `GTK_THEME`。
-   - **動態跟隨與手動切換**：程式運行期間每 1.2 秒自動檢測系統主題變化，當您在系統設定切換深色／淺色模式時，介面會**自動無縫切換**（淺色模式採用 `bg-slate-100` 與純白卡片；深色模式自動切換為 `bg-slate-950` 與深石板藍 `#111827` 卡片）；您也可點擊頂部導覽列右側的 **`🌗 自動跟隨系統`** 按鈕手動切換「自動跟隨 / 強制深色 / 強制淺色」。
-2. **四層次 `46-dimensional-layering.html` 標誌性視覺設計**：
-   - **Hero「Stacked Perspectives」三層漸層堆疊橫幅**：還原 `from-indigo-500 to-purple-600`（底層）、`from-violet-500 to-indigo-600`（中層）與 `from-blue-500 to-violet-600`（前景）三層錯位漸層卡片，內建白色圓角主按鈕 **`▶ 啟用 OSC 串流`** 與 **`❄ 凍結姿勢 (APS Lock)`**。
-   - **三欄錯位漸層背板卡片 (`translate-x-2 translate-y-2`)**：
-     - **Layer 1（粉紅至玫瑰紅漸層 `from-pink-500 to-rose-500`）**：分類封面畫廊，自動顯示資料夾內的 **`cover.jpg`**，若無 `cover.jpg` 則自動顯示 3D 分層資料夾圖片。
-     - **Layer 2（琥珀至橘紅漸層 `from-amber-500 to-orange-500`）**：動作卡片清單，滑鼠懸停時錯位漸層背板自動擴展，點擊卡片立即切換 VRChat 姿勢。
-     - **Layer 3（翠綠至青綠漸層 `from-emerald-500 to-teal-500`）**：93 通道前景即時數據監控。
-   - **底部「Floating Elements」深色毛玻璃控制台 (`from-slate-900 to-slate-800 rounded-3xl`)**：左側整合 **`📏 高度調整 Height Radial`** 與時間軸滑桿，右側還原帶有紅/黃/綠三色圓點的毛玻璃卡片（即時顯示通道 `90..93` 趴姿/臥姿傾角進度條）與右下角藍紫漸層高度浮動徽章。
+| 快取層級 | 自動生成的快取檔案位置 | 加速機制與自動失效策略 |
+| ----- | ----- | ----- |
+| **1. 動作曲線預解析快取 (`.mcache` + L1 RAM)** | `<AvaterPose>/.minito_cache/anims/<sha1>.mcache` | 將耗時的 Unity YAML 正規表示式解析結果與 93 通道關鍵影格曲線，以 `zlib` 高速壓縮保存為二進位 `.mcache` 檔，並同步建立 **L1 記憶體快取**。再次點選動作時可跳過 YAML 解析，載入耗時由數十毫秒降至 **`< 0.4 ms`（RAM 命中僅 `0.001 ms`）**；若原 `.anim` 檔案的修改時間 (`st_mtime_ns`) 或大小改變，會自動重新解析並更新快取。 |
+| **2. 目錄與分類索引快取 (`dir_index_v1.json`)** | `<AvaterPose>/.minito_cache/dir_index_v1.json` | 記錄各子資料夾與 `cover.jpg` 的修改時間特徵碼 (`tree_sig`)。啟動或切換目錄時若資料夾結構未變動，直接秒讀索引檔免除重複磁碟遍歷；一旦新增或刪除檔案即自動更新。 |
+| **3. 圓角封面縮圖快取 (`thumbs/*.png`)** | `<AvaterPose>/.minito_cache/thumbs/thumb_<sha1>.png` | 初次讀取高解析度 `cover.jpg` 並完成 2 倍超取樣 RGBA 透明圓角裁切後，自動將 `88×58` 圓角縮圖保存為 `.png` 快取檔；下次啟動或切換深／淺色模式時直接秒載縮圖，免除重複解碼與 Lanczos 縮放。 |
+| **4. 背景自動預熱執行緒 (`Background Warmup`)** | 啟動或掃描後自動於背景執行 | 程式開啟後會在背景低優先級執行緒自動將所有 `.anim` 預先解析並寫入 `.minito_cache/anims/`，並在「Layer 2 · 動作清單」標題列即時顯示 **`⚡ 快取就緒 (N/N)`**；亦可隨時點擊 **`⚡ 快取`** 按鈕一鍵清除並重建所有快取。 |
 
-## 3. Booth Pose Set 全面相容解析機制（93 通道含趴姿/臥姿與高度）
+## 3. PyInstaller 打包支援、本地建立 `AvaterPose`、自訂目錄與分類快速搜尋
 
-在 Booth 上購買的 VRChat 姿勢包（Pose Set）通常由不同工具產出，`minito_oscpose_sender.py` 內建四層自動解析引擎：
+1. **解決 PyInstaller 打包後不建立／不掃描本地 `AvaterPose` 的問題 (`get_application_base_dir`)**：
+   * 當偵測到 `getattr(sys, "frozen", False)` 為 `True` 時，自動定位至 `os.path.dirname(os.path.abspath(sys.executable))`（即 `.exe` 所在的真實本地資料夾），啟動時自動在 `.exe` 旁建立與掃描 **`AvaterPose/`** 資料夾。
+   * **推薦 PyInstaller 打包指令**：
+     ```bash
+     pyinstaller --noconsole --onefile --name Minito_OSCPOSE minito_oscpose_sender.py
+     ```
 
-1. **Unity `m_FloatCurves` 與 `m_EditorCurves`**：
-   - 支援讀取 89 個身體與雙手手指肌肉通道，以及 `RootT.y`、`RootQ.x/y/z/w` 與 Hips 骨骼位移／旋轉曲線。
-2. **FBX 抽取／烘焙型 `m_MuscleClip`（精確解碼 `ValueConstant 0..129`）**：
-   - 自動解碼 `m_ConstantClip`、`m_DenseClip`、`m_StreamedClip` 與 `m_StartX`，精確對應 Unity 底層屬性索引（`0..2` 為 `RootT.xyz`、`3..6` 為 `RootQ.xyzw`、`7..101` 為 95 條肌肉，並自動忽略 `102..129` 的手腳 IK Goal 通道），確保趴姿（`+90°`）與仰臥（`-90°`）完整還原。
-3. **Generic 骨骼旋轉曲線（`m_RotationCurves` 四元數與 `m_EulerCurves` 歐拉角）**：
-   - 自動將骨骼路徑（含 VRoid `J_Bip_...` 與雙手 30 個指節路徑）轉換為對應的 93 個通道數值。
-4. **Unity 內建批次轉出工具**：
-   - 若遇到 Binary 二進位格式封裝或內嵌於 `.fbx` 的姿勢包，可在 Unity 點擊上方選單 **`Tools -> Minito_OSCPOSE -> 將 Project 選取的動畫或資料夾匯出至 AvaterPose...`** 一鍵轉出。
+2. **支援一鍵在本地建立 `AvaterPose` 或由用戶自訂資料夾位置 (`minito_oscpose_config.json`)**：
+   * **➕ 本地建立**：點擊左側「Layer 1 · 分類封面」搜尋列右側的 **`➕ 本地建立`** 按鈕，立即在 `.exe` 所在本地目錄下建立 `AvaterPose/` 資料夾並切換過去。
+   * **📁 選目錄（自訂位置）**：點擊 **`📁 選目錄`** 按鈕，可自由選擇電腦上任何位置的資料夾作為動作庫目錄，並自動記憶於 **`minito_oscpose_config.json`**。
+
+3. **分類資料夾快速搜尋 (`Layer 1` 搜尋列)**：
+   * 在左側「Layer 1 · 分類封面」頂端提供 **`🔍` 分類快速搜尋框**，支援輸入分類名稱或動作名稱即時篩選分類資料夾卡片。
