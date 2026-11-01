@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Minito_OSCPOSE - Standalone Unity .anim to VRChat OSC Pose Streamer
-===================================================================
-UI Design System:
-  Faithfully modeled after `46-dimensional-layering.html` (`joshhu/uitest` #46 Dimensional Layering):
-  - Sticky Frosted Top Navbar (`#46 Dimensional Layering` · `Design in Depth`)
-  - Hero "Stacked Perspectives" Banner with rotated/offset multi-layer RGBA gradients (zero corner artifacts):
-    * Back Layer: `from-indigo-500 to-purple-600` (#6366F1 -> #9333EA)
-    * Middle Layer: `from-violet-500 to-indigo-600` (#8B5CF6 -> #4F46E5)
-    * Front Layer: `from-blue-500 to-violet-600` (#3B82F6 -> #7C3AED)
-  - Three Feature Columns with Offset Gradient Backing Cards (`translate-x-2 translate-y-2` -> `translate-x-3 translate-y-3` on hover):
-    * Layer 1 (Category Cover Gallery): `from-pink-500 to-rose-500` (#EC4899 -> #F43F5E) + `bg-pink-100` swatch icon
-    * Layer 2 (Pose Stack Deck): `from-amber-500 to-orange-500` (#F59E0B -> #F97316) + `bg-amber-100` stack icon
-    * Layer 3 (93-Channel Telemetry): `from-emerald-500 to-teal-500` (#10B981 -> #14B8A6) + `bg-emerald-100` bulb icon
-  - "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800` rounded-3xl) with internal clipped glow orbs,
-    Mac-style traffic-light frosted glass telemetry card (`CH90..CH93`), and non-overlapping `Menu Height` badge.
-  - Native Traditional Chinese Typography (`Microsoft JhengHei UI` / `PingFang TC` / `Noto Sans CJK TC`) — prevents
-    half-width monospace (`Consolas`) CJK character squishing/overlapping.
-  - True RGBA Alpha-Masked Rounded Corners & Trigonometric Arc Polygons — eliminates black corner spikes.
-  - Automatic OS Dark Mode Detection & Live Auto-Switching.
+Minito_OSCPOSE - Standalone Unity .anim to VRChat OSC Pose Streamer (PyQt Flat "UNI" Edition)
+=============================================================================================
+UI Design System (PyQt6 / PyQt5 / PySide6):
+  1. Pure Flat Design (`扁平化設計`):
+     - Clean 1px solid borders, flat cards, flat pill badges, flat sliders, and zero 3D drop-shadow clutter.
+  2. Strict Non-Overlapping Layout (`零字型堆疊`):
+     - Built entirely with native Qt Layout Managers (`QVBoxLayout`, `QHBoxLayout`, `QGridLayout`, `QSplitter`,
+       `QScrollArea`, `QTabWidget`, `QTableWidget`) and elided text labels — text across different blocks can
+       never collide or stack on top of each other at any window size or DPI scale.
+  3. CHUNITHM X-VERSE "Uni (ユニ)" Color Palette:
+     - Base Monochrome: Pure White (`#FFFFFF` / `#F4F6FA`) in Uni Light Mode or Obsidian Black (`#0B0D13` / `#12151E`) in Uni Dark Mode.
+     - Dual Signature Accents: Uni Mint Green (`#00E5A3` / `#00C48C`) & Uni Rose Pink (`#FF4D8D` / `#F43F7A`).
 """
 
 import base64
@@ -30,22 +23,49 @@ import zlib
 import math
 import os
 import re
+import ctypes
 import shutil
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple
 
 try:
-    import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
-    HAS_TK = True
+    from tqdm import tqdm as _tqdm_cls
+    HAS_TQDM = True
 except ImportError:
-    HAS_TK = False
+    _tqdm_cls = None
+    HAS_TQDM = False
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+# Universal PyQt Bridge (Supports PyQt6, PyQt5, and PySide6 seamlessly)
+QT_BINDING: Optional[str] = None
+HAS_QT: bool = False
+try:
+    from PyQt6 import QtCore, QtGui, QtWidgets
+    QT_BINDING = "PyQt6"
+    HAS_QT = True
+except ImportError:
+    try:
+        from PyQt5 import QtCore, QtGui, QtWidgets
+        QT_BINDING = "PyQt5"
+        HAS_QT = True
+    except ImportError:
+        try:
+            from PySide6 import QtCore, QtGui, QtWidgets
+            QT_BINDING = "PySide6"
+            HAS_QT = True
+        except ImportError:
+            QtCore = None  # type: ignore
+            QtGui = None  # type: ignore
+            QtWidgets = None  # type: ignore
+            HAS_QT = False
+
+HAS_TK = False  # Legacy Tkinter UI has been completely replaced by PyQt
 
 try:
     from PIL import Image, ImageDraw, ImageFilter, ImageOps
@@ -54,10 +74,11 @@ except ImportError:
     HAS_PIL = False
 
 try:
-    from PIL import ImageTk
-    HAS_IMAGETK = True
+    import minito_pose_thumbnailer as pose_thumb
+    HAS_POSE_THUMBNAILER = True
 except ImportError:
-    HAS_IMAGETK = False
+    pose_thumb = None  # type: ignore
+    HAS_POSE_THUMBNAILER = False
 
 
 # ==============================================================================
@@ -691,21 +712,29 @@ def _parse_float_or_editor_curves_section(
         ch_id = resolve_muscle_channel_by_attr(raw_attr) if not root_canonical else None
         scale_div = 1.0
 
+        is_generic_euler = False
         if ch_id is None and not root_canonical and ("Euler" in raw_attr or "localEuler" in raw_attr) and raw_path:
             axis = raw_attr.split(".")[-1].lower()
             axis_map = _resolve_generic_bone_path(raw_path)
             if axis in axis_map:
                 ch_id, scale_div = axis_map[axis]
+                is_generic_euler = True
 
         if ch_id is None and not root_canonical:
             continue
+
+        rest_offset = (
+            MUSCLE_TABLE[ch_id - 1].rest_value
+            if (is_generic_euler and ch_id is not None and 1 <= ch_id <= len(MUSCLE_TABLE))
+            else 0.0
+        )
 
         kfs: List[Keyframe] = []
         for km in kf_multiline_re.finditer(entry):
             t_val = _parse_float(km.group(1), 0.0)
             v_val = _parse_float(km.group(2), 0.0)
             if scale_div != 1.0:
-                v_val = _wrap_deg(v_val) / scale_div
+                v_val = max(-1.0, min(1.0, rest_offset + (_wrap_deg(v_val) / scale_div)))
             in_s = _parse_float(km.group(3) or "0", 0.0) / scale_div
             out_s = _parse_float(km.group(4) or "0", 0.0) / scale_div
             kfs.append(Keyframe(time=t_val, value=v_val, in_slope=in_s, out_slope=out_s))
@@ -717,7 +746,7 @@ def _parse_float_or_editor_curves_section(
                 t_val = _parse_float(km.group(1), 0.0)
                 v_val = _parse_float(km.group(2), 0.0)
                 if scale_div != 1.0:
-                    v_val = _wrap_deg(v_val) / scale_div
+                    v_val = max(-1.0, min(1.0, rest_offset + (_wrap_deg(v_val) / scale_div)))
                 in_s = _parse_float(km.group(3) or "0", 0.0) / scale_div
                 out_s = _parse_float(km.group(4) or "0", 0.0) / scale_div
                 kfs.append(Keyframe(time=t_val, value=v_val, in_slope=in_s, out_slope=out_s))
@@ -1004,8 +1033,9 @@ def _parse_rotation_and_euler_curves(
 
             for ax, (ch_id, deg_scale) in axis_map.items():
                 if ch_id not in curves_out and axis_kfs[ax]:
+                    rest_offset = MUSCLE_TABLE[ch_id - 1].rest_value if (1 <= ch_id <= len(MUSCLE_TABLE)) else 0.0
                     scaled = [
-                        Keyframe(time=k.time, value=max(-1.0, min(1.0, k.value / deg_scale)))
+                        Keyframe(time=k.time, value=max(-1.0, min(1.0, rest_offset + (k.value / deg_scale))))
                         for k in axis_kfs[ax]
                     ]
                     curves_out[ch_id] = AnimCurve(
@@ -1050,8 +1080,9 @@ def _parse_rotation_and_euler_curves(
 
             for ax, (ch_id, deg_scale) in axis_map.items():
                 if ch_id not in curves_out and axis_kfs[ax]:
+                    rest_offset = MUSCLE_TABLE[ch_id - 1].rest_value if (1 <= ch_id <= len(MUSCLE_TABLE)) else 0.0
                     scaled = [
-                        Keyframe(time=k.time, value=max(-1.0, min(1.0, k.value / deg_scale)))
+                        Keyframe(time=k.time, value=max(-1.0, min(1.0, rest_offset + (k.value / deg_scale))))
                         for k in axis_kfs[ax]
                     ]
                     curves_out[ch_id] = AnimCurve(
@@ -1373,6 +1404,32 @@ def set_custom_avaterpose_root_dir(custom_dir: str, create_if_missing: bool = Tr
     return resolved
 
 
+def resolve_application_icon_path() -> Optional[str]:
+    """
+    Finds the project icon placed in the same directory (or PyInstaller `_MEIPASS`)
+    for window taskbar/titlebar display and packaging:
+    Checks `minito_oscpose_icon.ico`, `minito_oscpose_icon.png`, `icon.ico`, `icon.png`, `app_icon.ico`, `app_icon.png`.
+    """
+    candidate_names = (
+        "minito_oscpose_icon.ico",
+        "minito_oscpose_icon.png",
+        "icon.ico",
+        "icon.png",
+        "app_icon.ico",
+        "app_icon.png",
+    )
+    search_dirs = [get_application_base_dir()]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass and os.path.isdir(meipass) and meipass not in search_dirs:
+        search_dirs.append(meipass)
+    for d in search_dirs:
+        for fn in candidate_names:
+            full = os.path.join(d, fn)
+            if os.path.isfile(full):
+                return full
+    return None
+
+
 def get_avaterpose_root_dir(custom_dir: Optional[str] = None) -> str:
     """
     Resolves, creates (if needed), and returns the active `AvaterPose` root folder:
@@ -1593,29 +1650,48 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                     f.write("\n".join(lines) + "\n")
 
 
-def scan_avaterpose_directory(root_dir: str) -> Dict[str, List[PoseFileEntry]]:
+def scan_avaterpose_directory(
+    root_dir: str,
+    tqdm_cb: Optional[Callable[[object], None]] = None,
+) -> Dict[str, List[PoseFileEntry]]:
     categories: Dict[str, List[PoseFileEntry]] = {}
     if not os.path.isdir(root_dir):
         return categories
 
+    walk_rows = []
     for dirpath, dirnames, filenames in os.walk(root_dir):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        rel_dir = os.path.relpath(dirpath, root_dir)
-        category_name = "[根目錄 Root]" if rel_dir == "." else rel_dir.replace("\\", " / ")
+        walk_rows.append((dirpath, filenames))
 
-        anim_files = sorted(
-            f for f in filenames if f.lower().endswith((".anim", ".json"))
+    bridge = None
+    if HAS_POSE_THUMBNAILER and pose_thumb is not None and len(walk_rows) > 0:
+        bridge = pose_thumb.TqdmProgressBridge(
+            total=len(walk_rows), desc="掃描動作目錄", unit="dir", gui_callback=tqdm_cb
         )
-        if not anim_files:
-            continue
 
-        entries: List[PoseFileEntry] = []
-        for fname in anim_files:
-            full_path = os.path.join(dirpath, fname)
-            disp = os.path.splitext(fname)[0]
-            entries.append(PoseFileEntry(display_name=disp, filepath=full_path, category=category_name))
+    try:
+        for dirpath, filenames in walk_rows:
+            rel_dir = os.path.relpath(dirpath, root_dir)
+            category_name = "[根目錄 Root]" if rel_dir == "." else rel_dir.replace("\\", " / ")
+            if bridge is not None:
+                bridge.update(1, item_name=category_name)
 
-        categories[category_name] = entries
+            anim_files = sorted(
+                f for f in filenames if f.lower().endswith((".anim", ".json"))
+            )
+            if not anim_files:
+                continue
+
+            entries: List[PoseFileEntry] = []
+            for fname in anim_files:
+                full_path = os.path.join(dirpath, fname)
+                disp = os.path.splitext(fname)[0]
+                entries.append(PoseFileEntry(display_name=disp, filepath=full_path, category=category_name))
+
+            categories[category_name] = entries
+    finally:
+        if bridge is not None:
+            bridge.close()
 
     return categories
 
@@ -1720,7 +1796,7 @@ def filter_categories_by_query(
 # ==============================================================================
 
 CACHE_DIR_NAME = ".minito_cache"
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 
 
 class MinitoCacheManager:
@@ -1736,6 +1812,8 @@ class MinitoCacheManager:
         self._active_pose_root: Optional[str] = None
         self._warmup_thread: Optional[threading.Thread] = None
         self._warmup_stop_flag = threading.Event()
+        self._warmup_gen_id: int = 0
+        self._worker_exec_lock = threading.Lock()
         self.warmup_done_count: int = 0
         self.warmup_total_count: int = 0
         self.is_warming_up: bool = False
@@ -1861,7 +1939,18 @@ class MinitoCacheManager:
                 self.cache_hits += 1
                 return ram_entry[2]
 
-        # 2. Check L2 On-Disk `.mcache` File
+        # 2. Check L2 SQLite WAL Database (`minito_pose_library.db`)
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            db_blob = pose_thumb.GLOBAL_POSE_DB.get_anim_blob(norm_path, mtime_ns, fsize, pose_root=pose_root)
+            if db_blob is not None:
+                cached_anim = self._deserialize_parsed_anim(db_blob, mtime_ns, fsize)
+                if cached_anim is not None:
+                    with self._lock:
+                        self._ram_anim_cache[norm_path] = (mtime_ns, fsize, cached_anim)
+                        self.cache_hits += 1
+                    return cached_anim
+
+        # 3. Check L3 On-Disk `.mcache` File
         cache_file = self.get_anim_cache_filepath(filepath, pose_root=pose_root)
         if os.path.isfile(cache_file):
             try:
@@ -1869,6 +1958,13 @@ class MinitoCacheManager:
                     blob = cf.read()
                 cached_anim = self._deserialize_parsed_anim(blob, mtime_ns, fsize)
                 if cached_anim is not None:
+                    if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                        pose_thumb.GLOBAL_POSE_DB.put_anim_blob(
+                            norm_path, filepath, os.path.basename(os.path.dirname(filepath)),
+                            cached_anim.name, mtime_ns, fsize, cached_anim.duration,
+                            cached_anim.sample_rate, cached_anim.source_format, len(cached_anim.curves),
+                            blob, pose_root=pose_root
+                        )
                     with self._lock:
                         self._ram_anim_cache[norm_path] = (mtime_ns, fsize, cached_anim)
                         self.cache_hits += 1
@@ -1876,7 +1972,7 @@ class MinitoCacheManager:
             except OSError:
                 pass
 
-        # 3. Cache Miss -> Parse `.anim` from source and write `.mcache` atomically
+        # 4. Cache Miss -> Parse `.anim` from source and write to SQLite DB + `.mcache` atomically
         parsed = _parse_unity_anim_file_uncached(filepath)
         with self._lock:
             self._ram_anim_cache[norm_path] = (mtime_ns, fsize, parsed)
@@ -1884,6 +1980,13 @@ class MinitoCacheManager:
 
         try:
             blob = self._serialize_parsed_anim(parsed, mtime_ns, fsize)
+            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                pose_thumb.GLOBAL_POSE_DB.put_anim_blob(
+                    norm_path, filepath, os.path.basename(os.path.dirname(filepath)),
+                    parsed.name, mtime_ns, fsize, parsed.duration,
+                    parsed.sample_rate, parsed.source_format, len(parsed.curves),
+                    blob, pose_root=pose_root
+                )
             tmp_file = f"{cache_file}.tmp.{threading.get_ident()}"
             with open(tmp_file, "wb") as tf:
                 tf.write(blob)
@@ -2004,35 +2107,94 @@ class MinitoCacheManager:
         pose_root: str,
         entries: List[PoseFileEntry],
         on_complete: Optional[Callable[[], None]] = None,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+        on_tqdm: Optional[Callable[[object], None]] = None,
+        is_streaming_fn: Optional[Callable[[], bool]] = None,
+        max_thumb_batch: int = 12,
+        micro_batch_size: int = 3,
+        active_dark_mode: Optional[bool] = None,
     ) -> None:
+        """
+        Low-Priority, Small-Batch Throttled Background Worker (`tqdm` + SQLite WAL DB):
+        - Lowers OS thread priority (`THREAD_PRIORITY_LOWEST` / `os.nice(10)`) so main OSC streaming & UI never stutter.
+        - Only renders a small batch (`max_thumb_batch = 12`, in micro-batches of `3`) of uncached thumbnails at a time,
+          prioritizing the currently active category and theme (`active_dark_mode`) first!
+        - Emits live `tqdm` progress bar + ETA snapshots (`on_tqdm`) to the GUI!
+        """
+        with self._lock:
+            self._warmup_gen_id += 1
+            my_gen_id = self._warmup_gen_id
         self._warmup_stop_flag.set()
-        if self._warmup_thread and self._warmup_thread.is_alive():
-            self._warmup_thread.join(timeout=0.15)
 
-        self._warmup_stop_flag.clear()
         self._active_pose_root = os.path.abspath(pose_root)
         unique_paths = list(dict.fromkeys(e.filepath for e in entries if os.path.isfile(e.filepath)))
-        self.warmup_total_count = len(unique_paths)
+        # Limit automatic thumbnail generation to a small batch (`max_thumb_batch`) so huge libraries never lag!
+        thumb_Queue = unique_paths[:max_thumb_batch] if max_thumb_batch > 0 else unique_paths
+        self.warmup_total_count = len(thumb_Queue)
         self.warmup_done_count = 0
-        self.is_warming_up = bool(unique_paths)
+        self.is_warming_up = bool(thumb_Queue)
 
         def _worker():
-            try:
-                for idx, fp in enumerate(unique_paths, start=1):
-                    if self._warmup_stop_flag.is_set():
-                        return
-                    try:
-                        self.load_or_parse_anim(fp, pose_root=pose_root)
-                    except Exception:
-                        pass
-                    self.warmup_done_count = idx
-            finally:
-                self.is_warming_up = False
-                if on_complete is not None:
-                    try:
-                        on_complete()
-                    except Exception:
-                        pass
+            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                pose_thumb.lower_current_thread_priority()
+
+            with self._worker_exec_lock:
+                if self._warmup_gen_id != my_gen_id:
+                    return
+                self._warmup_stop_flag.clear()
+
+                tqdm_bridge = None
+                if HAS_POSE_THUMBNAILER and pose_thumb is not None and len(thumb_Queue) > 0:
+                    tqdm_bridge = pose_thumb.TqdmProgressBridge(
+                        total=len(thumb_Queue),
+                        desc="低優先度生成預覽",
+                        unit="anim",
+                        gui_callback=on_tqdm,
+                    )
+                try:
+                    dark_modes = (active_dark_mode,) if active_dark_mode is not None else (False, True)
+                    for idx, fp in enumerate(thumb_Queue, start=1):
+                        if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
+                            return
+                        fname = os.path.basename(fp)
+                        try:
+                            parsed_anim = self.load_or_parse_anim(fp, pose_root=pose_root)
+                            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                                rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+                                ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed_anim, rest_map)
+                                for dark_flag in dark_modes:
+                                    if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
+                                        return
+                                    pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
+                                        fp, ch_vals, is_dark=bool(dark_flag), pose_root=pose_root
+                                    )
+                        except Exception:
+                            pass
+
+                        self.warmup_done_count = idx
+                        if tqdm_bridge is not None:
+                            tqdm_bridge.update(1, item_name=os.path.splitext(fname)[0])
+                        if on_progress is not None:
+                            try:
+                                on_progress(idx, len(thumb_Queue))
+                            except Exception:
+                                pass
+
+                        # Cooperative low-priority yield: give priority to 45Hz OSC streaming & UI!
+                        streaming_now = bool(is_streaming_fn and is_streaming_fn())
+                        time.sleep(0.18 if streaming_now else 0.06)
+                        if idx % max(1, micro_batch_size) == 0:
+                            time.sleep(0.24 if streaming_now else 0.12)
+                finally:
+                    if tqdm_bridge is not None:
+                        tqdm_bridge.close()
+                    if self._warmup_gen_id == my_gen_id:
+                        self.is_warming_up = False
+                        if on_complete is not None:
+                            try:
+                                on_complete()
+                            except Exception:
+                                pass
 
         self._warmup_thread = threading.Thread(target=_worker, daemon=True)
         self._warmup_thread.start()
@@ -2048,7 +2210,14 @@ class MinitoCacheManager:
         self.warmup_done_count = 0
         for idx, fp in enumerate(unique_paths, start=1):
             try:
-                self.load_or_parse_anim(fp, pose_root=pose_root)
+                parsed_anim = self.load_or_parse_anim(fp, pose_root=pose_root)
+                if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                    rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+                    ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed_anim, rest_map)
+                    for dark_flag in (False, True):
+                        pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
+                            fp, ch_vals, is_dark=dark_flag, pose_root=pose_root
+                        )
             except Exception:
                 pass
             self.warmup_done_count = idx
@@ -2067,16 +2236,24 @@ class MinitoCacheManager:
             self.is_warming_up = False
 
         cache_dir = self.get_cache_root_dir(pose_root)
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            pose_thumb.GLOBAL_POSE_THUMB_SERVICE.clear_memory_cache()
+            pose_thumb.GLOBAL_POSE_DB.clear_database(pose_root)
         if os.path.isdir(cache_dir):
             shutil.rmtree(cache_dir, ignore_errors=True)
-        return self.get_cache_root_dir(pose_root)
+        res_dir = self.get_cache_root_dir(pose_root)
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            pose_thumb.GLOBAL_POSE_DB.get_db_path(pose_root)
+        return res_dir
 
     def get_status_badge_text(self) -> str:
+        db_tag = "SQLite DB"
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            st = pose_thumb.GLOBAL_POSE_DB.get_stats(self._active_pose_root)
+            db_tag = f"🗄️ DB:{st['animations']}動作/{st['pose_thumbnails']}圖"
         if self.is_warming_up:
-            return f"⚡ 建立快取中 {self.warmup_done_count}/{self.warmup_total_count}"
-        if self.warmup_total_count > 0:
-            return f"⚡ 快取就緒 ({self.warmup_done_count}/{self.warmup_total_count})"
-        return "⚡ 快取就緒"
+            return f"🐢 低優先度分批 {self.warmup_done_count}/{self.warmup_total_count} · {db_tag}"
+        return f"⚡ 快取就緒 · {db_tag}"
 
 
 GLOBAL_CACHE_MANAGER = MinitoCacheManager()
@@ -2085,6 +2262,56 @@ GLOBAL_CACHE_MANAGER = MinitoCacheManager()
 # ==============================================================================
 # 6. HYBRID DUAL-STREAM ENGINE (93 Channels + Non-Intrusive Menu Height Radial)
 # ==============================================================================
+
+# Channel ID constants for Head Direction, Wrist Angles, Arms, Torso & Root Fine-Tuning
+CH_NECK_NOD = 10          # Neck Nod Down-Up
+CH_NECK_TILT = 11         # Neck Tilt Left-Right
+CH_NECK_TURN = 12         # Neck Turn Left-Right
+CH_HEAD_NOD = 13          # Head Nod Down-Up (Pitch: -1.0 Down .. +1.0 Up)
+CH_HEAD_TILT = 14         # Head Tilt Left-Right (Roll: -1.0 Right .. +1.0 Left)
+CH_HEAD_TURN = 15         # Head Turn Left-Right (Yaw: -1.0 Left .. +1.0 Right)
+
+CH_L_ARM_DOWN_UP = 34     # Left Arm Down-Up
+CH_L_ARM_FRONT_BACK = 35  # Left Arm Front-Back
+CH_L_ARM_TWIST = 36       # Left Arm Twist In-Out
+CH_L_ELBOW_STRETCH = 37   # Left Forearm Stretch
+CH_L_FOREARM_TWIST = 38   # Left Forearm Twist In-Out (Wrist Roll)
+CH_L_WRIST_DOWN_UP = 39   # Left Hand Down-Up (Wrist Flex/Extend)
+CH_L_WRIST_IN_OUT = 40    # Left Hand In-Out (Wrist Deviation)
+
+CH_R_ARM_DOWN_UP = 43     # Right Arm Down-Up
+CH_R_ARM_FRONT_BACK = 44  # Right Arm Front-Back
+CH_R_ARM_TWIST = 45       # Right Arm Twist In-Out
+CH_R_ELBOW_STRETCH = 46   # Right Forearm Stretch
+CH_R_FOREARM_TWIST = 47   # Right Forearm Twist In-Out (Wrist Roll)
+CH_R_WRIST_DOWN_UP = 48   # Right Hand Down-Up (Wrist Flex/Extend)
+CH_R_WRIST_IN_OUT = 49    # Right Hand In-Out (Wrist Deviation)
+
+HEAD_TWEAK_CHANNEL_IDS: Tuple[int, ...] = (
+    CH_HEAD_TURN, CH_HEAD_NOD, CH_HEAD_TILT,
+    CH_NECK_TURN, CH_NECK_NOD, CH_NECK_TILT,
+)
+WRIST_TWEAK_CHANNEL_IDS: Tuple[int, ...] = (
+    CH_L_WRIST_DOWN_UP, CH_L_WRIST_IN_OUT, CH_L_FOREARM_TWIST,
+    CH_R_WRIST_DOWN_UP, CH_R_WRIST_IN_OUT, CH_R_FOREARM_TWIST,
+)
+
+
+def _compose_root_yxz_deg_to_quat(pitch_deg: float, yaw_deg: float, roll_deg: float) -> Tuple[float, float, float, float]:
+    """Reconstructs Unity RootQ (x, y, z, w) from YXZ Euler degrees (inverse of _decompose_root_quat_to_yxz_deg)."""
+    hx = math.radians(pitch_deg) * 0.5
+    hy = math.radians(yaw_deg) * 0.5
+    hz = math.radians(roll_deg) * 0.5
+    sx, cx = math.sin(hx), math.cos(hx)
+    sy, cy = math.sin(hy), math.cos(hy)
+    sz, cz = math.sin(hz), math.cos(hz)
+    # q = qY * qX * qZ
+    qx = cy * sx * cz + sy * cx * sz
+    qy = sy * cx * cz - cy * sx * sz
+    qz = cy * cx * sz - sy * sx * cz
+    qw = cy * cx * cz + sy * sx * sz
+    return (qx, qy, qz, qw)
+
 
 class TDMStreamEngine:
     PARAM_ENABLE = "/avatar/parameters/Minito/OSC/Enable"
@@ -2109,6 +2336,15 @@ class TDMStreamEngine:
 
         self.menu_height_radial: float = 0.5
 
+        # Live Pose Fine-Tuning (即時姿勢微調: 頭部方向、手腕角度、全身關節 Additive Offsets & Overrides)
+        self.base_values: Dict[int, float] = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+        self.channel_offsets: Dict[int, float] = {}
+        self.channel_overrides: Dict[int, float] = {}
+        self.coupled_head_neck: bool = True
+        self.head_neck_coupling_ratio: float = 0.45
+        self.keep_offsets_on_pose_switch: bool = True
+        self._recently_tweaked_ts: Dict[int, float] = {}
+
         self.current_values: Dict[int, float] = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
         self.last_sent_values: Dict[int, float] = {m.channel_id: -999.0 for m in MUSCLE_TABLE}
         self.last_direct_values: Dict[int, float] = {m.channel_id: -999.0 for m in MUSCLE_TABLE}
@@ -2123,19 +2359,230 @@ class TDMStreamEngine:
         with self._lock:
             self.anim = parsed
             self.current_time = 0.0
+            if not self.keep_offsets_on_pose_switch:
+                self.channel_offsets.clear()
+                self.channel_overrides.clear()
+                self._recently_tweaked_ts.clear()
             self._evaluate_unlocked(0.0)
             if force_resync:
                 self._rr_cursor = 0
                 for m in MUSCLE_TABLE:
                     self.last_direct_values[m.channel_id] = -999.0
 
+    def get_effective_channel_offset_unlocked(self, ch_id: int) -> float:
+        off = float(self.channel_offsets.get(ch_id, 0.0))
+        if self.coupled_head_neck and ch_id in (CH_NECK_NOD, CH_NECK_TILT, CH_NECK_TURN):
+            head_ch = ch_id + 3  # 10->13 (Nod), 11->14 (Tilt), 12->15 (Turn)
+            head_off = float(self.channel_offsets.get(head_ch, 0.0))
+            off += head_off * self.head_neck_coupling_ratio
+        return max(-2.0, min(2.0, off))
+
+    def get_effective_channel_offset(self, ch_id: int) -> float:
+        with self._lock:
+            return self.get_effective_channel_offset_unlocked(ch_id)
+
+    def get_channel_offset(self, ch_id: int) -> float:
+        with self._lock:
+            return float(self.channel_offsets.get(ch_id, 0.0))
+
+    def get_active_offset_count(self) -> int:
+        with self._lock:
+            return sum(1 for v in self.channel_offsets.values() if abs(v) > 1e-4) + len(self.channel_overrides)
+
+    def set_channel_offset(self, ch_id: int, offset: float, transmit_now: bool = True) -> float:
+        clamped_off = max(-1.5, min(1.5, float(offset)))
+        now = time.monotonic()
+        with self._lock:
+            if abs(clamped_off) < 1e-4:
+                self.channel_offsets.pop(int(ch_id), None)
+                clamped_off = 0.0
+            else:
+                self.channel_offsets[int(ch_id)] = clamped_off
+            self._recently_tweaked_ts[int(ch_id)] = now
+            self.last_sent_values[int(ch_id)] = -999.0
+            self.last_direct_values[int(ch_id)] = -999.0
+            if self.coupled_head_neck and int(ch_id) in (CH_HEAD_NOD, CH_HEAD_TILT, CH_HEAD_TURN):
+                neck_ch = int(ch_id) - 3
+                self._recently_tweaked_ts[neck_ch] = now
+                self.last_sent_values[neck_ch] = -999.0
+                self.last_direct_values[neck_ch] = -999.0
+            self._evaluate_unlocked(self.current_time)
+        if transmit_now:
+            self.transmit_current_state()
+        return clamped_off
+
+    def set_head_direction_offsets(
+        self,
+        turn_lr: Optional[float] = None,
+        nod_du: Optional[float] = None,
+        tilt_lr: Optional[float] = None,
+        transmit_now: bool = True,
+    ) -> None:
+        """Adjusts Head Direction (Yaw Turn CH15, Pitch Nod CH13, Roll Tilt CH14) and coupled Neck channels."""
+        if turn_lr is not None:
+            self.set_channel_offset(CH_HEAD_TURN, turn_lr, transmit_now=False)
+        if nod_du is not None:
+            self.set_channel_offset(CH_HEAD_NOD, nod_du, transmit_now=False)
+        if tilt_lr is not None:
+            self.set_channel_offset(CH_HEAD_TILT, tilt_lr, transmit_now=False)
+        if transmit_now:
+            self.transmit_current_state()
+
+    def get_head_direction_offsets(self) -> Dict[str, float]:
+        with self._lock:
+            return {
+                "turn_lr": float(self.channel_offsets.get(CH_HEAD_TURN, 0.0)),
+                "nod_du": float(self.channel_offsets.get(CH_HEAD_NOD, 0.0)),
+                "tilt_lr": float(self.channel_offsets.get(CH_HEAD_TILT, 0.0)),
+                "neck_turn": float(self.channel_offsets.get(CH_NECK_TURN, 0.0)),
+                "neck_nod": float(self.channel_offsets.get(CH_NECK_NOD, 0.0)),
+                "neck_tilt": float(self.channel_offsets.get(CH_NECK_TILT, 0.0)),
+            }
+
+    def set_wrist_angle_offsets(
+        self,
+        side: str = "left",
+        down_up: Optional[float] = None,
+        in_out: Optional[float] = None,
+        forearm_twist: Optional[float] = None,
+        transmit_now: bool = True,
+    ) -> None:
+        """Adjusts Left or Right Wrist Flex/Extend (Down-Up), Deviation (In-Out), and Forearm Twist (Roll)."""
+        is_left = side.strip().lower().startswith("l")
+        ch_du = CH_L_WRIST_DOWN_UP if is_left else CH_R_WRIST_DOWN_UP
+        ch_io = CH_L_WRIST_IN_OUT if is_left else CH_R_WRIST_IN_OUT
+        ch_tw = CH_L_FOREARM_TWIST if is_left else CH_R_FOREARM_TWIST
+        if down_up is not None:
+            self.set_channel_offset(ch_du, down_up, transmit_now=False)
+        if in_out is not None:
+            self.set_channel_offset(ch_io, in_out, transmit_now=False)
+        if forearm_twist is not None:
+            self.set_channel_offset(ch_tw, forearm_twist, transmit_now=False)
+        if transmit_now:
+            self.transmit_current_state()
+
+    def get_wrist_angle_offsets(self, side: str = "left") -> Dict[str, float]:
+        is_left = side.strip().lower().startswith("l")
+        ch_du = CH_L_WRIST_DOWN_UP if is_left else CH_R_WRIST_DOWN_UP
+        ch_io = CH_L_WRIST_IN_OUT if is_left else CH_R_WRIST_IN_OUT
+        ch_tw = CH_L_FOREARM_TWIST if is_left else CH_R_FOREARM_TWIST
+        with self._lock:
+            return {
+                "down_up": float(self.channel_offsets.get(ch_du, 0.0)),
+                "in_out": float(self.channel_offsets.get(ch_io, 0.0)),
+                "forearm_twist": float(self.channel_offsets.get(ch_tw, 0.0)),
+            }
+
+    def mirror_wrist_offsets(self, source_side: str = "left", transmit_now: bool = True) -> None:
+        src = self.get_wrist_angle_offsets(source_side)
+        dst_side = "right" if source_side.strip().lower().startswith("l") else "left"
+        self.set_wrist_angle_offsets(
+            side=dst_side,
+            down_up=src["down_up"],
+            in_out=src["in_out"],
+            forearm_twist=src["forearm_twist"],
+            transmit_now=transmit_now,
+        )
+
+    def reset_channel_offsets(
+        self,
+        channel_ids: Optional[List[int]] = None,
+        transmit_now: bool = True,
+    ) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if channel_ids is None:
+                affected = list(self.channel_offsets.keys()) + list(self.channel_overrides.keys())
+                self.channel_offsets.clear()
+                self.channel_overrides.clear()
+            else:
+                affected = list(channel_ids)
+                for cid in channel_ids:
+                    self.channel_offsets.pop(int(cid), None)
+                    self.channel_overrides.pop(int(cid), None)
+            for cid in affected:
+                self._recently_tweaked_ts[int(cid)] = now
+                self.last_sent_values[int(cid)] = -999.0
+                self.last_direct_values[int(cid)] = -999.0
+                if int(cid) in (CH_HEAD_NOD, CH_HEAD_TILT, CH_HEAD_TURN):
+                    neck_ch = int(cid) - 3
+                    self._recently_tweaked_ts[neck_ch] = now
+                    self.last_sent_values[neck_ch] = -999.0
+                    self.last_direct_values[neck_ch] = -999.0
+            self._evaluate_unlocked(self.current_time)
+        if transmit_now:
+            self.transmit_current_state()
+
+    def export_current_pose_to_anim_file(self, filepath: str, clip_name: Optional[str] = None) -> str:
+        """Exports the currently evaluated pose (including all head/wrist/body fine-tuning offsets) as a Unity .anim YAML file."""
+        with self._lock:
+            snap = dict(self.current_values)
+            base_name = clip_name or (f"{self.anim.name}_Tweaked" if self.anim else "Tweaked_Pose")
+
+        pitch_deg = snap.get(CHANNEL_ROOT_PITCH, 0.0) * 180.0
+        roll_deg = snap.get(CHANNEL_ROOT_ROLL, 0.0) * 180.0
+        yaw_deg = snap.get(CHANNEL_ROOT_YAW, 0.0) * 180.0
+        qx, qy, qz, qw = _compose_root_yxz_deg_to_quat(pitch_deg, yaw_deg, roll_deg)
+        root_ty = STANDING_HIP_HEIGHT_NORM + snap.get(CHANNEL_ROOT_HEIGHT, 0.0) * MAX_HEIGHT_OFFSET_METERS
+
+        attr_pairs: List[Tuple[str, float]] = [
+            ("RootT.y", round(root_ty, 5)),
+            ("RootQ.x", round(qx, 6)),
+            ("RootQ.y", round(qy, 6)),
+            ("RootQ.z", round(qz, 6)),
+            ("RootQ.w", round(qw, 6)),
+        ]
+        for m in MUSCLE_TABLE:
+            if 1 <= m.channel_id <= 89:
+                attr_pairs.append((m.anim_attr_names[0], round(float(snap.get(m.channel_id, m.rest_value)), 5)))
+
+        lines = [
+            "%YAML 1.1",
+            "%TAG !u! tag:unity3d.com,2011:",
+            "--- !u!74 &7400000",
+            "AnimationClip:",
+            f"  m_Name: {base_name}",
+            "  m_SampleRate: 60",
+            "  m_MuscleClip:",
+            "    m_StopTime: 0.016666668",
+            "  m_FloatCurves:",
+        ]
+        for attr_name, val in attr_pairs:
+            lines.extend([
+                "  - serializedVersion: 2",
+                "    curve:",
+                "      serializedVersion: 2",
+                "      m_Curve:",
+                "      - serializedVersion: 3",
+                "        time: 0",
+                f"        value: {val}",
+                "        inSlope: 0",
+                "        outSlope: 0",
+                f"    attribute: {attr_name}",
+                "    path: ",
+                "    classID: 95",
+                "    script: {fileID: 0}",
+            ])
+        os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return os.path.abspath(filepath)
+
     def _evaluate_unlocked(self, t: float) -> None:
         if not self.anim:
             return
         sampled = self.anim.sample_all(t)
         for m in MUSCLE_TABLE:
+            ch_id = m.channel_id
             fallback = m.rest_value if self.use_natural_rest_fallback else 0.0
-            self.current_values[m.channel_id] = sampled.get(m.channel_id, fallback)
+            base_v = sampled.get(ch_id, fallback)
+            self.base_values[ch_id] = base_v
+            if ch_id in self.channel_overrides:
+                final_v = float(self.channel_overrides[ch_id])
+            else:
+                eff_off = self.get_effective_channel_offset_unlocked(ch_id)
+                final_v = base_v + eff_off
+            self.current_values[ch_id] = max(-1.0, min(1.0, final_v))
 
     def evaluate_frame(self, t: float) -> None:
         with self._lock:
@@ -2193,10 +2640,13 @@ class TDMStreamEngine:
 
         all_channels = [m.channel_id for m in MUSCLE_TABLE]
         scored: List[Tuple[float, int]] = []
+        now_ts = time.monotonic()
         for ch_id in all_channels:
             delta = abs(self.current_values[ch_id] - self.last_sent_values[ch_id])
             if delta > 0.004:
-                priority_weight = delta * (4.0 if ch_id >= 90 else 1.0)
+                is_recent_tweak = (now_ts - self._recently_tweaked_ts.get(ch_id, 0.0)) < 1.5
+                mult = 12.0 if is_recent_tweak else (4.0 if ch_id >= 90 else 1.0)
+                priority_weight = delta * mult
                 scored.append((priority_weight, ch_id))
 
         scored.sort(key=lambda item: item[0], reverse=True)
@@ -2357,120 +2807,359 @@ def detect_system_dark_mode() -> bool:
 
 
 # ==============================================================================
-# 8. `46-dimensional-layering.html` EXACT COLOR PALETTES (LIGHT & DARK MODES)
+# 8. CHUNITHM X-VERSE "UNI (ユニ)" FLAT DESIGN THEME PALETTES (DARK & LIGHT)
+#    - Dominant Base: Obsidian Black (#0B0D13 / #12151E) or Pure White (#FFFFFF / #F4F6FA)
+#    - Signature Accents: Uni Mint Green (#00E5A3 / #00C48C) & Uni Rose Pink (#FF4D8D / #F43F7A)
 # ==============================================================================
 
 @dataclass(frozen=True)
-class DimensionalPalette:
+class UniFlatPalette:
     is_dark: bool
-    page_bg: str
-    nav_bg: str
-    nav_border: str
-    text_primary: str
-    text_secondary: str
-    text_muted: str
+    name: str
+    window_bg: str         # Main window flat background
+    panel_bg: str          # Flat section card background
+    card_bg: str           # Item card flat background
+    card_hover_bg: str     # Hovered item card flat background
+    input_bg: str          # Search/input flat background
+    border: str            # Crisp 1px flat border
+    divider: str           # Subtle hairline divider
+    text_primary: str      # Primary headline & body text (White or Black)
+    text_secondary: str    # Secondary label text
+    text_muted: str        # Muted caption text
+    accent_green: str      # Uni Mint Green primary accent
+    accent_green_fg: str   # Text color on Mint Green button
+    accent_green_soft: str # Flat Mint Green tint background
+    accent_pink: str       # Uni Rose Pink secondary accent
+    accent_pink_fg: str    # Text color on Rose Pink button
+    accent_pink_soft: str  # Flat Rose Pink tint background
 
-    card_bg: str
-    card_hover_bg: str
-    card_active_bg: str
-    card_border: str
-    card_hover_border: str
-    input_bg: str
-    input_border: str
-
-    # Hero "Stacked Perspectives" 3-Layer Gradients (from `46-dimensional-layering.html`)
-    hero_back_start: Tuple[int, int, int] = (99, 102, 241)     # #6366F1 indigo-500
-    hero_back_end: Tuple[int, int, int] = (147, 51, 234)       # #9333EA purple-600
-    hero_mid_start: Tuple[int, int, int] = (139, 92, 246)      # #8B5CF6 violet-500
-    hero_mid_end: Tuple[int, int, int] = (79, 70, 229)         # #4F46E5 indigo-600
-    hero_front_start: Tuple[int, int, int] = (59, 130, 246)    # #3B82F6 blue-500
-    hero_front_end: Tuple[int, int, int] = (124, 58, 237)      # #7C3AED violet-600
-
-    # Feature Card 1 (Layer 1 — Pink to Rose `from-pink-500 to-rose-500`)
-    layer1_grad_start: Tuple[int, int, int] = (236, 72, 153)   # #EC4899 pink-500
-    layer1_grad_end: Tuple[int, int, int] = (244, 63, 94)      # #F43F5E rose-500
-    layer1_hex: str = "#EC4899"
-    layer1_icon_bg: str = "#FCE7F3"
-    layer1_icon_fg: str = "#DB2777"
-
-    # Feature Card 2 (Layer 2 — Amber to Orange `from-amber-500 to-orange-500`)
-    layer2_grad_start: Tuple[int, int, int] = (245, 158, 11)   # #F59E0B amber-500
-    layer2_grad_end: Tuple[int, int, int] = (249, 115, 22)     # #F97316 orange-500
-    layer2_hex: str = "#F59E0B"
-    layer2_icon_bg: str = "#FEF3C7"
-    layer2_icon_fg: str = "#D97706"
-
-    # Feature Card 3 (Layer 3 — Emerald to Teal `from-emerald-500 to-teal-500`)
-    layer3_grad_start: Tuple[int, int, int] = (16, 185, 129)   # #10B981 emerald-500
-    layer3_grad_end: Tuple[int, int, int] = (20, 184, 166)     # #14B8A6 teal-500
-    layer3_hex: str = "#10B981"
-    layer3_icon_bg: str = "#D1FAE5"
-    layer3_icon_fg: str = "#059669"
-
-    # Floating UI Elements Console (`bg-gradient-to-br from-slate-900 to-slate-800`)
-    floating_bg_start: Tuple[int, int, int] = (15, 23, 42)     # #0F172A slate-900
-    floating_bg_end: Tuple[int, int, int] = (30, 41, 59)       # #1E293B slate-800
-    floating_glass_bg: str = "#1E293B"
-    floating_glass_border: str = "#334155"
+    @property
+    def page_bg(self) -> str:
+        return self.window_bg
 
 
-LIGHT_PALETTE = DimensionalPalette(
-    is_dark=False,
-    page_bg="#F1F5F9",          # Tailwind `bg-slate-100`
-    nav_bg="#FFFFFF",           # Tailwind `bg-white/80`
-    nav_border="#E2E8F0",       # Tailwind `border-slate-200`
-    text_primary="#0F172A",     # Tailwind `text-slate-900`
-    text_secondary="#475569",   # Tailwind `text-slate-600`
-    text_muted="#94A3B8",       # Tailwind `text-slate-400`
-    card_bg="#FFFFFF",          # Tailwind `bg-white`
-    card_hover_bg="#F8FAFC",    # Tailwind `bg-slate-50`
-    card_active_bg="#EEF2FF",   # Tailwind `bg-indigo-50`
-    card_border="#E2E8F0",      # Tailwind `border-slate-200`
-    card_hover_border="#CBD5E1",
-    input_bg="#F8FAFC",
-    input_border="#CBD5E1",
-    layer1_icon_bg="#FCE7F3",   # `bg-pink-100`
-    layer1_icon_fg="#DB2777",   # `text-pink-600`
-    layer2_icon_bg="#FEF3C7",   # `bg-amber-100`
-    layer2_icon_fg="#D97706",   # `text-amber-600`
-    layer3_icon_bg="#D1FAE5",   # `bg-emerald-100`
-    layer3_icon_fg="#059669",   # `text-emerald-600`
-)
-
-DARK_PALETTE = DimensionalPalette(
+UNI_DARK_PALETTE = UniFlatPalette(
     is_dark=True,
-    page_bg="#0B0F19",          # Deep Slate-950 canvas
-    nav_bg="#111827",           # Frosted Dark Slate-900 navbar
-    nav_border="#1E293B",       # Slate-800 border
-    text_primary="#F8FAFC",     # Crisp Slate-50 headline text
-    text_secondary="#94A3B8",   # Slate-400 secondary text
-    text_muted="#64748B",       # Slate-500 muted labels
-    card_bg="#111827",          # Elevated dark card surface
-    card_hover_bg="#1E293B",    # Hovered dark card surface
-    card_active_bg="#1E1B4B",   # Indigo-950 active card surface
-    card_border="#1E293B",      # Slate-800 card border
-    card_hover_border="#334155",
-    input_bg="#1E293B",
-    input_border="#334155",
-    layer1_icon_bg="#500724",   # `bg-pink-950`
-    layer1_icon_fg="#F472B6",   # `text-pink-400`
-    layer2_icon_bg="#451A03",   # `bg-amber-950`
-    layer2_icon_fg="#FBBF24",   # `text-amber-400`
-    layer3_icon_bg="#022C22",   # `bg-emerald-950`
-    layer3_icon_fg="#34D399",   # `text-emerald-400`
+    name="Uni Dark (曜石黑 + 薄荷綠/櫻花粉)",
+    window_bg="#0B0D13",
+    panel_bg="#12151E",
+    card_bg="#171B26",
+    card_hover_bg="#1E2433",
+    input_bg="#0E1118",
+    border="#252B3B",
+    divider="#1E2330",
+    text_primary="#F8FAFC",
+    text_secondary="#94A3B8",
+    text_muted="#64748B",
+    accent_green="#00E5A3",
+    accent_green_fg="#051811",
+    accent_green_soft="#0B2922",
+    accent_pink="#FF4D8D",
+    accent_pink_fg="#FFFFFF",
+    accent_pink_soft="#2D1222",
 )
 
+UNI_LIGHT_PALETTE = UniFlatPalette(
+    is_dark=False,
+    name="Uni Light (純淨白 + 翠綠/櫻花粉)",
+    window_bg="#F4F6FA",
+    panel_bg="#FFFFFF",
+    card_bg="#F8FAFC",
+    card_hover_bg="#F1F5F9",
+    input_bg="#F8FAFC",
+    border="#E2E8F0",
+    divider="#EDF2F7",
+    text_primary="#0F172A",
+    text_secondary="#475569",
+    text_muted="#94A3B8",
+    accent_green="#00C48C",
+    accent_green_fg="#FFFFFF",
+    accent_green_soft="#E6FBF4",
+    accent_pink="#F43F7A",
+    accent_pink_fg="#FFFFFF",
+    accent_pink_soft="#FFF0F6",
+)
 
-class DesignInDepthTheme:
-    L0_CANVAS = LIGHT_PALETTE.page_bg
-    L1_SURFACE = LIGHT_PALETTE.card_bg
-    TEXT_PRIMARY = LIGHT_PALETTE.text_primary
-    TEXT_SECONDARY = LIGHT_PALETTE.text_secondary
-    BORDER_HAIRLINE = LIGHT_PALETTE.card_border
+# Backwards-compatible aliases
+DARK_PALETTE = UNI_DARK_PALETTE
+LIGHT_PALETTE = UNI_LIGHT_PALETTE
+
+
+def build_uni_flat_stylesheet(p: UniFlatPalette) -> str:
+    """
+    Generates a clean, flat QSS stylesheet with zero 3D bevels, zero drop shadows,
+    and strict padding/margins so text across different widgets never overlaps.
+    """
+    return f"""
+        QMainWindow, QDialog {{
+            background-color: {p.window_bg};
+            color: {p.text_primary};
+            font-family: "{UI_FONT}", "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC", sans-serif;
+            font-size: 13px;
+        }}
+        QWidget {{
+            color: {p.text_primary};
+            font-family: "{UI_FONT}", "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC", sans-serif;
+        }}
+        QFrame#TopNavBar, QFrame#StreamControlBar, QFrame#BottomConsoleBar, QFrame#FlatPanel {{
+            background-color: {p.panel_bg};
+            border: 1px solid {p.border};
+            border-radius: 8px;
+        }}
+        QFrame#SubtleBox {{
+            background-color: {p.card_bg};
+            border: 1px solid {p.border};
+            border-radius: 6px;
+        }}
+        QFrame#CategoryCard, QFrame#PoseCard {{
+            background-color: {p.card_bg};
+            border: 1px solid {p.border};
+            border-radius: 8px;
+        }}
+        QFrame#CategoryCard:hover, QFrame#PoseCard:hover {{
+            background-color: {p.card_hover_bg};
+            border: 1px solid {p.accent_green};
+        }}
+        QFrame#CategoryCardSelected {{
+            background-color: {p.accent_pink_soft};
+            border: 2px solid {p.accent_pink};
+            border-radius: 8px;
+        }}
+        QFrame#PoseCardSelected {{
+            background-color: {p.accent_green_soft};
+            border: 2px solid {p.accent_green};
+            border-radius: 8px;
+        }}
+        QLabel {{
+            background: transparent;
+            color: {p.text_primary};
+        }}
+        QLabel#SecondaryText {{
+            color: {p.text_secondary};
+            font-size: 12px;
+        }}
+        QLabel#MutedText {{
+            color: {p.text_muted};
+            font-size: 11px;
+        }}
+        QLabel#UniBrandBadge {{
+            background-color: {p.accent_pink};
+            color: {p.accent_pink_fg};
+            border-radius: 4px;
+            padding: 3px 8px;
+            font-weight: bold;
+            font-size: 12px;
+        }}
+        QLabel#MintTag {{
+            background-color: {p.accent_green_soft};
+            color: {p.accent_green};
+            border: 1px solid {p.accent_green};
+            border-radius: 4px;
+            padding: 2px 7px;
+            font-weight: bold;
+            font-size: 11px;
+        }}
+        QLabel#PinkTag {{
+            background-color: {p.accent_pink_soft};
+            color: {p.accent_pink};
+            border: 1px solid {p.accent_pink};
+            border-radius: 4px;
+            padding: 2px 7px;
+            font-weight: bold;
+            font-size: 11px;
+        }}
+        QLineEdit, QSpinBox {{
+            background-color: {p.input_bg};
+            color: {p.text_primary};
+            border: 1px solid {p.border};
+            border-radius: 5px;
+            padding: 4px 8px;
+            selection-background-color: {p.accent_pink};
+            selection-color: #FFFFFF;
+        }}
+        QLineEdit:focus, QSpinBox:focus {{
+            border: 1px solid {p.accent_green};
+        }}
+        QPushButton {{
+            background-color: {p.card_bg};
+            color: {p.text_primary};
+            border: 1px solid {p.border};
+            border-radius: 6px;
+            padding: 5px 11px;
+            font-weight: bold;
+            font-size: 12px;
+        }}
+        QPushButton:hover {{
+            background-color: {p.card_hover_bg};
+            border-color: {p.accent_green};
+        }}
+        QPushButton#BtnMint {{
+            background-color: {p.accent_green};
+            color: {p.accent_green_fg};
+            border: 1px solid {p.accent_green};
+        }}
+        QPushButton#BtnMint:hover {{
+            background-color: {p.accent_pink};
+            color: {p.accent_pink_fg};
+            border-color: {p.accent_pink};
+        }}
+        QPushButton#BtnPink {{
+            background-color: {p.accent_pink};
+            color: {p.accent_pink_fg};
+            border: 1px solid {p.accent_pink};
+        }}
+        QPushButton#BtnPink:hover {{
+            background-color: {p.accent_green};
+            color: {p.accent_green_fg};
+            border-color: {p.accent_green};
+        }}
+        QPushButton#BtnMintSoft {{
+            background-color: {p.accent_green_soft};
+            color: {p.accent_green};
+            border: 1px solid {p.accent_green};
+        }}
+        QPushButton#BtnPinkSoft {{
+            background-color: {p.accent_pink_soft};
+            color: {p.accent_pink};
+            border: 1px solid {p.accent_pink};
+        }}
+        QCheckBox {{
+            color: {p.text_primary};
+            spacing: 6px;
+            font-size: 12px;
+            font-weight: bold;
+        }}
+        QCheckBox::indicator {{
+            width: 15px;
+            height: 15px;
+            border: 1px solid {p.border};
+            border-radius: 3px;
+            background-color: {p.input_bg};
+        }}
+        QCheckBox::indicator:checked {{
+            background-color: {p.accent_green};
+            border-color: {p.accent_green};
+        }}
+        QSlider::groove:horizontal {{
+            border: none;
+            height: 6px;
+            background-color: {p.border};
+            border-radius: 3px;
+        }}
+        QSlider::sub-page:horizontal {{
+            background-color: {p.accent_green};
+            border-radius: 3px;
+        }}
+        QSlider::handle:horizontal {{
+            background-color: {p.accent_pink};
+            border: 2px solid {p.panel_bg};
+            width: 14px;
+            margin: -5px 0;
+            border-radius: 7px;
+        }}
+        QProgressBar {{
+            background-color: {p.input_bg};
+            border: 1px solid {p.border};
+            border-radius: 4px;
+            text-align: center;
+            color: {p.text_primary};
+            font-size: 11px;
+            font-weight: bold;
+        }}
+        QProgressBar::chunk {{
+            background-color: {p.accent_green};
+            border-radius: 3px;
+        }}
+        QScrollArea, QWidget#ScrollContainer, QWidget#TabPage {{
+            border: none;
+            background-color: {p.panel_bg};
+        }}
+        QLabel#PoseThumbBox {{
+            background-color: {p.window_bg};
+            border: 1px solid {p.border};
+            border-radius: 6px;
+        }}
+        QLabel#StageViewportBox {{
+            background-color: {p.window_bg};
+            border: 1px solid {p.border};
+            border-radius: 8px;
+        }}
+        QScrollBar:vertical {{
+            background: {p.panel_bg};
+            width: 8px;
+            margin: 0px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {p.border};
+            min-height: 24px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: {p.accent_pink};
+        }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+            height: 0px;
+        }}
+        QTabWidget::pane {{
+            border: 1px solid {p.border};
+            border-radius: 6px;
+            background-color: {p.panel_bg};
+            top: -1px;
+        }}
+        QTabBar::tab {{
+            background-color: {p.card_bg};
+            color: {p.text_secondary};
+            border: 1px solid {p.border};
+            padding: 6px 12px;
+            margin-right: 4px;
+            border-top-left-radius: 6px;
+            border-top-right-radius: 6px;
+            font-weight: bold;
+            font-size: 12px;
+        }}
+        QTabBar::tab:selected {{
+            background-color: {p.panel_bg};
+            color: {p.accent_green};
+            border-bottom: 2px solid {p.accent_pink};
+        }}
+        QTableWidget {{
+            background-color: {p.panel_bg};
+            alternate-background-color: {p.card_bg};
+            color: {p.text_primary};
+            border: 1px solid {p.border};
+            border-radius: 6px;
+            gridline-color: {p.divider};
+            selection-background-color: {p.accent_pink_soft};
+            selection-color: {p.accent_pink};
+            font-size: 12px;
+        }}
+        QHeaderView::section {{
+            background-color: {p.card_bg};
+            color: {p.text_secondary};
+            border: none;
+            border-bottom: 1px solid {p.border};
+            padding: 5px 6px;
+            font-weight: bold;
+            font-size: 11px;
+        }}
+        QSplitter::handle:horizontal {{
+            background-color: {p.window_bg};
+            width: 8px;
+        }}
+        QSplitter::handle:vertical {{
+            background-color: {p.border};
+            height: 6px;
+            border-radius: 3px;
+        }}
+        QSplitter::handle:vertical:hover {{
+            background-color: {p.accent_pink};
+        }}
+    """
 
 
 # ==============================================================================
-# 9. TRUE RGBA GRADIENT CARD & FOLDER COVER GENERATORS (ZERO BLACK CORNERS!)
+# 9. FLAT SQUARE FOLDER COVER GENERATOR & PIL/QPIXMAP THUMBNAIL ENGINE
 # ==============================================================================
 
 def _in_rounded_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: float, r: float) -> bool:
@@ -2490,439 +3179,43 @@ def _hex_to_rgb(hex_str: str) -> Tuple[int, int, int]:
 
 def build_folder_cover_ppm_bytes(
     width: int = 88,
-    height: int = 58,
+    height: int = 88,
     is_all_bucket: bool = False,
     is_dark: bool = False,
     card_bg_rgb: Optional[Tuple[int, int, int]] = None,
 ) -> bytes:
     """
-    Pure-Python (zero external dependency) generator for the 3D Dimensional Layering
-    Folder Image (`資料夾圖片`) in binary PPM (`P6`) format.
-    Uses `card_bg_rgb` outside the rounded border so the 4 corners NEVER show dark/black spikes!
+    Pure-Python generator for the Flat CHUNITHM Uni Folder Icon (1:1 square `88x88`) in binary PPM (`P6`) format.
+    Uses Uni Mint Green `(0, 229, 163)` and Uni Rose Pink `(255, 77, 141)` on a flat dark or white surface.
     """
     out = bytearray(f"P6\n{width} {height}\n255\n".encode("ascii"))
+    outer_rgb = card_bg_rgb if card_bg_rgb is not None else ((18, 21, 30) if is_dark else (255, 255, 255))
+    bg_rgb = (24, 28, 40) if is_dark else (244, 246, 250)
 
-    outer_rgb = card_bg_rgb if card_bg_rgb is not None else ((17, 24, 39) if is_dark else (255, 255, 255))
+    mint_col = (0, 229, 163) if is_dark else (0, 196, 140)
+    pink_col = (255, 77, 141) if is_dark else (244, 63, 122)
 
-    if is_all_bucket:
-        back_col = (99, 102, 241)     # indigo-500
-        front_top = (59, 130, 246)    # blue-500
-        front_bot = (124, 58, 237)    # violet-600
-        rim_col = (199, 210, 254)     # indigo-200
-        badge_col = (255, 255, 255)
-    else:
-        back_col = (236, 72, 153)     # pink-500
-        front_top = (139, 92, 246)    # violet-500
-        front_bot = (79, 70, 229)     # indigo-600
-        rim_col = (221, 214, 254)     # violet-200
-        badge_col = (255, 255, 255)
+    back_col = mint_col if is_all_bucket else pink_col
+    front_col = pink_col if is_all_bucket else mint_col
 
-    fx0, fy0, fx1, fy1 = width * 0.16, height * 0.24, width * 0.84, height * 0.84
-    tab_x0, tab_y0, tab_x1, tab_y1 = width * 0.16, height * 0.15, width * 0.44, height * 0.28
-    flap_y0 = height * 0.36
-
-    sheet2_x0, sheet2_y0, sheet2_x1, sheet2_y1 = width * 0.26, height * 0.20, width * 0.78, height * 0.42
-    sheet1_x0, sheet1_y0, sheet1_x1, sheet1_y1 = width * 0.22, height * 0.25, width * 0.74, height * 0.44
+    fx0, fy0, fx1, fy1 = width * 0.16, height * 0.26, width * 0.84, height * 0.82
+    tab_x0, tab_y0, tab_x1, tab_y1 = width * 0.16, height * 0.17, width * 0.46, height * 0.30
+    flap_y0 = height * 0.38
 
     for y in range(height):
-        v_grad = y / max(1, height - 1)
-        if is_dark:
-            bg_r = int(30 - 6 * v_grad)
-            bg_g = int(41 - 8 * v_grad)
-            bg_b = int(59 - 10 * v_grad)
-        else:
-            bg_r = int(248 - 8 * v_grad)
-            bg_g = int(250 - 8 * v_grad)
-            bg_b = int(252 - 5 * v_grad)
-
         for x in range(width):
-            # Clip outer corners to `outer_rgb` so corners are never black!
-            if not _in_rounded_rect(x, y, 0, 0, width - 1, height - 1, 10.0):
+            if not _in_rounded_rect(x, y, 0, 0, width - 1, height - 1, 8.0):
                 out.extend(outer_rgb)
                 continue
-
-            r, g, b = bg_r, bg_g, bg_b
-
-            if _in_rounded_rect(x, y, fx0 + 3, fy0 + 4, fx1 + 3, fy1 + 4, 6.0):
-                r, g, b = (236, 72, 153) if not is_all_bucket else (99, 102, 241)
-
+            r, g, b = bg_rgb
             if _in_rounded_rect(x, y, fx0, fy0, fx1, fy1, 5.0) or _in_rounded_rect(x, y, tab_x0, tab_y0, tab_x1, tab_y1, 4.0):
                 r, g, b = back_col
-
-            if _in_rounded_rect(x, y, sheet2_x0, sheet2_y0, sheet2_x1, sheet2_y1, 3.0):
-                r, g, b = (226, 232, 240)
-
-            if _in_rounded_rect(x, y, sheet1_x0, sheet1_y0, sheet1_x1, sheet1_y1, 3.0):
-                r, g, b = (255, 255, 255)
-
             if _in_rounded_rect(x, y, fx0, flap_y0, fx1, fy1, 5.0):
-                t_flap = ((x - fx0) / max(1.0, fy1 - flap_y0) + (y - flap_y0) / max(1.0, fy1 - flap_y0)) * 0.5
-                t_flap = max(0.0, min(1.0, t_flap))
-                r = int(front_top[0] * (1.0 - t_flap) + front_bot[0] * t_flap)
-                g = int(front_top[1] * (1.0 - t_flap) + front_bot[1] * t_flap)
-                b = int(front_top[2] * (1.0 - t_flap) + front_bot[2] * t_flap)
-
-                if flap_y0 <= y <= flap_y0 + 1.5:
-                    r, g, b = rim_col
-
-                cx, cy = width * 0.50, (flap_y0 + fy1) * 0.52
-                if abs(x - cx) <= 10 and abs(y - cy) <= 5:
-                    if abs(abs(x - cx) - 10) <= 1 or abs(abs(y - cy) - 5) <= 1:
-                        r, g, b = badge_col
-
+                r, g, b = front_col
             out.extend((r, g, b))
-
     return bytes(out)
 
 
-class CoverThumbnailEngine:
-    """
-    Renders true **RGBA transparent-corner** rounded thumbnails and multi-layer gradient cards
-    so overlapping rounded cards NEVER exhibit black/dark rectangular corner spikes!
-    """
-
-    def __init__(self, thumb_width: int = 88, thumb_height: int = 58):
-        self.thumb_width = thumb_width
-        self.thumb_height = thumb_height
-        self._photo_cache: Dict[str, "tk.PhotoImage"] = {}
-        self._gradient_cache: Dict[str, "tk.PhotoImage"] = {}
-
-    def clear_cache(self) -> None:
-        self._photo_cache.clear()
-        self._gradient_cache.clear()
-
-    def _make_diagonal_gradient_rgb(
-        self,
-        width: int,
-        height: int,
-        c_start: Tuple[int, int, int],
-        c_end: Tuple[int, int, int],
-    ) -> "Image.Image":
-        gw, gh = 32, 32
-        grad = Image.new("RGB", (gw, gh))
-        g_px = []
-        for gy in range(gh):
-            for gx in range(gw):
-                t = (gx / (gw - 1) * 0.65) + (gy / (gh - 1) * 0.35)
-                r = int(c_start[0] * (1.0 - t) + c_end[0] * t)
-                g = int(c_start[1] * (1.0 - t) + c_end[1] * t)
-                b = int(c_start[2] * (1.0 - t) + c_end[2] * t)
-                g_px.append((r, g, b))
-        grad.putdata(g_px)
-        return grad.resize((max(1, width), max(1, height)), Image.Resampling.BICUBIC)
-
-    def _make_rounded_alpha_mask(self, width: int, height: int, radius: int, alpha: float = 1.0) -> "Image.Image":
-        """Generates a 2x-supersampled anti-aliased rounded rectangle alpha mask with `0` at corners."""
-        w2, h2 = max(2, width * 2), max(2, height * 2)
-        r2 = min(radius * 2, w2 // 2, h2 // 2)
-        fill_val = max(0, min(255, int(round(255 * alpha))))
-        mask = Image.new("L", (w2, h2), 0)
-        mdraw = ImageDraw.Draw(mask)
-        mdraw.rounded_rectangle((0, 0, w2 - 1, h2 - 1), radius=r2, fill=fill_val)
-        return mask.resize((max(1, width), max(1, height)), Image.Resampling.LANCZOS)
-
-    def get_gradient_card_photo(
-        self,
-        width: int,
-        height: int,
-        c_start: Tuple[int, int, int],
-        c_end: Tuple[int, int, int],
-        bg_rgb: Tuple[int, int, int],
-        radius: int = 16,
-        alpha: float = 1.0,
-    ) -> Optional["tk.PhotoImage"]:
-        """
-        Renders a diagonal gradient rounded card (`RGBA` with transparent corners!)
-        so stacking multiple cards never paints dark/black corner triangles over lower layers!
-        """
-        if not HAS_TK or not HAS_PIL or not HAS_IMAGETK or width <= 4 or height <= 4:
-            return None
-
-        key = f"grad_rgba::{width}x{height}::{c_start}::{c_end}::r{radius}::a{alpha:.2f}"
-        if key in self._gradient_cache:
-            return self._gradient_cache[key]
-
-        try:
-            grad_rgb = self._make_diagonal_gradient_rgb(width, height, c_start, c_end)
-            mask = self._make_rounded_alpha_mask(width, height, radius, alpha=alpha)
-            rgba = grad_rgb.convert("RGBA")
-            rgba.putalpha(mask)
-
-            photo = ImageTk.PhotoImage(rgba)
-            if len(self._gradient_cache) > 90:
-                self._gradient_cache.clear()
-            self._gradient_cache[key] = photo
-            return photo
-        except Exception:
-            return None
-
-    def get_floating_console_photo(
-        self,
-        width: int,
-        height: int,
-        c_start: Tuple[int, int, int],
-        c_end: Tuple[int, int, int],
-        radius: int = 24,
-    ) -> Optional["tk.PhotoImage"]:
-        """
-        Renders the bottom "Floating Elements" Dark Slate Console (`from-slate-900 to-slate-800 rounded-3xl`)
-        with the ambient blue/purple glowing orbs clipped INSIDE the rounded-3xl RGBA mask so nothing ever
-        spills outside the rounded corners!
-        """
-        if not HAS_TK or not HAS_PIL or not HAS_IMAGETK or width <= 10 or height <= 10:
-            return None
-
-        key = f"floating_console::{width}x{height}::{c_start}::{c_end}::r{radius}"
-        if key in self._gradient_cache:
-            return self._gradient_cache[key]
-
-        try:
-            grad_rgb = self._make_diagonal_gradient_rgb(width, height, c_start, c_end).convert("RGBA")
-
-            # Draw soft ambient blue/purple glow orbs on an overlay and blur inside the image
-            glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-            gdraw = ImageDraw.Draw(glow)
-            gdraw.ellipse((width - 240, -30, width - 50, 130), fill=(59, 130, 246, 48))
-            gdraw.ellipse((20, height - 110, 180, height + 30), fill=(168, 85, 247, 45))
-            glow = glow.filter(ImageFilter.GaussianBlur(radius=18))
-
-            composited = Image.alpha_composite(grad_rgb, glow)
-            mask = self._make_rounded_alpha_mask(width, height, radius, alpha=1.0)
-            composited.putalpha(mask)
-
-            photo = ImageTk.PhotoImage(composited)
-            self._gradient_cache[key] = photo
-            return photo
-        except Exception:
-            return None
-
-    def get_category_photo(
-        self,
-        cat_info: CategoryInfo,
-        is_dark: bool = False,
-        card_bg_hex: Optional[str] = None,
-    ) -> Optional["tk.PhotoImage"]:
-        if not HAS_TK:
-            return None
-
-        bg_tag = card_bg_hex or ("dark" if is_dark else "light")
-        if cat_info.has_custom_cover and cat_info.cover_path:
-            mtime = 0.0
-            try:
-                mtime = os.path.getmtime(cat_info.cover_path)
-            except OSError:
-                pass
-            cache_key = f"cover_rgba::{cat_info.cover_path}::{mtime}::{bg_tag}::{self.thumb_width}x{self.thumb_height}"
-            if cache_key in self._photo_cache:
-                return self._photo_cache[cache_key]
-
-            photo = self._load_custom_cover_photo(cat_info.cover_path, is_dark=is_dark)
-            if photo is not None:
-                self._photo_cache[cache_key] = photo
-                return photo
-
-        fallback_key = (
-            f"folder_rgba::{'all' if cat_info.is_all_bucket else 'cat'}::"
-            f"{bg_tag}::{self.thumb_width}x{self.thumb_height}"
-        )
-        if fallback_key not in self._photo_cache:
-            card_rgb = _hex_to_rgb(card_bg_hex) if card_bg_hex else None
-            self._photo_cache[fallback_key] = self._build_folder_default_photo(
-                cat_info.is_all_bucket, is_dark=is_dark, card_bg_rgb=card_rgb
-            )
-        return self._photo_cache[fallback_key]
-
-    def render_custom_cover_rgba_with_disk_cache(
-        self, cover_path: str, is_dark: bool = False
-    ) -> Tuple[Optional["Image.Image"], Optional[str]]:
-        """
-        Loads or generates the 88x58 RGBA rounded thumbnail for `cover.jpg` and persists it
-        to `<AvaterPose>/.minito_cache/thumbs/thumb_<sha1>.png` so subsequent startups skip
-        decoding and Lanczos-resizing large `cover.jpg` files!
-        """
-        w, h = self.thumb_width, self.thumb_height
-        thumb_cache_path = GLOBAL_CACHE_MANAGER.get_cover_thumb_cache_filepath(cover_path, w, h, is_dark)
-
-        if HAS_PIL:
-            if thumb_cache_path and os.path.isfile(thumb_cache_path):
-                try:
-                    with Image.open(thumb_cache_path) as cached_im:
-                        return cached_im.convert("RGBA").copy(), thumb_cache_path
-                except Exception:
-                    pass
-
-            border_col = (71, 85, 105, 255) if is_dark else (203, 213, 225, 255)
-            try:
-                with Image.open(cover_path) as img:
-                    fitted = ImageOps.fit(img.convert("RGBA"), (w, h), method=Image.Resampling.LANCZOS)
-                    mask = self._make_rounded_alpha_mask(w, h, radius=10, alpha=1.0)
-                    fitted.putalpha(mask)
-
-                    overlay = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
-                    odraw = ImageDraw.Draw(overlay)
-                    odraw.rounded_rectangle((1, 1, w * 2 - 2, h * 2 - 2), radius=20, outline=border_col, width=2)
-                    overlay = overlay.resize((w, h), Image.Resampling.LANCZOS)
-                    final_rgba = Image.alpha_composite(fitted, overlay)
-
-                    if thumb_cache_path:
-                        try:
-                            tmp_png = f"{thumb_cache_path}.tmp.{threading.get_ident()}"
-                            final_rgba.save(tmp_png, format="PNG")
-                            os.replace(tmp_png, thumb_cache_path)
-                        except OSError:
-                            pass
-                    return final_rgba, thumb_cache_path
-            except Exception:
-                pass
-        return None, thumb_cache_path
-
-    def _load_custom_cover_photo(self, cover_path: str, is_dark: bool = False) -> Optional["tk.PhotoImage"]:
-        w, h = self.thumb_width, self.thumb_height
-        final_rgba, thumb_cache_path = self.render_custom_cover_rgba_with_disk_cache(cover_path, is_dark=is_dark)
-        if final_rgba is not None and HAS_IMAGETK:
-            try:
-                return ImageTk.PhotoImage(final_rgba)
-            except Exception:
-                pass
-        if thumb_cache_path and os.path.isfile(thumb_cache_path):
-            try:
-                return tk.PhotoImage(file=thumb_cache_path)
-            except Exception:
-                pass
-
-        try:
-            raw_photo = tk.PhotoImage(file=cover_path)
-            pw, ph = raw_photo.width(), raw_photo.height()
-            if pw > w and ph > h:
-                raw_photo = raw_photo.subsample(max(1, pw // w), max(1, ph // h))
-            return raw_photo
-        except Exception:
-            pass
-
-        png_bytes = self._convert_jpeg_via_os_native(cover_path, w, h)
-        if png_bytes:
-            try:
-                b64_data = base64.b64encode(png_bytes).decode("ascii")
-                return tk.PhotoImage(data=b64_data)
-            except Exception:
-                pass
-
-        return None
-
-    def _convert_jpeg_via_os_native(self, filepath: str, w: int, h: int) -> Optional[bytes]:
-        try:
-            if sys.platform.startswith("win"):
-                ps_script = (
-                    "Add-Type -AssemblyName System.Drawing; "
-                    f"$img = [System.Drawing.Image]::FromFile({ json.dumps(filepath) }); "
-                    f"$bmp = New-Object System.Drawing.Bitmap({w}, {h}); "
-                    "$g = [System.Drawing.Graphics]::FromImage($bmp); "
-                    "$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; "
-                    f"$g.DrawImage($img, 0, 0, {w}, {h}); "
-                    "$ms = New-Object System.IO.MemoryStream; "
-                    "$bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); "
-                    "$g.Dispose(); $bmp.Dispose(); $img.Dispose(); "
-                    "[Convert]::ToBase64String($ms.ToArray())"
-                )
-                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                res = subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=4.0,
-                    creationflags=creation_flags,
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    return base64.b64decode(res.stdout.strip())
-            elif shutil.which("ffmpeg"):
-                res = subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-v", "error", "-i", filepath,
-                        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
-                        "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"
-                    ],
-                    capture_output=True,
-                    timeout=4.0,
-                )
-                if res.returncode == 0 and res.stdout:
-                    return res.stdout
-        except Exception:
-            pass
-        return None
-
-    def _build_folder_default_photo(
-        self,
-        is_all_bucket: bool = False,
-        is_dark: bool = False,
-        card_bg_rgb: Optional[Tuple[int, int, int]] = None,
-    ) -> "tk.PhotoImage":
-        w, h = self.thumb_width, self.thumb_height
-        if HAS_PIL and HAS_IMAGETK:
-            try:
-                scale = 2
-                sw, sh = w * scale, h * scale
-                # Start with 100% transparent RGBA so outer corners never show black spikes!
-                img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-                draw = ImageDraw.Draw(img)
-
-                bg_fill = (30, 41, 59, 255) if is_dark else (248, 250, 252, 255)
-                border_col = (71, 85, 105, 255) if is_dark else (226, 232, 240, 255)
-                draw.rounded_rectangle((1, 1, sw - 2, sh - 2), radius=20, fill=bg_fill, outline=border_col, width=2)
-
-                fx0, fy0, fx1, fy1 = int(sw * 0.16), int(sh * 0.24), int(sw * 0.84), int(sh * 0.84)
-
-                offset_col = (99, 102, 241, 255) if is_all_bucket else (236, 72, 153, 255)
-                draw.rounded_rectangle((fx0 + 6, fy0 + 6, fx1 + 6, fy1 + 6), radius=12, fill=offset_col)
-
-                back_fill = (79, 70, 229, 255) if is_all_bucket else (219, 39, 119, 255)
-                front_fill = (59, 130, 246, 255) if is_all_bucket else (124, 58, 237, 255)
-                accent_rim = (199, 210, 254, 255) if is_all_bucket else (244, 114, 182, 255)
-
-                draw.rounded_rectangle(
-                    (fx0, int(sh * 0.14), int(sw * 0.46), int(sh * 0.32)),
-                    radius=8,
-                    fill=back_fill,
-                )
-                draw.rounded_rectangle((fx0, fy0, fx1, fy1), radius=10, fill=back_fill)
-
-                draw.rounded_rectangle(
-                    (int(sw * 0.26), int(sh * 0.19), int(sw * 0.78), int(sh * 0.45)),
-                    radius=6,
-                    fill=(226, 232, 240, 255),
-                )
-                draw.rounded_rectangle(
-                    (int(sw * 0.21), int(sh * 0.25), int(sw * 0.73), int(sh * 0.48)),
-                    radius=6,
-                    fill=(255, 255, 255, 255),
-                )
-
-                flap_y0 = int(sh * 0.37)
-                draw.rounded_rectangle((fx0, flap_y0, fx1, fy1), radius=10, fill=front_fill)
-                draw.line([(fx0 + 8, flap_y0 + 2), (fx1 - 8, flap_y0 + 2)], fill=accent_rim, width=3)
-
-                cx, cy = sw // 2, (flap_y0 + fy1) // 2
-                draw.rounded_rectangle(
-                    (cx - 16, cy - 7, cx + 16, cy + 7),
-                    radius=5,
-                    outline=(255, 255, 255, 255),
-                    width=2,
-                )
-
-                img_small = img.resize((w, h), Image.Resampling.LANCZOS)
-                return ImageTk.PhotoImage(img_small)
-            except Exception:
-                pass
-
-        ppm_bytes = build_folder_cover_ppm_bytes(
-            w, h, is_all_bucket=is_all_bucket, is_dark=is_dark, card_bg_rgb=card_bg_rgb
-        )
-        return tk.PhotoImage(data=ppm_bytes)
-
-
-# ==============================================================================
-# 10. EXACT TRIGONOMETRIC ROUNDED RECTANGLES (NO SPLINE SPIKE BUGS!)
-# ==============================================================================
 
 def _build_rounded_rect_arc_points(
     x1: float,
@@ -2932,20 +3225,10 @@ def _build_rounded_rect_arc_points(
     radius: float,
     arc_steps: int = 8,
 ) -> List[float]:
-    """
-    Computes exact circular arc vertices for all 4 corners of a rounded rectangle.
-    Unlike `create_polygon(..., smooth=True)`, `smooth=False` with true circular arc
-    vertices never produces Windows GDI spline miter spikes or dark corner artifacts!
-    """
     r = max(0.0, min(radius, (x2 - x1) * 0.5, (y2 - y1) * 0.5))
     if r < 0.5:
         return [x1, y1, x2, y1, x2, y2, x1, y2]
-
     pts: List[float] = []
-    # Top-right: -90° -> 0°
-    # Bottom-right: 0° -> 90°
-    # Bottom-left: 90° -> 180°
-    # Top-left: 180° -> 270°
     corners = [
         (x2 - r, y1 + r, -math.pi * 0.5, 0.0),
         (x2 - r, y2 - r, 0.0, math.pi * 0.5),
@@ -2960,143 +3243,24 @@ def _build_rounded_rect_arc_points(
     return pts
 
 
-def draw_rounded_rect(
-    canvas: "tk.Canvas",
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-    radius: float = 16.0,
-    **kwargs,
-) -> int:
-    kwargs.pop("smooth", None)
-    kwargs.setdefault("joinstyle", "round")
-    pts = _build_rounded_rect_arc_points(x1, y1, x2, y2, radius, arc_steps=8)
-    return canvas.create_polygon(pts, smooth=False, **kwargs)
-
-
-def draw_offset_gradient_feature_card(
-    canvas: "tk.Canvas",
-    cover_engine: CoverThumbnailEngine,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-    grad_start: Tuple[int, int, int],
-    grad_end: Tuple[int, int, int],
-    grad_fallback_hex: str,
-    card_bg: str,
-    card_border: str,
-    page_bg_rgb: Tuple[int, int, int],
-    offset_px: float = 6.0,
-    radius: float = 18.0,
-    border_width: int = 1,
-) -> None:
-    w = int(max(10, x2 - x1))
-    h = int(max(10, y2 - y1))
-
-    # 1. Offset Gradient Backing Layer (`RGBA` with transparent corners!)
-    grad_photo = cover_engine.get_gradient_card_photo(
-        w, h, grad_start, grad_end, page_bg_rgb, radius=int(radius), alpha=1.0
-    )
-    if grad_photo is not None:
-        canvas.create_image(x1 + offset_px, y1 + offset_px, image=grad_photo, anchor="nw")
-    else:
-        draw_rounded_rect(
-            canvas,
-            x1 + offset_px,
-            y1 + offset_px,
-            x2 + offset_px,
-            y2 + offset_px,
-            radius=radius,
-            fill=grad_fallback_hex,
-            outline="",
-        )
-
-    # 2. Foreground Crisp Card (`smooth=False` exact trigonometric arc rounded rectangle!)
-    draw_rounded_rect(
-        canvas,
-        x1,
-        y1,
-        x2,
-        y2,
-        radius=radius,
-        fill=card_bg,
-        outline=card_border,
-        width=border_width,
-    )
-
-
-def draw_pill_badge(
-    canvas: "tk.Canvas",
-    x: float,
-    y: float,
-    text: str,
-    bg: str = "#F1F5F9",
-    fg: str = "#475569",
-    border: str = "#E2E8F0",
-    font_size: int = 9,
-    pad_x: int = 9,
-    pad_y: int = 4,
-    anchor: str = "nw",
-    tags: Tuple[str, ...] = (),
-) -> Tuple[int, int, float, float]:
-    """
-    Draws a rounded pill badge using `UI_FONT` (native Traditional Chinese font, minimum 9pt)
-    so CJK text inside badges never squishes together!
-    """
-    effective_size = max(9, int(font_size))
-    tid = canvas.create_text(
-        0, 0, text=text, font=(UI_FONT, effective_size, "bold"), fill=fg, anchor="nw", tags=tags
-    )
-    bbox = canvas.bbox(tid)
-    tw = (bbox[2] - bbox[0]) if bbox else len(text) * 9
-    th = (bbox[3] - bbox[1]) if bbox else 15
-    bw = tw + pad_x * 2
-    bh = th + pad_y * 2
-
-    if anchor == "ne":
-        rx1, ry1 = x - bw, y
-    elif anchor == "center":
-        rx1, ry1 = x - bw * 0.5, y - bh * 0.5
-    else:
-        rx1, ry1 = x, y
-
-    rx2, ry2 = rx1 + bw, ry1 + bh
-    rid = draw_rounded_rect(
-        canvas, rx1, ry1, rx2, ry2, radius=bh * 0.5, fill=bg, outline=border, width=1, tags=tags
-    )
-    canvas.coords(tid, rx1 + pad_x, ry1 + pad_y)
-    canvas.tag_raise(tid, rid)
-    return rid, tid, bw, bh
-
-
 def compute_floating_glass_bar_layout(
     gx1: float,
     gy1: float,
     gx2: float,
     gy2: float,
 ) -> Dict[str, object]:
-    """
-    Computes strictly non-overlapping coordinates inside the right-hand Frosted Glass Card
-    of the Floating Console so the `Menu Height` badge NEVER overlaps `CH90..CH93` angle/height text!
-    Returns a dictionary of coordinates verified by unit tests.
-    """
+    """Computes non-overlapping layout coordinates for CH90..CH93 telemetry bars vs Menu Height badge."""
     badge_w = 104.0
     badge_h = 56.0
     badge_x2 = gx2 - 12.0
     badge_x1 = badge_x2 - badge_w
     badge_y2 = gy2 - 12.0
     badge_y1 = badge_y2 - badge_h
-
-    # Reserve at least 14px horizontal clearance to the left of `badge_x1` for CH90..93 values!
     value_right_x = badge_x1 - 14.0
     value_col_width = 58.0
     bar_x1 = gx1 + 104.0
     bar_x2 = max(bar_x1 + 54.0, value_right_x - value_col_width - 8.0)
-
     row_ys = [gy1 + 36.0 + idx * 23.0 for idx in range(4)]
-
     return {
         "bar_x1": bar_x1,
         "bar_x2": bar_x2,
@@ -3106,26 +3270,1079 @@ def compute_floating_glass_bar_layout(
     }
 
 
+class CoverThumbnailEngine:
+    """
+    Loads original 1:1 square `cover.jpg` thumbnails (or flat Uni Mint/Pink folder icons)
+    and caches both `PIL.Image` and PyQt `QPixmap` objects.
+    """
+
+    def __init__(self, thumb_width: int = 72, thumb_height: int = 72):
+        self.thumb_width = thumb_width
+        self.thumb_height = thumb_height
+        self._pil_cache: Dict[str, "Image.Image"] = {}
+        self._pixmap_cache: Dict[str, object] = {}
+
+    def clear_cache(self) -> None:
+        self._pil_cache.clear()
+        self._pixmap_cache.clear()
+
+    def _make_rounded_alpha_mask(self, width: int, height: int, radius: int = 8, alpha: float = 1.0) -> "Image.Image":
+        w2, h2 = max(2, width * 2), max(2, height * 2)
+        r2 = min(radius * 2, w2 // 2, h2 // 2)
+        fill_val = max(0, min(255, int(round(255 * alpha))))
+        mask = Image.new("L", (w2, h2), 0)
+        mdraw = ImageDraw.Draw(mask)
+        mdraw.rounded_rectangle((0, 0, w2 - 1, h2 - 1), radius=r2, fill=fill_val)
+        return mask.resize((max(1, width), max(1, height)), Image.Resampling.LANCZOS)
+
+    def render_custom_cover_rgba_with_disk_cache(
+        self, cover_path: str, is_dark: bool = False
+    ) -> Tuple[Optional["Image.Image"], Optional[str]]:
+        w, h = self.thumb_width, self.thumb_height
+        thumb_cache_path = GLOBAL_CACHE_MANAGER.get_cover_thumb_cache_filepath(cover_path, w, h, is_dark)
+        if not HAS_PIL:
+            return None, thumb_cache_path
+
+        db_key = os.path.basename(thumb_cache_path) if thumb_cache_path else ""
+        if db_key and HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            db_blob = pose_thumb.GLOBAL_POSE_DB.get_cover_thumbnail_blob(db_key, hint_path=cover_path)
+            if db_blob:
+                try:
+                    with Image.open(io.BytesIO(db_blob)) as cached_im:
+                        return cached_im.convert("RGBA").copy(), thumb_cache_path
+                except Exception:
+                    pass
+
+        if thumb_cache_path and os.path.isfile(thumb_cache_path):
+            try:
+                with open(thumb_cache_path, "rb") as cf:
+                    raw_b = cf.read()
+                with Image.open(io.BytesIO(raw_b)) as cached_im:
+                    loaded = cached_im.convert("RGBA").copy()
+                if db_key and HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                    pose_thumb.GLOBAL_POSE_DB.put_cover_thumbnail_blob(db_key, cover_path, 0, w, h, is_dark, raw_b)
+                return loaded, thumb_cache_path
+            except Exception:
+                pass
+
+        try:
+            with Image.open(cover_path) as img:
+                src_rgba = img.convert("RGBA")
+                if w == h:
+                    final_rgba = src_rgba.resize((w, h), Image.Resampling.LANCZOS)
+                else:
+                    final_rgba = ImageOps.fit(src_rgba, (w, h), method=Image.Resampling.LANCZOS)
+                mask = self._make_rounded_alpha_mask(w, h, radius=8)
+                final_rgba.putalpha(mask)
+
+                bio = io.BytesIO()
+                final_rgba.save(bio, format="PNG")
+                png_bytes = bio.getvalue()
+                if db_key and HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                    pose_thumb.GLOBAL_POSE_DB.put_cover_thumbnail_blob(db_key, cover_path, 0, w, h, is_dark, png_bytes)
+                if thumb_cache_path:
+                    try:
+                        tmp_png = f"{thumb_cache_path}.tmp.{threading.get_ident()}"
+                        with open(tmp_png, "wb") as tf:
+                            tf.write(png_bytes)
+                        os.replace(tmp_png, thumb_cache_path)
+                    except OSError:
+                        pass
+                return final_rgba, thumb_cache_path
+        except Exception:
+            return None, thumb_cache_path
+
+    def build_flat_uni_folder_pil(self, is_all_bucket: bool = False, is_dark: bool = True) -> Optional["Image.Image"]:
+        if not HAS_PIL:
+            return None
+        w, h = self.thumb_width, self.thumb_height
+        sw, sh = w * 2, h * 2
+        bg_col = (18, 21, 30, 255) if is_dark else (244, 246, 250, 255)
+        border_col = (37, 43, 59, 255) if is_dark else (226, 232, 240, 255)
+        mint_col = (0, 229, 163, 255) if is_dark else (0, 196, 140, 255)
+        pink_col = (255, 77, 141, 255) if is_dark else (244, 63, 122, 255)
+
+        img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle((1, 1, sw - 2, sh - 2), radius=16, fill=bg_col, outline=border_col, width=2)
+
+        fx0, fy0, fx1, fy1 = int(sw * 0.18), int(sh * 0.28), int(sw * 0.82), int(sh * 0.80)
+        back_c = mint_col if is_all_bucket else pink_col
+        front_c = pink_col if is_all_bucket else mint_col
+
+        draw.rounded_rectangle((fx0, int(sh * 0.18), int(sw * 0.48), int(sh * 0.34)), radius=6, fill=back_c)
+        draw.rounded_rectangle((fx0, fy0, fx1, fy1), radius=8, fill=back_c)
+        draw.rounded_rectangle((fx0, int(sh * 0.40), fx1, fy1), radius=8, fill=front_c)
+        return img.resize((w, h), Image.Resampling.LANCZOS)
+
+    def get_category_pil_image(
+        self,
+        cat_info: CategoryInfo,
+        is_dark: bool = True,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> Optional["Image.Image"]:
+        if not HAS_PIL:
+            return None
+        w = int(width or self.thumb_width)
+        h = int(height or self.thumb_height)
+        orig_w, orig_h = self.thumb_width, self.thumb_height
+        try:
+            self.thumb_width, self.thumb_height = w, h
+            if cat_info.has_custom_cover and cat_info.cover_path:
+                mtime = 0.0
+                try:
+                    mtime = os.path.getmtime(cat_info.cover_path)
+                except OSError:
+                    pass
+                key = f"cov_pil::{cat_info.cover_path}::{mtime}::{is_dark}::{w}x{h}"
+                if key in self._pil_cache:
+                    return self._pil_cache[key]
+                pil_im, _ = self.render_custom_cover_rgba_with_disk_cache(cat_info.cover_path, is_dark=is_dark)
+                if pil_im is not None:
+                    self._pil_cache[key] = pil_im
+                    return pil_im
+
+            fb_key = f"folder_pil::{'all' if cat_info.is_all_bucket else 'cat'}::{is_dark}::{w}x{h}"
+            if fb_key not in self._pil_cache:
+                fb_im = self.build_flat_uni_folder_pil(is_all_bucket=cat_info.is_all_bucket, is_dark=is_dark)
+                if fb_im is not None:
+                    self._pil_cache[fb_key] = fb_im
+            return self._pil_cache.get(fb_key)
+        finally:
+            self.thumb_width, self.thumb_height = orig_w, orig_h
+
+    def get_category_qpixmap(
+        self,
+        cat_info: CategoryInfo,
+        is_dark: bool = True,
+        width: int = 72,
+        height: int = 72,
+    ) -> Optional["QtGui.QPixmap"]:
+        if not HAS_QT or not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return None
+        pil_im = self.get_category_pil_image(cat_info, is_dark=is_dark, width=width, height=height)
+        if pil_im is None:
+            return None
+        return pose_thumb.pil_to_qpixmap(pil_im)
+
+
 # ==============================================================================
-# 11. STANDALONE GUI — #46 DIMENSIONAL LAYERING + AUTO OS DARK MODE
+# 10. PYQT FLAT WIDGETS & POSE FINE-TUNING STUDIO (`CHUNITHM Uni` Theme)
+# ==============================================================================
+
+TWEAK_TAB_SPECS: List[Tuple[str, List[Tuple[int, str, str, float]]]] = [
+    (
+        "👤 頭部與手腕核心微調",
+        [
+            (CH_HEAD_TURN, "頭部左右轉向 (Head Turn L/R)", "👤 頭部與頸部視線方向", 45.0),
+            (CH_HEAD_NOD, "頭部上下俯仰 (Head Nod Down/Up)", "👤 頭部與頸部視線方向", 40.0),
+            (CH_HEAD_TILT, "頭部左右歪頭 (Head Tilt L/R)", "👤 頭部與頸部視線方向", 40.0),
+            (CH_NECK_TURN, "頸部左右轉向 (Neck Turn L/R)", "👤 頭部與頸部視線方向", 35.0),
+            (CH_NECK_NOD, "頸部上下俯仰 (Neck Nod Down/Up)", "👤 頭部與頸部視線方向", 35.0),
+            (CH_NECK_TILT, "頸部左右歪斜 (Neck Tilt L/R)", "👤 頭部與頸部視線方向", 35.0),
+            (CH_L_WRIST_DOWN_UP, "左手腕上下彎曲 (L Hand Down-Up)", "✋ 左手腕 3 軸角度", 60.0),
+            (CH_L_WRIST_IN_OUT, "左手腕內外偏擺 (L Hand In-Out)", "✋ 左手腕 3 軸角度", 40.0),
+            (CH_L_FOREARM_TWIST, "左手腕/前臂翻轉 (L Forearm Twist)", "✋ 左手腕 3 軸角度", 90.0),
+            (CH_R_WRIST_DOWN_UP, "右手腕上下彎曲 (R Hand Down-Up)", "🤚 右手腕 3 軸角度", 60.0),
+            (CH_R_WRIST_IN_OUT, "右手腕內外偏擺 (R Hand In-Out)", "🤚 右手腕 3 軸角度", 40.0),
+            (CH_R_FOREARM_TWIST, "右手腕/前臂翻轉 (R Forearm Twist)", "🤚 右手腕 3 軸角度", 90.0),
+        ],
+    ),
+    (
+        "💪 手肘 / 肩膀 / 雙臂",
+        [
+            (CH_L_ELBOW_STRETCH, "左手肘彎曲伸展 (L Elbow Stretch)", "💪 左臂與手肘", 80.0),
+            (CH_L_ARM_DOWN_UP, "左大臂上下舉放 (L Arm Down-Up)", "💪 左臂與手肘", 90.0),
+            (CH_L_ARM_FRONT_BACK, "左大臂前後擺動 (L Arm Front-Back)", "💪 左臂與手肘", 90.0),
+            (CH_L_ARM_TWIST, "左大臂內外旋轉 (L Arm Twist)", "💪 左臂與手肘", 90.0),
+            (32, "左肩上下聳肩 (L Shoulder Down-Up)", "💪 左臂與手肘", 30.0),
+            (33, "左肩前後內縮 (L Shoulder Front-Back)", "💪 左臂與手肘", 30.0),
+            (CH_R_ELBOW_STRETCH, "右手肘彎曲伸展 (R Elbow Stretch)", "💪 右臂與手肘", 80.0),
+            (CH_R_ARM_DOWN_UP, "右大臂上下舉放 (R Arm Down-Up)", "💪 右臂與手肘", 90.0),
+            (CH_R_ARM_FRONT_BACK, "右大臂前後擺動 (R Arm Front-Back)", "💪 右臂與手肘", 90.0),
+            (CH_R_ARM_TWIST, "右大臂內外旋轉 (R Arm Twist)", "💪 右臂與手肘", 90.0),
+            (41, "右肩上下聳肩 (R Shoulder Down-Up)", "💪 右臂與手肘", 30.0),
+            (42, "右肩前後內縮 (R Shoulder Front-Back)", "💪 右臂與手肘", 30.0),
+        ],
+    ),
+    (
+        "🧍 胸腰軀幹 / 雙腿 / 根骨骼",
+        [
+            (4, "胸部前後俯仰 (Chest Front-Back)", "🧍 胸腰軀幹", 35.0),
+            (5, "胸部左右側傾 (Chest Left-Right)", "🧍 胸腰軀幹", 35.0),
+            (6, "胸部左右旋轉 (Chest Twist L/R)", "🧍 胸腰軀幹", 35.0),
+            (1, "腰部前後俯仰 (Spine Front-Back)", "🧍 胸腰軀幹", 35.0),
+            (2, "腰部左右側傾 (Spine Left-Right)", "🧍 胸腰軀幹", 35.0),
+            (3, "腰部左右旋轉 (Spine Twist L/R)", "🧍 胸腰軀幹", 35.0),
+            (16, "左大腿前後抬放 (L UpperLeg F/B)", "🦵 雙腿微調", 80.0),
+            (19, "左膝彎曲伸展 (L Knee Stretch)", "🦵 雙腿微調", 80.0),
+            (24, "右大腿前後抬放 (R UpperLeg F/B)", "🦵 雙腿微調", 80.0),
+            (27, "右膝彎曲伸展 (R Knee Stretch)", "🦵 雙腿微調", 80.0),
+            (CHANNEL_ROOT_YAW, "整體水平轉向 (Root Yaw 朝向)", "🧭 根骨骼與高度", 180.0),
+            (CHANNEL_ROOT_PITCH, "整體前後傾角 (Root Pitch 俯仰)", "🧭 根骨骼與高度", 180.0),
+            (CHANNEL_ROOT_ROLL, "整體左右傾角 (Root Roll 側傾)", "🧭 根骨骼與高度", 180.0),
+            (CHANNEL_ROOT_HEIGHT, "整體高度偏移 (Root Height)", "🧭 根骨骼與高度", 100.0),
+        ],
+    ),
+]
+
+
+def _elide_label_text(text: str, max_chars: int = 24) -> str:
+    if len(text) <= max_chars:
+        return text
+    return text[: max(1, max_chars - 1)] + "…"
+
+
+def _repolish_widget(widget) -> None:
+    """Fast per-widget QSS style refresh (<0.1ms) without re-parsing the root QMainWindow stylesheet."""
+    if widget is None:
+        return
+    try:
+        st = widget.style()
+        if st is not None:
+            st.unpolish(widget)
+            st.polish(widget)
+        widget.update()
+    except Exception:
+        pass
+
+
+class _AsyncStageRenderWorker:
+    """
+    Non-blocking Background Real-Time 3D Stage Renderer Worker (`非阻塞背景 3D 舞台渲染執行緒`):
+    Uses a 1-slot latest-request mailbox (`_pending_job`) so clicking a pose card, hovering,
+    or dragging sliders/camera returns in <0.02ms on the PyQt GUI thread while the background
+    thread renders the 100% watertight 64-bit Z-buffer VRM mesh and posts the latest frame.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._pending_job: Optional[Dict[str, Any]] = None
+        self._completed_result: Optional[Dict[str, Any]] = None
+        self._stopped = False
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="MinitoAsync3DStageWorker",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def submit_job(self, job: Dict[str, Any]) -> None:
+        with self._lock:
+            self._pending_job = job
+        self._event.set()
+
+    def pop_completed_result(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            res = self._completed_result
+            self._completed_result = None
+            return res
+
+    def _run_loop(self) -> None:
+        while not self._stopped:
+            self._event.wait(timeout=0.25)
+            self._event.clear()
+            while not self._stopped:
+                with self._lock:
+                    job = self._pending_job
+                    self._pending_job = None
+                if job is None:
+                    break
+                try:
+                    rt_eng = job["rt_eng"]
+                    pil_im, elapsed_ms = rt_eng.render_realtime_frame(
+                        job["channels"],
+                        preset_key=job["preset_key"],
+                        out_w=job["out_w"],
+                        out_h=job["out_h"],
+                        is_dark=job["is_dark"],
+                        yaw_offset_deg=job["yaw_deg"],
+                        pitch_offset_deg=job["pitch_deg"],
+                        zoom=job["zoom"],
+                        mirror_view=bool(job.get("mirror_view", False)),
+                    )
+                    with self._lock:
+                        self._completed_result = {
+                            "pil_im": pil_im,
+                            "elapsed_ms": elapsed_ms,
+                            "preset_key": job["preset_key"],
+                            "pose_name": job["pose_name"],
+                            "off_cnt": job["off_cnt"],
+                            "yaw_deg": job["yaw_deg"],
+                            "state_sig": job["state_sig"],
+                        }
+                except Exception:
+                    pass
+                # Brief yield so Python GIL stays completely free for UI events
+                time.sleep(0.001)
+
+
+
+if HAS_QT:
+
+    class ResponsivePoseScrollArea(QtWidgets.QScrollArea):
+        """
+        Responsive Pose Gallery ScrollArea (`響應式自動多欄動作畫廊捲動區`):
+        Automatically notifies `on_width_changed` when the viewport width changes so the
+        pose grid dynamically increases or decreases column count (`1..6+ 欄`) to fill horizontal space!
+        """
+
+        def __init__(self, on_width_changed: Callable[[int], None], parent=None):
+            super().__init__(parent)
+            self.on_width_changed = on_width_changed
+            self._last_reported_w: int = -1
+
+        def resizeEvent(self, event) -> None:
+            super().resizeEvent(event)
+            vw = self.width()
+            if hasattr(self, "viewport"):
+                vp = self.viewport()
+                if vp is not None and hasattr(vp, "width") and vp.width() > 60:
+                    vw = vp.width()
+            if vw > 60 and abs(vw - self._last_reported_w) >= 12:
+                self._last_reported_w = vw
+                self.on_width_changed(vw)
+
+
+    class RealtimeStageLabelWidget(QtWidgets.QLabel):
+        """
+        Interactive Real-Time 3D Stage Viewport (`實時 3D 舞台互動視窗`):
+          - Expands dynamically with splitter drag & drawer collapse (`resizeEvent`)
+          - Left-drag: 360° Orbit Camera (`yaw_offset_deg`, `pitch_offset_deg`)
+          - Mouse wheel: Zoom (`0.50x .. 3.00x`)
+          - Double-click: Reset camera to default front view
+        """
+
+        def __init__(
+            self,
+            on_camera_changed: Callable[[float, float, float], None],
+            on_reset_camera: Callable[[], None],
+            on_stage_resized: Optional[Callable[[int, int], None]] = None,
+            parent=None,
+        ):
+            super().__init__(parent)
+            self.on_camera_changed = on_camera_changed
+            self.on_reset_camera = on_reset_camera
+            self.on_stage_resized = on_stage_resized
+            self.yaw_deg: float = 0.0
+            self.pitch_deg: float = 0.0
+            self.zoom: float = 1.0
+            self._drag_last_pos = None
+            self._last_size: Tuple[int, int] = (0, 0)
+            self.setObjectName("StageViewportBox")
+            if hasattr(QtWidgets, "QSizePolicy") and hasattr(QtWidgets.QSizePolicy, "Policy"):
+                sp_exp = QtWidgets.QSizePolicy.Policy.Expanding
+                self.setSizePolicy(sp_exp, sp_exp)
+            self.setCursor(
+                QtCore.Qt.CursorShape.OpenHandCursor
+                if hasattr(QtCore.Qt, "CursorShape")
+                else QtCore.Qt.OpenHandCursor
+            )
+
+        def resizeEvent(self, event) -> None:
+            super().resizeEvent(event)
+            w, h = self.width(), self.height()
+            if w > 120 and h > 100:
+                lw, lh = self._last_size
+                if abs(w - lw) >= 10 or abs(h - lh) >= 10:
+                    self._last_size = (w, h)
+                    if self.on_stage_resized is not None:
+                        self.on_stage_resized(w, h)
+
+        def mousePressEvent(self, event) -> None:
+            self._drag_last_pos = event.pos()
+            self.setCursor(
+                QtCore.Qt.CursorShape.ClosedHandCursor
+                if hasattr(QtCore.Qt, "CursorShape")
+                else QtCore.Qt.ClosedHandCursor
+            )
+
+        def mouseMoveEvent(self, event) -> None:
+            if self._drag_last_pos is None:
+                return
+            dx = float(event.pos().x() - self._drag_last_pos.x())
+            dy = float(event.pos().y() - self._drag_last_pos.y())
+            self._drag_last_pos = event.pos()
+            self.yaw_deg = ((self.yaw_deg + dx * 0.85 + 180.0) % 360.0) - 180.0
+            self.pitch_deg = max(-60.0, min(60.0, self.pitch_deg + dy * 0.65))
+            self.on_camera_changed(self.yaw_deg, self.pitch_deg, self.zoom)
+
+        def mouseReleaseEvent(self, _event) -> None:
+            self._drag_last_pos = None
+            self.setCursor(
+                QtCore.Qt.CursorShape.OpenHandCursor
+                if hasattr(QtCore.Qt, "CursorShape")
+                else QtCore.Qt.OpenHandCursor
+            )
+
+        def wheelEvent(self, event) -> None:
+            delta = event.angleDelta().y() if hasattr(event, "angleDelta") else 0
+            step = 0.10 if delta > 0 else -0.10
+            self.zoom = max(0.50, min(2.50, round(self.zoom + step, 2)))
+            self.on_camera_changed(self.yaw_deg, self.pitch_deg, self.zoom)
+
+        def mouseDoubleClickEvent(self, _event) -> None:
+            self.yaw_deg = 0.0
+            self.pitch_deg = 0.0
+            self.zoom = 1.0
+            self.on_reset_camera()
+
+
+    class PullUpDrawerHandleBar(QtWidgets.QFrame):
+        """
+        Interactive Pull-Up / Push-Down Drawer Handle Bar (`底部向上拉開 / 向下收起抽屜頂欄`):
+        Supports both clicking the tab/toggle buttons AND dragging vertically (`向上拉展開 / 向下拉收起`).
+        """
+
+        def __init__(
+            self,
+            on_pull_up: Callable[[], None],
+            on_push_down: Callable[[], None],
+            on_toggle: Callable[[], None],
+            parent=None,
+        ):
+            super().__init__(parent)
+            self.on_pull_up = on_pull_up
+            self.on_push_down = on_push_down
+            self.on_toggle = on_toggle
+            self._press_y: Optional[int] = None
+            self._drag_triggered: bool = False
+            self.setObjectName("SubtleBox")
+            self.setCursor(
+                QtCore.Qt.CursorShape.PointingHandCursor
+                if hasattr(QtCore.Qt, "CursorShape")
+                else QtCore.Qt.PointingHandCursor
+            )
+
+        def mousePressEvent(self, event) -> None:
+            self._press_y = event.pos().y()
+            self._drag_triggered = False
+            super().mousePressEvent(event)
+
+        def mouseMoveEvent(self, event) -> None:
+            if self._press_y is not None and not self._drag_triggered:
+                dy = event.pos().y() - self._press_y
+                if dy < -10:
+                    self._drag_triggered = True
+                    self.on_pull_up()
+                elif dy > 10:
+                    self._drag_triggered = True
+                    self.on_push_down()
+            super().mouseMoveEvent(event)
+
+        def mouseReleaseEvent(self, event) -> None:
+            if self._press_y is not None and not self._drag_triggered:
+                dy = abs(event.pos().y() - self._press_y)
+                if dy <= 6:
+                    self.on_toggle()
+            self._press_y = None
+            self._drag_triggered = False
+            super().mouseReleaseEvent(event)
+
+
+    class HeadGimbalPadWidget(QtWidgets.QWidget):
+        """
+        Flat 2D XY Gimbal Pad (`頭部方向 2D 十字觸控板`) with CHUNITHM Uni Mint Green & Rose Pink crosshair.
+        Drag anywhere to adjust Head Turn Left-Right (`CH15`) and Head Nod Down-Up (`CH13`).
+        """
+
+        def __init__(
+            self,
+            engine: TDMStreamEngine,
+            on_changed: Callable[[], None],
+            palette_fn: Callable[[], UniFlatPalette],
+            size_px: int = 160,
+            parent=None,
+        ):
+            super().__init__(parent)
+            self.engine = engine
+            self.on_changed = on_changed
+            self.palette_fn = palette_fn
+            self.setFixedSize(size_px, size_px)
+            self.setCursor(
+                QtCore.Qt.CursorShape.CrossCursor
+                if hasattr(QtCore.Qt, "CursorShape")
+                else QtCore.Qt.CrossCursor
+            )
+
+        def mousePressEvent(self, event) -> None:
+            self._handle_pos(event.pos())
+
+        def mouseMoveEvent(self, event) -> None:
+            self._handle_pos(event.pos())
+
+        def mouseDoubleClickEvent(self, _event) -> None:
+            self.engine.reset_channel_offsets(list(HEAD_TWEAK_CHANNEL_IDS), transmit_now=True)
+            self.update()
+            self.on_changed()
+
+        def _handle_pos(self, pos) -> None:
+            w = float(self.width())
+            h = float(self.height())
+            pad = 14.0
+            usable_w = max(10.0, w - 2.0 * pad)
+            usable_h = max(10.0, h - 2.0 * pad)
+            nx = max(-1.0, min(1.0, ((float(pos.x()) - pad) / usable_w) * 2.0 - 1.0))
+            ny = max(-1.0, min(1.0, 1.0 - ((float(pos.y()) - pad) / usable_h) * 2.0))
+            self.engine.set_head_direction_offsets(turn_lr=nx, nod_du=ny, transmit_now=True)
+            self.update()
+            self.on_changed()
+
+        def paintEvent(self, _event) -> None:
+            p = self.palette_fn()
+            painter = QtGui.QPainter(self)
+            hint = (
+                QtGui.QPainter.RenderHint.Antialiasing
+                if hasattr(QtGui.QPainter, "RenderHint")
+                else QtGui.QPainter.Antialiasing
+            )
+            painter.setRenderHint(hint, True)
+
+            w = self.width()
+            h = self.height()
+            mid_x = w * 0.5
+            mid_y = h * 0.5
+            pad = 14.0
+            half_u = (w - 2.0 * pad) * 0.5
+
+            painter.setPen(QtGui.QPen(QtGui.QColor(p.border), 1))
+            painter.setBrush(QtGui.QBrush(QtGui.QColor(p.input_bg)))
+            painter.drawRoundedRect(1, 1, w - 2, h - 2, 6, 6)
+
+            grid_pen = QtGui.QPen(QtGui.QColor(p.border), 1)
+            painter.setPen(grid_pen)
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush if hasattr(QtCore.Qt, "BrushStyle") else QtCore.Qt.NoBrush)
+            painter.drawEllipse(int(pad), int(pad), int(w - 2 * pad), int(h - 2 * pad))
+            painter.drawLine(int(pad), int(mid_y), int(w - pad), int(mid_y))
+            painter.drawLine(int(mid_x), int(pad), int(mid_x), int(h - pad))
+
+            yaw = max(-1.0, min(1.0, self.engine.get_channel_offset(CH_HEAD_TURN)))
+            pitch = max(-1.0, min(1.0, self.engine.get_channel_offset(CH_HEAD_NOD)))
+            px = mid_x + yaw * half_u
+            py = mid_y - pitch * half_u
+
+            painter.setPen(QtGui.QPen(QtGui.QColor(p.accent_green), 2))
+            painter.drawLine(int(mid_x), int(mid_y), int(px), int(py))
+
+            painter.setPen(QtGui.QPen(QtGui.QColor("#FFFFFF"), 2))
+            painter.setBrush(QtGui.QBrush(QtGui.QColor(p.accent_pink)))
+            painter.drawEllipse(int(px - 6), int(py - 6), 12, 12)
+            painter.end()
+
+
+    class CategoryCardWidget(QtWidgets.QFrame):
+        """
+        Flat Category Row Card (`01 // 分類資料夾`):
+        Uses a horizontal layout (`QHBoxLayout`) with the original 1:1 square `cover.jpg` (`68x68`)
+        on the left and non-overlapping vertical text & flat Mint/Pink tags on the right.
+        """
+
+        def __init__(
+            self,
+            idx: int,
+            cat_info: CategoryInfo,
+            is_selected: bool,
+            pixmap: Optional["QtGui.QPixmap"],
+            on_click: Callable[[int], None],
+            parent=None,
+        ):
+            super().__init__(parent)
+            self.idx = idx
+            self.on_click = on_click
+            self.setObjectName("CategoryCardSelected" if is_selected else "CategoryCard")
+            self.setFixedHeight(86)
+            self.setCursor(
+                QtCore.Qt.CursorShape.PointingHandCursor
+                if hasattr(QtCore.Qt, "CursorShape")
+                else QtCore.Qt.PointingHandCursor
+            )
+
+            row = QtWidgets.QHBoxLayout(self)
+            row.setContentsMargins(8, 8, 10, 8)
+            row.setSpacing(10)
+
+            img_lbl = QtWidgets.QLabel()
+            img_lbl.setFixedSize(68, 68)
+            if pixmap is not None:
+                smooth_mode = (
+                    QtCore.Qt.TransformationMode.SmoothTransformation
+                    if hasattr(QtCore.Qt, "TransformationMode")
+                    else QtCore.Qt.SmoothTransformation
+                )
+                aspect_mode = (
+                    QtCore.Qt.AspectRatioMode.KeepAspectRatio
+                    if hasattr(QtCore.Qt, "AspectRatioMode")
+                    else QtCore.Qt.KeepAspectRatio
+                )
+                img_lbl.setPixmap(pixmap.scaled(68, 68, aspect_mode, smooth_mode))
+            row.addWidget(img_lbl, 0)
+
+            col = QtWidgets.QVBoxLayout()
+            col.setContentsMargins(0, 2, 0, 2)
+            col.setSpacing(6)
+
+            title_lbl = QtWidgets.QLabel(_elide_label_text(cat_info.category_name, 22))
+            title_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+            col.addWidget(title_lbl)
+
+            badge_row = QtWidgets.QHBoxLayout()
+            badge_row.setContentsMargins(0, 0, 0, 0)
+            badge_row.setSpacing(6)
+
+            cnt_tag = QtWidgets.QLabel(f"{len(cat_info.entries)} 動作")
+            cnt_tag.setObjectName("MintTag")
+            badge_row.addWidget(cnt_tag, 0)
+
+            src_tag = QtWidgets.QLabel("cover.jpg" if cat_info.has_custom_cover else "1:1 正方圖")
+            src_tag.setObjectName("PinkTag" if cat_info.has_custom_cover else "SecondaryText")
+            badge_row.addWidget(src_tag, 0)
+            badge_row.addStretch(1)
+
+            col.addLayout(badge_row)
+            col.addStretch(1)
+            row.addLayout(col, 1)
+
+        def mousePressEvent(self, _event) -> None:
+            self.on_click(self.idx)
+
+
+    class PoseCardWidget(QtWidgets.QFrame):
+        """
+        Flat 3D Pose Gallery Card (`02 // 3D 動作畫廊`):
+        Uses a vertical layout (`QVBoxLayout`) with the 3D VRM pose image at top and clean
+        non-overlapping title/category rows below.
+        """
+
+        def __init__(
+            self,
+            idx: int,
+            entry: PoseFileEntry,
+            is_selected: bool,
+            pixmap: Optional["QtGui.QPixmap"],
+            thumb_w: int,
+            thumb_h: int,
+            on_click: Callable[[int], None],
+            on_hover: Callable[[int], None],
+            parent=None,
+        ):
+            super().__init__(parent)
+            self.idx = idx
+            self.entry = entry
+            self.is_selected = is_selected
+            self.has_pixmap = (pixmap is not None)
+            self.on_click = on_click
+            self.on_hover = on_hover
+            self.setObjectName("PoseCardSelected" if is_selected else "PoseCard")
+            self.setFixedSize(thumb_w + 18, thumb_h + 68)
+            self.setCursor(
+                QtCore.Qt.CursorShape.PointingHandCursor
+                if hasattr(QtCore.Qt, "CursorShape")
+                else QtCore.Qt.PointingHandCursor
+            )
+
+            col = QtWidgets.QVBoxLayout(self)
+            col.setContentsMargins(8, 8, 8, 8)
+            col.setSpacing(5)
+
+            self.img_lbl = QtWidgets.QLabel()
+            self.img_lbl.setObjectName("PoseThumbBox")
+            self.img_lbl.setFixedSize(thumb_w, thumb_h)
+            align_c = (
+                QtCore.Qt.AlignmentFlag.AlignCenter
+                if hasattr(QtCore.Qt, "AlignmentFlag")
+                else QtCore.Qt.AlignCenter
+            )
+            self.img_lbl.setAlignment(align_c)
+            if pixmap is not None:
+                self.img_lbl.setPixmap(pixmap)
+            else:
+                self.img_lbl.setText("⏳ 3D 預覽排隊中…")
+                self.img_lbl.setObjectName("MutedText")
+            col.addWidget(self.img_lbl, 0)
+
+            title_row = QtWidgets.QHBoxLayout()
+            title_row.setContentsMargins(0, 0, 0, 0)
+            title_row.setSpacing(6)
+
+            self.idx_lbl = QtWidgets.QLabel(f"#{idx + 1:02d}")
+            self.idx_lbl.setObjectName("PinkTag" if is_selected else "MintTag")
+            title_row.addWidget(self.idx_lbl, 0)
+
+            max_c = 15 if thumb_w <= 190 else 28
+            self.name_lbl = QtWidgets.QLabel(_elide_label_text(entry.display_name, max_c))
+            self.name_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
+            title_row.addWidget(self.name_lbl, 1)
+            col.addLayout(title_row)
+
+            cat_lbl = QtWidgets.QLabel(f"📁 {_elide_label_text(entry.category, max_c + 4)}")
+            cat_lbl.setObjectName("MutedText")
+            col.addWidget(cat_lbl)
+
+        def set_selected_state(self, is_selected: bool) -> None:
+            if self.is_selected == is_selected:
+                return
+            self.is_selected = is_selected
+            self.setObjectName("PoseCardSelected" if is_selected else "PoseCard")
+            self.idx_lbl.setObjectName("PinkTag" if is_selected else "MintTag")
+            _repolish_widget(self)
+            _repolish_widget(self.idx_lbl)
+
+        def set_thumbnail_pixmap(self, pixmap: "QtGui.QPixmap") -> None:
+            if pixmap is not None:
+                self.img_lbl.setPixmap(pixmap)
+                self.img_lbl.setText("")
+                self.has_pixmap = True
+
+        def mousePressEvent(self, _event) -> None:
+            self.on_click(self.idx)
+
+        def enterEvent(self, _event) -> None:
+            self.on_hover(self.idx)
+
+        def leaveEvent(self, _event) -> None:
+            self.on_hover(-1)
+
+
+    class MinitoPoseTweakWindow(QtWidgets.QDialog):
+        """
+        Flat PyQt Pose Fine-Tuning Studio Dialog (`🎛️ 即時姿勢微調工作台 · CHUNITHM Uni 主題`):
+        Provides a 2D XY Head Direction Gimbal Pad, 3-Tab sliders for Head/Wrists/Elbows/Torso/Root,
+        Live 3D VRM Preview, Wrist Mirroring, and `.anim` Export with zero overlapping fonts!
+        """
+
+        def __init__(self, app: "MinitoOSCPoseApp"):
+            super().__init__(app.win)
+            self.app = app
+            self.engine = app.engine
+            self.setWindowTitle("UNI // 即時姿勢微調工作台 · 頭部方向 / 手腕角度 / 全身關節")
+            self.resize(1040, 720)
+            self.setMinimumSize(900, 620)
+
+            self._suppress_cb = False
+            self._slider_map: Dict[int, Tuple[QtWidgets.QSlider, QtWidgets.QLabel, float]] = {}
+            self._last_preview_sig: Optional[int] = None
+
+            self._build_ui()
+            self.apply_palette(self.app.palette)
+            self.sync_sliders_from_engine()
+            self.show()
+
+        def is_alive(self) -> bool:
+            return not self.isHidden()
+
+        def apply_palette(self, p: UniFlatPalette) -> None:
+            self.setStyleSheet(build_uni_flat_stylesheet(p))
+
+        def _build_ui(self) -> None:
+            root = QtWidgets.QVBoxLayout(self)
+            root.setContentsMargins(16, 16, 16, 16)
+            root.setSpacing(12)
+
+            hdr = QtWidgets.QFrame()
+            hdr.setObjectName("FlatPanel")
+            hdr_row = QtWidgets.QHBoxLayout(hdr)
+            hdr_row.setContentsMargins(14, 10, 14, 10)
+            hdr_row.setSpacing(10)
+
+            badge = QtWidgets.QLabel("UNI // FINE-TUNE")
+            badge.setObjectName("UniBrandBadge")
+            hdr_row.addWidget(badge, 0)
+
+            title = QtWidgets.QLabel("即時姿勢微調工作台 — 針對使用中姿勢調整頭部視線方向、手腕角度與全身關節")
+            title.setStyleSheet("font-weight: bold; font-size: 14px;")
+            hdr_row.addWidget(title, 1)
+
+            self.status_tag = QtWidgets.QLabel("✦ 已微調 0 軸")
+            self.status_tag.setObjectName("MintTag")
+            hdr_row.addWidget(self.status_tag, 0)
+
+            root.addWidget(hdr)
+
+            body = QtWidgets.QHBoxLayout()
+            body.setSpacing(12)
+
+            left_card = QtWidgets.QFrame()
+            left_card.setObjectName("FlatPanel")
+            left_card.setFixedWidth(316)
+            left_col = QtWidgets.QVBoxLayout(left_card)
+            left_col.setContentsMargins(14, 12, 14, 12)
+            left_col.setSpacing(8)
+
+            prv_lbl = QtWidgets.QLabel("01 // 3D VRM 即時微調預覽")
+            prv_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+            left_col.addWidget(prv_lbl)
+
+            self.preview_img_lbl = QtWidgets.QLabel()
+            self.preview_img_lbl.setFixedSize(284, 210)
+            align_c = (
+                QtCore.Qt.AlignmentFlag.AlignCenter
+                if hasattr(QtCore.Qt, "AlignmentFlag")
+                else QtCore.Qt.AlignCenter
+            )
+            self.preview_img_lbl.setAlignment(align_c)
+            left_col.addWidget(self.preview_img_lbl)
+
+            pad_hdr = QtWidgets.QHBoxLayout()
+            pad_title = QtWidgets.QLabel("02 // 頭部方向 2D 十字觸控板")
+            pad_title.setStyleSheet("font-weight: bold; font-size: 13px;")
+            pad_hdr.addWidget(pad_title, 1)
+
+            btn_head_zero = QtWidgets.QPushButton("回正")
+            btn_head_zero.clicked.connect(self._reset_head_only)
+            pad_hdr.addWidget(btn_head_zero, 0)
+            left_col.addLayout(pad_hdr)
+
+            pad_wrap = QtWidgets.QHBoxLayout()
+            pad_wrap.addStretch(1)
+            self.gimbal_pad = HeadGimbalPadWidget(
+                engine=self.engine,
+                on_changed=self._on_gimbal_changed,
+                palette_fn=lambda: self.app.palette,
+                size_px=172,
+            )
+            pad_wrap.addWidget(self.gimbal_pad)
+            pad_wrap.addStretch(1)
+            left_col.addLayout(pad_wrap)
+
+            self.chk_coupled_neck = QtWidgets.QCheckBox("🔗 頭頸自然聯動 (頸部 45% 跟隨)")
+            self.chk_coupled_neck.setChecked(self.engine.coupled_head_neck)
+            self.chk_coupled_neck.toggled.connect(self._on_coupled_neck_toggled)
+            left_col.addWidget(self.chk_coupled_neck)
+
+            self.chk_keep_switch = QtWidgets.QCheckBox("📌 切換動作時保留微調設定")
+            self.chk_keep_switch.setChecked(self.engine.keep_offsets_on_pose_switch)
+            self.chk_keep_switch.toggled.connect(self._on_keep_switch_toggled)
+            left_col.addWidget(self.chk_keep_switch)
+
+            left_col.addStretch(1)
+            body.addWidget(left_card, 0)
+
+            right_card = QtWidgets.QFrame()
+            right_card.setObjectName("FlatPanel")
+            right_col = QtWidgets.QVBoxLayout(right_card)
+            right_col.setContentsMargins(14, 12, 14, 12)
+            right_col.setSpacing(10)
+
+            act_row = QtWidgets.QHBoxLayout()
+            act_row.setSpacing(6)
+
+            btn_rst_head = QtWidgets.QPushButton("👤 頭部歸零")
+            btn_rst_head.clicked.connect(self._reset_head_only)
+            act_row.addWidget(btn_rst_head)
+
+            btn_rst_wrist = QtWidgets.QPushButton("✋ 手腕歸零")
+            btn_rst_wrist.clicked.connect(self._reset_wrists_only)
+            act_row.addWidget(btn_rst_wrist)
+
+            btn_mir_l2r = QtWidgets.QPushButton("🪞 右手複製左手")
+            btn_mir_l2r.setObjectName("BtnMintSoft")
+            btn_mir_l2r.clicked.connect(lambda: self._mirror_wrists("left"))
+            act_row.addWidget(btn_mir_l2r)
+
+            btn_mir_r2l = QtWidgets.QPushButton("🪞 左手複製右手")
+            btn_mir_r2l.setObjectName("BtnMintSoft")
+            btn_mir_r2l.clicked.connect(lambda: self._mirror_wrists("right"))
+            act_row.addWidget(btn_mir_r2l)
+
+            act_row.addStretch(1)
+
+            btn_save_anim = QtWidgets.QPushButton("💾 另存微調後 .anim")
+            btn_save_anim.setObjectName("BtnMint")
+            btn_save_anim.clicked.connect(self._save_tweaked_pose_as_anim)
+            act_row.addWidget(btn_save_anim)
+
+            btn_rst_all = QtWidgets.QPushButton("🔄 全部歸零")
+            btn_rst_all.setObjectName("BtnPink")
+            btn_rst_all.clicked.connect(self._reset_all_offsets)
+            act_row.addWidget(btn_rst_all)
+
+            right_col.addLayout(act_row)
+
+            self.tabs = QtWidgets.QTabWidget()
+            horiz_ori = (
+                QtCore.Qt.Orientation.Horizontal
+                if hasattr(QtCore.Qt, "Orientation")
+                else QtCore.Qt.Horizontal
+            )
+
+            for tab_title, rows_spec in TWEAK_TAB_SPECS:
+                scroll = QtWidgets.QScrollArea()
+                scroll.setWidgetResizable(True)
+                container = QtWidgets.QWidget()
+                container.setObjectName("ScrollContainer")
+                vbox = QtWidgets.QVBoxLayout(container)
+                vbox.setContentsMargins(10, 10, 10, 10)
+                vbox.setSpacing(6)
+
+                last_sec = None
+                for ch_id, ch_label, sec_name, deg_scale in rows_spec:
+                    if sec_name != last_sec:
+                        last_sec = sec_name
+                        sec_lbl = QtWidgets.QLabel(sec_name)
+                        sec_lbl.setObjectName("PinkTag")
+                        vbox.addWidget(sec_lbl)
+
+                    row_box = QtWidgets.QFrame()
+                    row_box.setObjectName("SubtleBox")
+                    row_box.setMinimumHeight(36)
+                    r_lay = QtWidgets.QHBoxLayout(row_box)
+                    r_lay.setContentsMargins(10, 5, 10, 5)
+                    r_lay.setSpacing(8)
+
+                    lbl = QtWidgets.QLabel(f"CH{ch_id:02d} · {ch_label}")
+                    lbl.setFixedWidth(250)
+                    r_lay.addWidget(lbl, 0)
+
+                    slider = QtWidgets.QSlider(horiz_ori)
+                    slider.setRange(-100, 100)
+                    slider.setValue(0)
+                    r_lay.addWidget(slider, 1)
+
+                    val_lbl = QtWidgets.QLabel("+0.00 (0°)")
+                    val_lbl.setObjectName("MintTag")
+                    val_lbl.setFixedWidth(98)
+                    r_lay.addWidget(val_lbl, 0)
+
+                    btn_zero = QtWidgets.QPushButton("0")
+                    btn_zero.setFixedWidth(34)
+                    btn_zero.clicked.connect(lambda _checked=False, cid=ch_id: self._reset_single_channel(cid))
+                    r_lay.addWidget(btn_zero, 0)
+
+                    slider.valueChanged.connect(
+                        lambda v, cid=ch_id, dsc=deg_scale: self._on_slider_changed(cid, v / 100.0, dsc)
+                    )
+                    self._slider_map[ch_id] = (slider, val_lbl, deg_scale)
+                    vbox.addWidget(row_box)
+
+                vbox.addStretch(1)
+                scroll.setWidget(container)
+                self.tabs.addTab(scroll, tab_title)
+
+            right_col.addWidget(self.tabs, 1)
+            body.addWidget(right_card, 1)
+            root.addLayout(body, 1)
+
+        def _fmt_offset(self, ch_id: int, off: float, deg_scale: float) -> str:
+            if ch_id == CHANNEL_ROOT_HEIGHT:
+                return f"{off:+.2f} ({off * MAX_HEIGHT_OFFSET_METERS:+.2f}m)"
+            return f"{off:+.2f} ({off * deg_scale:+.0f}°)"
+
+        def sync_sliders_from_engine(self) -> None:
+            self._suppress_cb = True
+            try:
+                for ch_id, (slider, val_lbl, deg_scale) in self._slider_map.items():
+                    off = self.engine.get_channel_offset(ch_id)
+                    slider.setValue(int(round(off * 100.0)))
+                    val_lbl.setText(self._fmt_offset(ch_id, off, deg_scale))
+                self.chk_coupled_neck.setChecked(self.engine.coupled_head_neck)
+                self.chk_keep_switch.setChecked(self.engine.keep_offsets_on_pose_switch)
+                cnt = self.engine.get_active_offset_count()
+                self.status_tag.setText(f"✦ 已微調 {cnt} 軸 (即時 OSC 同步)")
+                self.gimbal_pad.update()
+                self._refresh_3d_preview()
+            finally:
+                self._suppress_cb = False
+
+        def _on_slider_changed(self, ch_id: int, off_val: float, deg_scale: float) -> None:
+            if self._suppress_cb:
+                return
+            clamped = self.engine.set_channel_offset(ch_id, off_val, transmit_now=True)
+            if ch_id in self._slider_map:
+                self._slider_map[ch_id][1].setText(self._fmt_offset(ch_id, clamped, deg_scale))
+            cnt = self.engine.get_active_offset_count()
+            self.status_tag.setText(f"✦ 已微調 {cnt} 軸 (即時 OSC 同步)")
+            if ch_id in (CH_HEAD_TURN, CH_HEAD_NOD, CH_HEAD_TILT):
+                self.gimbal_pad.update()
+            self._refresh_3d_preview()
+            self.app._on_external_tweak_updated()
+
+        def _on_gimbal_changed(self) -> None:
+            self.sync_sliders_from_engine()
+            self.app._on_external_tweak_updated()
+
+        def _refresh_3d_preview(self) -> None:
+            if not HAS_POSE_THUMBNAILER or pose_thumb is None:
+                return
+            state_sig = hash((self.app.is_dark_mode, tuple((k, round(v, 3)) for k, v in sorted(self.engine.current_values.items()))))
+            if self._last_preview_sig == state_sig:
+                return
+            self._last_preview_sig = state_sig
+            try:
+                pil_im = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.renderer.render_pose_pil_image(
+                    dict(self.engine.current_values),
+                    width=284,
+                    height=210,
+                    is_dark=self.app.is_dark_mode,
+                    corner_radius=8,
+                    max_triangles=6000,
+                )
+                pix = pose_thumb.pil_to_qpixmap(pil_im)
+                if pix is not None:
+                    self.preview_img_lbl.setPixmap(pix)
+            except Exception:
+                pass
+
+        def _on_coupled_neck_toggled(self, checked: bool) -> None:
+            if self._suppress_cb:
+                return
+            self.engine.coupled_head_neck = bool(checked)
+            self.engine.evaluate_frame(self.engine.current_time)
+            self.engine.transmit_current_state()
+            self.sync_sliders_from_engine()
+            self.app._on_external_tweak_updated()
+
+        def _on_keep_switch_toggled(self, checked: bool) -> None:
+            self.engine.keep_offsets_on_pose_switch = bool(checked)
+
+        def _reset_single_channel(self, ch_id: int) -> None:
+            self.engine.set_channel_offset(ch_id, 0.0, transmit_now=True)
+            self.sync_sliders_from_engine()
+            self.app._on_external_tweak_updated()
+
+        def _reset_head_only(self) -> None:
+            self.engine.reset_channel_offsets(list(HEAD_TWEAK_CHANNEL_IDS), transmit_now=True)
+            self.sync_sliders_from_engine()
+            self.app._on_external_tweak_updated()
+
+        def _reset_wrists_only(self) -> None:
+            self.engine.reset_channel_offsets(list(WRIST_TWEAK_CHANNEL_IDS), transmit_now=True)
+            self.sync_sliders_from_engine()
+            self.app._on_external_tweak_updated()
+
+        def _mirror_wrists(self, source_side: str) -> None:
+            self.engine.mirror_wrist_offsets(source_side=source_side, transmit_now=True)
+            self.sync_sliders_from_engine()
+            self.app._on_external_tweak_updated()
+
+        def _reset_all_offsets(self) -> None:
+            self.engine.reset_channel_offsets(None, transmit_now=True)
+            self.sync_sliders_from_engine()
+            self.app._on_external_tweak_updated()
+
+        def _save_tweaked_pose_as_anim(self) -> None:
+            self.app._save_tweaked_pose_dialog(parent_win=self)
+
+
+# ==============================================================================
+# 11. PYQT MAIN WINDOW (`MinitoOSCPoseApp`) — FLAT "CHUNITHM UNI" DESIGN
+#     - Zero Overlapping Fonts: 100% Qt Layouts (`QVBoxLayout`, `QHBoxLayout`, `QSplitter`)
+#     - Flat Design: Solid panels, 1px borders, flat tags & flat sliders
+#     - CHUNITHM Uni Palette: White or Black base + Mint Green (#00E5A3) & Rose Pink (#FF4D8D)
 # ==============================================================================
 
 class MinitoOSCPoseApp:
-    def __init__(self, root: "tk.Tk"):
-        self.root = root
-        self.root.title("Dimensional Layering - UI Style #46 · Minito_OSCPOSE (Design in Depth)")
-        self.root.geometry("1300x890")
-        self.root.minsize(1120, 780)
-
+    def __init__(self, qt_app: Optional["QtWidgets.QApplication"] = None):
+        self.qt_app = qt_app
         self.osc_client = MinitoOSCClient("127.0.0.1", 9000)
         self.engine = TDMStreamEngine(self.osc_client)
-        self.cover_engine = CoverThumbnailEngine(thumb_width=88, thumb_height=58)
+        self.cover_engine = CoverThumbnailEngine(thumb_width=68, thumb_height=68)
+        self.pose_gallery_mode: str = "grid"  # "grid" (2-col 180x136) or "mega" (1-col 256x184)
 
-        # Theme state: "auto" (follows OS Dark Mode automatically), "dark", or "light"
-        self.theme_mode: str = "auto"
-        self.is_dark_mode: bool = detect_system_dark_mode()
-        self.palette: DimensionalPalette = DARK_PALETTE if self.is_dark_mode else LIGHT_PALETTE
-        self._last_os_dark_check: float = time.monotonic()
+        self.theme_mode: str = "dark"
+        self.is_dark_mode: bool = True
+        self.palette: UniFlatPalette = UNI_DARK_PALETTE
 
         self.avaterpose_root = get_avaterpose_root_dir()
         self.categories_map: Dict[str, List[PoseFileEntry]] = {}
@@ -3133,1600 +4350,1527 @@ class MinitoOSCPoseApp:
         self.category_infos: List[CategoryInfo] = []
         self.selected_category_idx: int = 0
         self.selected_category_name: Optional[str] = None
-        self.hovered_category_idx: Optional[int] = None
 
         self.current_category_entries: List[PoseFileEntry] = []
         self.filtered_entries: List[PoseFileEntry] = []
         self.selected_pose_filepath: Optional[str] = None
         self.hovered_pose_idx: Optional[int] = None
         self.selected_muscle_group: str = "ALL"
+        self.selected_tweak_ch_id: int = CH_HEAD_TURN
+        self._suppress_ui_cb: bool = False
+        self._live_stage_sig: Optional[int] = None
+        self._pose_card_by_path: Dict[str, "PoseCardWidget"] = {}
+        self._pose_card_list: List["PoseCardWidget"] = []
+        self._current_pose_grid_cols: int = 2
+        self._repr_channels_cache: Dict[str, Dict[int, float]] = {}
+        # Official Real-Time 3D Stage State (100% Watertight 64-Bit Z-Buffer + Async Worker)
+        self.rt_stage_enabled: bool = True
+        self.rt_resolution_preset: str = "native"  # "ultra_crisp", "native", "balanced", "fast"
+        self.rt_auto_downgrade: bool = False
+        self.rt_mirror_view: bool = False          # False = 3rd-Person Front View, True = VRChat Mirror View
+        self.rt_hover_preview: bool = False        # False = Always match active VRChat pose 1:1
+        self.col3_drawer_expanded: bool = False    # Collapsed by default so 3D Stage is large and unobstructed!
+        self.rt_cam_yaw_deg: float = 0.0
+        self.rt_cam_pitch_deg: float = 0.0
+        self.rt_cam_zoom: float = 1.0
+        self.rt_last_frame_ms: float = 0.0
+        self.rt_ema_fps: float = 60.0
+        self._rt_slow_frame_streak: int = 0
+        self._rt_preview_override_ch: Optional[Dict[int, float]] = None
+        self._async_stage_worker: Optional[_AsyncStageRenderWorker] = _AsyncStageRenderWorker()
+        self._tweak_window_ref: Optional["MinitoPoseTweakWindow"] = None
+        self._inline_tweak_sliders: Dict[int, Tuple["QtWidgets.QSlider", "QtWidgets.QLabel", float]] = {}
 
-        self._build_ui()
+        if not HAS_QT:
+            self.win = None
+            return
+
+        self.win = QtWidgets.QMainWindow()
+        self.win.setWindowTitle("UNI // Minito_OSCPOSE · VRChat 93-Channel Pose & Fine-Tuning System (PyQt Flat Edition)")
+        self.win.resize(1340, 880)
+        icon_path = resolve_application_icon_path()
+        if icon_path and hasattr(QtGui, "QIcon") and hasattr(self.win, "setWindowIcon"):
+            try:
+                qicon = QtGui.QIcon(icon_path)
+                self.win.setWindowIcon(qicon)
+                if self.qt_app is not None and hasattr(self.qt_app, "setWindowIcon"):
+                    self.qt_app.setWindowIcon(qicon)
+            except Exception:
+                pass
+        self.win.setMinimumSize(1120, 760)
+
+        self._build_qt_main_ui()
         self._apply_theme_palette()
         self._rescan_avaterpose_folder()
         self.engine.evaluate_frame(0.0)
-        self._refresh_curve_list()
+        self._refresh_channel_table()
         self.engine.start_background_loop()
-        self._schedule_ui_refresh()
 
-    # --------------------------------------------------------------------------
-    # OS DARK MODE DETECTION & DYNAMIC THEME SWITCHING
-    # --------------------------------------------------------------------------
+        self._ui_timer = QtCore.QTimer(self.win)
+        self._ui_timer.timeout.connect(self._on_ui_timer_tick)
+        self._ui_timer.start(25)
 
-    def set_theme_mode(self, mode: str) -> None:
-        self.theme_mode = mode
-        if mode == "auto":
-            target_dark = detect_system_dark_mode()
-        elif mode == "dark":
-            target_dark = True
-        else:
-            target_dark = False
-
-        self.is_dark_mode = target_dark
-        self.palette = DARK_PALETTE if self.is_dark_mode else LIGHT_PALETTE
+    def toggle_uni_theme(self) -> None:
+        self.is_dark_mode = not self.is_dark_mode
+        self.palette = UNI_DARK_PALETTE if self.is_dark_mode else UNI_LIGHT_PALETTE
         self.cover_engine.clear_cache()
+        self._live_stage_sig = None
         self._apply_theme_palette()
 
-    def _cycle_theme_mode(self) -> None:
-        order = ["auto", "dark", "light"]
-        next_idx = (order.index(self.theme_mode) + 1) % len(order) if self.theme_mode in order else 0
-        self.set_theme_mode(order[next_idx])
-
-    def _poll_os_dark_mode_if_auto(self) -> None:
-        if self.theme_mode != "auto":
-            return
-        now = time.monotonic()
-        if now - self._last_os_dark_check < 1.2:
-            return
-        self._last_os_dark_check = now
-
-        os_dark = detect_system_dark_mode()
-        if os_dark != self.is_dark_mode:
-            self.is_dark_mode = os_dark
-            self.palette = DARK_PALETTE if self.is_dark_mode else LIGHT_PALETTE
-            self.cover_engine.clear_cache()
-            self._apply_theme_palette()
-
-    def _get_theme_badge_text(self) -> str:
-        if self.theme_mode == "auto":
-            state_str = "深色 Dark" if self.is_dark_mode else "淺色 Light"
-            return f"🌗 自動跟隨系統 ({state_str})"
-        elif self.theme_mode == "dark":
-            return "🌙 強制深色模式 (Dark)"
-        else:
-            return "☀️ 強制淺色模式 (Light)"
-
     def _apply_theme_palette(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
         p = self.palette
-        self.root.configure(bg=p.page_bg)
-        self.main_container.configure(bg=p.page_bg)
-        self.features_grid.configure(bg=p.page_bg)
+        self.win.setStyleSheet(build_uni_flat_stylesheet(p))
+        theme_txt = "🌙 主題: Uni 曜石黑 (點綴綠/粉)" if p.is_dark else "☀️ 主題: Uni 純淨白 (點綴綠/粉)"
+        self.btn_theme.setText(theme_txt)
+        if hasattr(self, "inline_gimbal"):
+            self.inline_gimbal.update()
+        if self._tweak_window_ref is not None and self._tweak_window_ref.is_alive():
+            self._tweak_window_ref.apply_palette(p)
+        self._rebuild_category_cards_ui()
+        self._rebuild_pose_cards_ui()
+        self._refresh_live_pose_stage(force=True)
+        self._schedule_low_priority_category_warmup(self.current_category_entries)
 
-        style = ttk.Style(self.root)
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
+    def _build_qt_main_ui(self) -> None:
+        central = QtWidgets.QWidget()
+        self.win.setCentralWidget(central)
+        main_vbox = QtWidgets.QVBoxLayout(central)
+        main_vbox.setContentsMargins(14, 12, 14, 12)
+        main_vbox.setSpacing(10)
 
-        style.configure(
-            "Depth.Treeview",
-            background=p.card_bg,
-            fieldbackground=p.card_bg,
-            foreground=p.text_primary,
-            rowheight=28,
-            borderwidth=0,
-            font=(UI_FONT, 9),
+        # 1. TOP FLAT NAVIGATION BAR (`TopNavBar`)
+        nav_bar = QtWidgets.QFrame()
+        nav_bar.setObjectName("TopNavBar")
+        nav_bar.setFixedHeight(52)
+        nav_row = QtWidgets.QHBoxLayout(nav_bar)
+        nav_row.setContentsMargins(14, 6, 14, 6)
+        nav_row.setSpacing(10)
+
+        brand_badge = QtWidgets.QLabel("UNI // OSCPOSE")
+        brand_badge.setObjectName("UniBrandBadge")
+        nav_row.addWidget(brand_badge, 0)
+
+        brand_sub = QtWidgets.QLabel("CHUNITHM Uni Flat UI · 93 通道動作串流與即時關節微調")
+        brand_sub.setStyleSheet("font-weight: bold; font-size: 13px;")
+        nav_row.addWidget(brand_sub, 0)
+
+        nav_row.addStretch(1)
+
+        lbl_ip = QtWidgets.QLabel("OSC IP:")
+        lbl_ip.setObjectName("SecondaryText")
+        nav_row.addWidget(lbl_ip, 0)
+
+        self.ip_edit = QtWidgets.QLineEdit("127.0.0.1")
+        self.ip_edit.setFixedWidth(104)
+        nav_row.addWidget(self.ip_edit, 0)
+
+        lbl_port = QtWidgets.QLabel("Port:")
+        lbl_port.setObjectName("SecondaryText")
+        nav_row.addWidget(lbl_port, 0)
+
+        self.port_spin = QtWidgets.QSpinBox()
+        self.port_spin.setRange(1, 65535)
+        self.port_spin.setValue(9000)
+        self.port_spin.setFixedWidth(74)
+        nav_row.addWidget(self.port_spin, 0)
+
+        btn_apply_osc = QtWidgets.QPushButton("套用連線")
+        btn_apply_osc.setObjectName("BtnMintSoft")
+        btn_apply_osc.clicked.connect(self._apply_connection)
+        nav_row.addWidget(btn_apply_osc, 0)
+
+        self.chk_tdm = QtWidgets.QCheckBox("TDM 多工")
+        self.chk_tdm.setChecked(True)
+        self.chk_tdm.toggled.connect(self._on_mode_change)
+        nav_row.addWidget(self.chk_tdm, 0)
+
+        lbl_bus = QtWidgets.QLabel("匯流排:")
+        lbl_bus.setObjectName("SecondaryText")
+        nav_row.addWidget(lbl_bus, 0)
+
+        self.bus_spin = QtWidgets.QSpinBox()
+        self.bus_spin.setRange(1, 4)
+        self.bus_spin.setValue(2)
+        self.bus_spin.setFixedWidth(50)
+        self.bus_spin.valueChanged.connect(self._on_mode_change)
+        nav_row.addWidget(self.bus_spin, 0)
+
+        self.btn_theme = QtWidgets.QPushButton("🌙 主題: Uni 曜石黑")
+        self.btn_theme.clicked.connect(self.toggle_uni_theme)
+        nav_row.addWidget(self.btn_theme, 0)
+
+        main_vbox.addWidget(nav_bar, 0)
+
+        # 2. STREAM STATUS & PRIMARY ACTION BAR (`StreamControlBar`)
+        stream_bar = QtWidgets.QFrame()
+        stream_bar.setObjectName("StreamControlBar")
+        stream_bar.setFixedHeight(54)
+        s_row = QtWidgets.QHBoxLayout(stream_bar)
+        s_row.setContentsMargins(14, 6, 14, 6)
+        s_row.setSpacing(10)
+
+        active_tag = QtWidgets.QLabel("ACTIVE POSE")
+        active_tag.setObjectName("MintTag")
+        s_row.addWidget(active_tag, 0)
+
+        self.active_pose_lbl = QtWidgets.QLabel("BuiltIn_Wave_And_Fingers_Demo · 50/93 通道 · 內建範例")
+        self.active_pose_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+        s_row.addWidget(self.active_pose_lbl, 1)
+
+        self.tweak_summary_tag = QtWidgets.QLabel("✦ 微調: 0 軸")
+        self.tweak_summary_tag.setObjectName("PinkTag")
+        s_row.addWidget(self.tweak_summary_tag, 0)
+
+        self.btn_enable_stream = QtWidgets.QPushButton("▶ 啟用 OSC 串流 (OFF)")
+        self.btn_enable_stream.setObjectName("BtnMint")
+        self.btn_enable_stream.clicked.connect(self._toggle_stream_enable)
+        s_row.addWidget(self.btn_enable_stream, 0)
+
+        self.btn_freeze_pose = QtWidgets.QPushButton("❄ 凍結姿勢 (APS 鎖定)")
+        self.btn_freeze_pose.clicked.connect(self._toggle_pose_freeze)
+        s_row.addWidget(self.btn_freeze_pose, 0)
+
+        btn_resend = QtWidgets.QPushButton("⚡ 重發全部")
+        btn_resend.clicked.connect(lambda: self.engine.force_resend_all())
+        s_row.addWidget(btn_resend, 0)
+
+        btn_open_studio = QtWidgets.QPushButton("🎛️ 展開微調工作台")
+        btn_open_studio.setObjectName("BtnPink")
+        btn_open_studio.clicked.connect(self._open_pose_tweak_window)
+        s_row.addWidget(btn_open_studio, 0)
+
+        main_vbox.addWidget(stream_bar, 0)
+
+        # 3. CENTRAL 3-COLUMN SPLITTER WORKSPACE (ZERO TEXT OVERLAP!)
+        horiz_ori = (
+            QtCore.Qt.Orientation.Horizontal
+            if hasattr(QtCore.Qt, "Orientation")
+            else QtCore.Qt.Horizontal
         )
-        style.configure(
-            "Depth.Treeview.Heading",
-            background=p.card_hover_bg,
-            foreground=p.text_primary,
-            borderwidth=0,
-            font=(UI_FONT, 9, "bold"),
-            padding=(6, 5),
+        splitter = QtWidgets.QSplitter(horiz_ori)
+        splitter.setChildrenCollapsible(False)
+
+        # COLUMN 1: CATEGORY FOLDERS WITH 1:1 SQUARE COVERS
+        col1_panel = QtWidgets.QFrame()
+        col1_panel.setObjectName("FlatPanel")
+        col1_panel.setMinimumWidth(290)
+        c1_vbox = QtWidgets.QVBoxLayout(col1_panel)
+        c1_vbox.setContentsMargins(12, 12, 12, 12)
+        c1_vbox.setSpacing(8)
+
+        c1_hdr = QtWidgets.QHBoxLayout()
+        c1_hdr.setSpacing(6)
+        c1_tag = QtWidgets.QLabel("01 // CATEGORIES")
+        c1_tag.setObjectName("PinkTag")
+        c1_hdr.addWidget(c1_tag, 0)
+
+        c1_title = QtWidgets.QLabel("分類資料夾 (1:1 正方圖)")
+        c1_title.setStyleSheet("font-weight: bold; font-size: 13px;")
+        c1_hdr.addWidget(c1_title, 1)
+
+        btn_set_cover = QtWidgets.QPushButton("🖼️ 設封面")
+        btn_set_cover.clicked.connect(self._set_selected_category_cover)
+        c1_hdr.addWidget(btn_set_cover, 0)
+
+        btn_rescan = QtWidgets.QPushButton("🔄")
+        btn_rescan.setFixedWidth(34)
+        btn_rescan.clicked.connect(lambda: self._rescan_avaterpose_folder(keep_selection=True))
+        c1_hdr.addWidget(btn_rescan, 0)
+        c1_vbox.addLayout(c1_hdr)
+
+        self.dir_path_lbl = QtWidgets.QLabel(f"📂 {_elide_label_text(self.avaterpose_root, 36)}")
+        self.dir_path_lbl.setObjectName("MutedText")
+        c1_vbox.addWidget(self.dir_path_lbl)
+
+        c1_search_row = QtWidgets.QHBoxLayout()
+        c1_search_row.setSpacing(6)
+        self.cat_search_edit = QtWidgets.QLineEdit()
+        self.cat_search_edit.setPlaceholderText("🔍 搜尋分類或動作...")
+        if hasattr(self.cat_search_edit, "setClearButtonEnabled"):
+            self.cat_search_edit.setClearButtonEnabled(True)
+        self.cat_search_edit.textChanged.connect(lambda _txt: self._filter_category_list())
+        c1_search_row.addWidget(self.cat_search_edit, 1)
+
+        btn_choose_dir = QtWidgets.QPushButton("📁 選目錄")
+        btn_choose_dir.clicked.connect(self._choose_custom_avaterpose_folder)
+        c1_search_row.addWidget(btn_choose_dir, 0)
+
+        btn_local_dir = QtWidgets.QPushButton("➕ 本地")
+        btn_local_dir.clicked.connect(self._create_local_avaterpose_folder_ui)
+        c1_search_row.addWidget(btn_local_dir, 0)
+        c1_vbox.addLayout(c1_search_row)
+
+        self.cat_scroll = QtWidgets.QScrollArea()
+        self.cat_scroll.setWidgetResizable(True)
+        self.cat_list_container = QtWidgets.QWidget()
+        self.cat_list_container.setObjectName("ScrollContainer")
+        self.cat_list_vbox = QtWidgets.QVBoxLayout(self.cat_list_container)
+        self.cat_list_vbox.setContentsMargins(2, 2, 4, 2)
+        self.cat_list_vbox.setSpacing(6)
+        self.cat_scroll.setWidget(self.cat_list_container)
+        c1_vbox.addWidget(self.cat_scroll, 1)
+
+        splitter.addWidget(col1_panel)
+
+        # COLUMN 2: 3D POSE VISUAL GALLERY
+        col2_panel = QtWidgets.QFrame()
+        col2_panel.setObjectName("FlatPanel")
+        col2_panel.setMinimumWidth(430)
+        c2_vbox = QtWidgets.QVBoxLayout(col2_panel)
+        c2_vbox.setContentsMargins(12, 12, 12, 12)
+        c2_vbox.setSpacing(8)
+
+        c2_hdr = QtWidgets.QHBoxLayout()
+        c2_hdr.setSpacing(6)
+        c2_tag = QtWidgets.QLabel("02 // POSE GALLERY")
+        c2_tag.setObjectName("MintTag")
+        c2_hdr.addWidget(c2_tag, 0)
+
+        c2_title = QtWidgets.QLabel("3D VRM 動作視覺畫廊")
+        c2_title.setStyleSheet("font-weight: bold; font-size: 13px;")
+        c2_hdr.addWidget(c2_title, 1)
+
+        btn_vrm_mgr = QtWidgets.QPushButton("🎨 縮圖器")
+        btn_vrm_mgr.clicked.connect(self._open_vrm_thumbnailer_window)
+        c2_hdr.addWidget(btn_vrm_mgr, 0)
+
+        btn_rebuild_cache = QtWidgets.QPushButton("⚡ 快取")
+        btn_rebuild_cache.clicked.connect(self._rebuild_cache_ui)
+        c2_hdr.addWidget(btn_rebuild_cache, 0)
+
+        btn_open_folder = QtWidgets.QPushButton("📂 目錄")
+        btn_open_folder.clicked.connect(self._open_avaterpose_folder)
+        c2_hdr.addWidget(btn_open_folder, 0)
+
+        btn_browse_anim = QtWidgets.QPushButton("📄 .anim")
+        btn_browse_anim.setObjectName("BtnPinkSoft")
+        btn_browse_anim.clicked.connect(self._browse_anim_file)
+        c2_hdr.addWidget(btn_browse_anim, 0)
+
+        btn_demo = QtWidgets.QPushButton("✨ 範例")
+        btn_demo.clicked.connect(self._load_demo_anim)
+        c2_hdr.addWidget(btn_demo, 0)
+        c2_vbox.addLayout(c2_hdr)
+
+        c2_search_row = QtWidgets.QHBoxLayout()
+        c2_search_row.setSpacing(8)
+        self.pose_search_edit = QtWidgets.QLineEdit()
+        self.pose_search_edit.setPlaceholderText("🔍 搜尋當前分類動作名稱...")
+        if hasattr(self.pose_search_edit, "setClearButtonEnabled"):
+            self.pose_search_edit.setClearButtonEnabled(True)
+        self.pose_search_edit.textChanged.connect(lambda _txt: self._filter_anim_list())
+        c2_search_row.addWidget(self.pose_search_edit, 1)
+
+        self.chk_auto_apply = QtWidgets.QCheckBox("點選套用")
+        self.chk_auto_apply.setChecked(True)
+        c2_search_row.addWidget(self.chk_auto_apply, 0)
+
+        self.chk_rest_pose = QtWidgets.QCheckBox("自然站姿")
+        self.chk_rest_pose.setChecked(True)
+        self.chk_rest_pose.toggled.connect(self._on_rest_fallback_toggle)
+        c2_search_row.addWidget(self.chk_rest_pose, 0)
+
+        self.btn_gallery_mode = QtWidgets.QPushButton("🌟 巨圖模式")
+        self.btn_gallery_mode.setObjectName("BtnMintSoft")
+        self.btn_gallery_mode.clicked.connect(self._toggle_pose_gallery_mode)
+        c2_search_row.addWidget(self.btn_gallery_mode, 0)
+        c2_vbox.addLayout(c2_search_row)
+
+        prog_box = QtWidgets.QFrame()
+        prog_box.setObjectName("SubtleBox")
+        prog_row = QtWidgets.QHBoxLayout(prog_box)
+        prog_row.setContentsMargins(8, 4, 8, 4)
+        prog_row.setSpacing(8)
+
+        self.tqdm_progress_bar = QtWidgets.QProgressBar()
+        self.tqdm_progress_bar.setRange(0, 100)
+        self.tqdm_progress_bar.setValue(100)
+        self.tqdm_progress_bar.setFixedWidth(100)
+        self.tqdm_progress_bar.setFixedHeight(14)
+        prog_row.addWidget(self.tqdm_progress_bar, 0)
+
+        self.tqdm_status_lbl = QtWidgets.QLabel("🗄️ SQLite DB 就緒 · 🐢 低優先度分批預覽保護主功能")
+        self.tqdm_status_lbl.setObjectName("SecondaryText")
+        prog_row.addWidget(self.tqdm_status_lbl, 1)
+        c2_vbox.addWidget(prog_box, 0)
+
+        self.pose_scroll = ResponsivePoseScrollArea(on_width_changed=self._on_pose_gallery_width_changed)
+        self.pose_scroll.setWidgetResizable(True)
+        self.pose_grid_container = QtWidgets.QWidget()
+        self.pose_grid_container.setObjectName("ScrollContainer")
+        self.pose_grid_layout = QtWidgets.QGridLayout(self.pose_grid_container)
+        self.pose_grid_layout.setContentsMargins(4, 4, 6, 4)
+        self.pose_grid_layout.setSpacing(8)
+        self.pose_scroll.setWidget(self.pose_grid_container)
+        c2_vbox.addWidget(self.pose_scroll, 1)
+
+        splitter.addWidget(col2_panel)
+
+        # COLUMN 3: LIVE 3D STAGE + INLINE HEAD/WRIST FINE-TUNING & 93 CHANNELS
+        col3_panel = QtWidgets.QFrame()
+        col3_panel.setObjectName("FlatPanel")
+        col3_panel.setMinimumWidth(370)
+        c3_vbox = QtWidgets.QVBoxLayout(col3_panel)
+        c3_vbox.setContentsMargins(12, 12, 12, 12)
+        c3_vbox.setSpacing(8)
+
+        c3_hdr = QtWidgets.QHBoxLayout()
+        c3_hdr.setSpacing(6)
+        c3_tag = QtWidgets.QLabel("03 // STAGE & TUNE")
+        c3_tag.setObjectName("PinkTag")
+        c3_hdr.addWidget(c3_tag, 0)
+
+        c3_title = QtWidgets.QLabel("即時 3D 舞台 & 姿勢微調")
+        c3_title.setStyleSheet("font-weight: bold; font-size: 13px;")
+        c3_hdr.addWidget(c3_title, 1)
+
+        btn_pop_tweak = QtWidgets.QPushButton("🎛️ 獨立微調窗")
+        btn_pop_tweak.setObjectName("BtnPinkSoft")
+        btn_pop_tweak.clicked.connect(self._open_pose_tweak_window)
+        c3_hdr.addWidget(btn_pop_tweak, 0)
+        c3_vbox.addLayout(c3_hdr)
+
+        self.c3_vbox = c3_vbox
+        self.stage_box = QtWidgets.QFrame()
+        self.stage_box.setObjectName("SubtleBox")
+        stage_vbox = QtWidgets.QVBoxLayout(self.stage_box)
+        stage_vbox.setContentsMargins(8, 6, 8, 6)
+        stage_vbox.setSpacing(4)
+
+        stage_top = QtWidgets.QHBoxLayout()
+        stage_top.setSpacing(6)
+        self.stage_title_lbl = QtWidgets.QLabel("💃 實時 3D 姿勢舞台 (拖曳旋轉 / 滾輪縮放)")
+        self.stage_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
+        stage_top.addWidget(self.stage_title_lbl, 1)
+
+        self.rt_fps_badge = QtWidgets.QLabel("⚡ 336×340 · -- FPS")
+        self.rt_fps_badge.setObjectName("MintTag")
+        stage_top.addWidget(self.rt_fps_badge, 0)
+
+        btn_reset_cam = QtWidgets.QPushButton("視角重置")
+        btn_reset_cam.clicked.connect(self._reset_rt_camera)
+        stage_top.addWidget(btn_reset_cam, 0)
+
+        btn_stage_vrm = QtWidgets.QPushButton("🎨 換模型")
+        btn_stage_vrm.clicked.connect(self._open_vrm_thumbnailer_window)
+        stage_top.addWidget(btn_stage_vrm, 0)
+        stage_vbox.addLayout(stage_top)
+
+        # Real-Time 3D Resolution & Mode Selector Bar
+        rt_ctrl_row = QtWidgets.QHBoxLayout()
+        rt_ctrl_row.setSpacing(6)
+
+        self.chk_rt_enable = QtWidgets.QCheckBox("⚡ 實時 3D")
+        self.chk_rt_enable.setChecked(True)
+        self.chk_rt_enable.toggled.connect(self._on_rt_enable_toggled)
+        rt_ctrl_row.addWidget(self.chk_rt_enable, 0)
+
+        self.chk_rt_mirror = QtWidgets.QCheckBox("🪞 鏡子同向")
+        self.chk_rt_mirror.setChecked(False)
+        self.chk_rt_mirror.toggled.connect(self._on_rt_mirror_toggled)
+        rt_ctrl_row.addWidget(self.chk_rt_mirror, 0)
+
+        self.rt_res_combo = QtWidgets.QComboBox()
+        self.rt_res_combo.addItem("🌟 原生清晰 1:1 (完整網格·推薦)", "native")
+        self.rt_res_combo.addItem("💎 超清 SSAA 1.25x (極致抗鋸齒)", "ultra_crisp")
+        self.rt_res_combo.addItem("🟢 平衡流暢 0.85x (高速完整網格)", "balanced")
+        self.rt_res_combo.addItem("⚡ 輕量高速 0.70x (低負載完整網格)", "fast")
+        self.rt_res_combo.currentIndexChanged.connect(self._on_rt_res_combo_changed)
+        rt_ctrl_row.addWidget(self.rt_res_combo, 1)
+
+        self.chk_rt_auto_down = QtWidgets.QCheckBox("自動降級")
+        self.chk_rt_auto_down.setChecked(False)
+        self.chk_rt_auto_down.toggled.connect(lambda c: setattr(self, "rt_auto_downgrade", bool(c)))
+        rt_ctrl_row.addWidget(self.chk_rt_auto_down, 0)
+        stage_vbox.addLayout(rt_ctrl_row)
+
+        self.live_stage_lbl = RealtimeStageLabelWidget(
+            on_camera_changed=self._on_rt_camera_dragged,
+            on_reset_camera=self._reset_rt_camera,
+            on_stage_resized=self._on_live_stage_resized,
         )
-        style.map(
-            "Depth.Treeview",
-            background=[("selected", "#10B981")],
-            foreground=[("selected", "#FFFFFF")],
+        self.live_stage_lbl.setText("⏳ 正在渲染 3D VRM 舞台…")
+        align_c = (
+            QtCore.Qt.AlignmentFlag.AlignCenter
+            if hasattr(QtCore.Qt, "AlignmentFlag")
+            else QtCore.Qt.AlignCenter
         )
-        style.configure(
-            "Floating.Horizontal.TScale",
-            background="#162033",
-            troughcolor="#334155",
-            borderwidth=0,
-            lightcolor="#162033",
-            darkcolor="#162033",
+        self.live_stage_lbl.setAlignment(align_c)
+        self.live_stage_lbl.setMinimumSize(260, 180)
+        stage_vbox.addWidget(self.live_stage_lbl, 1)
+
+        # Vertical Splitter inside Column 3 so user can ALSO drag to resize the 3D Stage vs Bottom Drawer!
+        vert_ori = (
+            QtCore.Qt.Orientation.Vertical
+            if hasattr(QtCore.Qt, "Orientation")
+            else QtCore.Qt.Vertical
         )
+        self.col3_vsplitter = QtWidgets.QSplitter(vert_ori)
+        self.col3_vsplitter.setChildrenCollapsible(False)
+        self.col3_vsplitter.addWidget(self.stage_box)
 
-        self.navbar_frame.configure(bg=p.nav_bg, highlightbackground=p.nav_border)
-        self.nav_left_lbl.configure(bg=p.nav_bg, fg=p.text_secondary)
-        self.nav_center_lbl.configure(bg=p.nav_bg, fg=p.text_primary)
-        self.nav_conn_box.configure(bg=p.nav_bg)
-        for lbl in self.nav_conn_labels:
-            lbl.configure(bg=p.nav_bg, fg=p.text_secondary)
-        self.ip_entry.configure(bg=p.input_bg, fg=p.text_primary, insertbackground=p.text_primary)
-        self.port_entry.configure(bg=p.input_bg, fg=p.text_primary, insertbackground=p.text_primary)
-        self.bus_spin.configure(bg=p.input_bg, fg=p.text_primary)
-        self.tdm_chk.configure(
-            bg=p.nav_bg, fg=p.text_primary, activebackground=p.nav_bg, selectcolor=p.input_bg
+        self.drawer_panel = QtWidgets.QWidget()
+        self.drawer_panel.setObjectName("TabPage")
+        drawer_vbox = QtWidgets.QVBoxLayout(self.drawer_panel)
+        drawer_vbox.setContentsMargins(0, 0, 0, 0)
+        drawer_vbox.setSpacing(6)
+
+        # PULL-UP COLLAPSIBLE BOTTOM DRAWER HANDLE BAR (`點擊或向上拉展開詳情 / 收起放大 3D 舞台`)
+        self.drawer_handle_bar = PullUpDrawerHandleBar(
+            on_pull_up=lambda: self._set_col3_drawer_state(expanded=True),
+            on_push_down=lambda: self._set_col3_drawer_state(expanded=False),
+            on_toggle=lambda: self._set_col3_drawer_state(expanded=not self.col3_drawer_expanded),
         )
-        self.btn_theme_toggle.configure(
-            text=self._get_theme_badge_text(),
-            bg="#1E293B" if p.is_dark else "#F1F5F9",
-            fg="#F8FAFC" if p.is_dark else "#0F172A",
-            activebackground="#334155" if p.is_dark else "#E2E8F0",
+        drawer_hdr_row = QtWidgets.QHBoxLayout(self.drawer_handle_bar)
+        drawer_hdr_row.setContentsMargins(8, 6, 8, 6)
+        drawer_hdr_row.setSpacing(6)
+
+        self.btn_drawer_tweak = QtWidgets.QPushButton("▲ 展開：🎛️ 頭部 & 手腕微調")
+        self.btn_drawer_tweak.setObjectName("BtnPinkSoft")
+        self.btn_drawer_tweak.clicked.connect(lambda: self._on_drawer_tab_button_clicked(0))
+        drawer_hdr_row.addWidget(self.btn_drawer_tweak, 1)
+
+        self.btn_drawer_channels = QtWidgets.QPushButton("▲ 展開：📊 93 通道列表")
+        self.btn_drawer_channels.setObjectName("BtnMintSoft")
+        self.btn_drawer_channels.clicked.connect(lambda: self._on_drawer_tab_button_clicked(1))
+        drawer_hdr_row.addWidget(self.btn_drawer_channels, 1)
+
+        self.btn_drawer_toggle = QtWidgets.QPushButton("▲ 向上拉開詳情")
+        self.btn_drawer_toggle.clicked.connect(lambda: self._set_col3_drawer_state(expanded=not self.col3_drawer_expanded))
+        drawer_hdr_row.addWidget(self.btn_drawer_toggle, 0)
+
+        drawer_vbox.addWidget(self.drawer_handle_bar, 0)
+
+        self.col3_tabs = QtWidgets.QTabWidget()
+
+        # TAB 1: INLINE HEAD DIRECTION & WRIST ANGLE FINE-TUNING (WRAPPED IN SCROLL AREA SO TEXT NEVER SQUISHES!)
+        tweak_tab = QtWidgets.QWidget()
+        tweak_tab.setObjectName("TabPage")
+        tweak_tab_outer = QtWidgets.QVBoxLayout(tweak_tab)
+        tweak_tab_outer.setContentsMargins(0, 0, 0, 0)
+        tweak_tab_outer.setSpacing(0)
+
+        self.tweak_scroll = QtWidgets.QScrollArea()
+        self.tweak_scroll.setWidgetResizable(True)
+        self.tweak_scroll_container = QtWidgets.QWidget()
+        self.tweak_scroll_container.setObjectName("ScrollContainer")
+        tw_vbox = QtWidgets.QVBoxLayout(self.tweak_scroll_container)
+        tw_vbox.setContentsMargins(8, 8, 8, 8)
+        tw_vbox.setSpacing(8)
+
+        head_box = QtWidgets.QFrame()
+        head_box.setObjectName("SubtleBox")
+        head_box.setMinimumHeight(182)
+        head_row = QtWidgets.QHBoxLayout(head_box)
+        head_row.setContentsMargins(8, 8, 8, 8)
+        head_row.setSpacing(10)
+
+        self.inline_gimbal = HeadGimbalPadWidget(
+            engine=self.engine,
+            on_changed=self._on_inline_tweak_changed,
+            palette_fn=lambda: self.palette,
+            size_px=118,
         )
+        head_row.addWidget(self.inline_gimbal, 0)
 
-        self.hero_canvas.configure(bg=p.page_bg)
-        for col_canvas in (self.col1_canvas, self.col2_canvas, self.col3_canvas):
-            col_canvas.configure(bg=p.page_bg)
+        head_sliders_col = QtWidgets.QVBoxLayout()
+        head_sliders_col.setSpacing(4)
+        h_hdr = QtWidgets.QHBoxLayout()
+        h_lbl = QtWidgets.QLabel("👤 頭部方向微調 (拖曳十字或拉桿)")
+        h_lbl.setMinimumHeight(24)
+        h_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
+        h_hdr.addWidget(h_lbl, 1)
+        btn_h_rst = QtWidgets.QPushButton("頭部歸零")
+        btn_h_rst.setMinimumHeight(24)
+        btn_h_rst.clicked.connect(self._reset_head_inline)
+        h_hdr.addWidget(btn_h_rst, 0)
+        head_sliders_col.addLayout(h_hdr)
 
-        self.col1_inner.configure(bg=p.card_bg)
-        self.col1_search_bar.configure(bg=p.card_hover_bg, highlightbackground=p.card_border)
-        self.cat_search_icon_lbl.configure(bg=p.card_hover_bg, fg=p.text_secondary)
-        self.cat_search_entry.configure(bg=p.card_bg, fg=p.text_primary, insertbackground=p.text_primary)
-        self.btn_clear_cat_search.configure(
-            bg=p.card_hover_bg, fg=p.text_secondary, activebackground=p.card_border, activeforeground=p.text_primary
-        )
-        self.btn_choose_pose_dir.configure(
-            bg=p.layer1_icon_bg, fg=p.layer1_icon_fg, activebackground=p.card_border
-        )
-        self.btn_create_local_dir.configure(
-            bg=p.card_bg, fg=p.text_primary, activebackground=p.card_border
-        )
-        self.cat_canvas.configure(bg=p.card_bg)
+        for cid, short_lbl, dsc in (
+            (CH_HEAD_TURN, "左右轉頭 (Turn)", 45.0),
+            (CH_HEAD_NOD, "上下俯仰 (Nod)", 40.0),
+            (CH_HEAD_TILT, "左右歪頭 (Tilt)", 40.0),
+        ):
+            head_sliders_col.addWidget(self._create_inline_tweak_slider_row(cid, short_lbl, dsc))
 
-        self.col2_inner.configure(bg=p.card_bg)
-        self.col2_search_bar.configure(bg=p.card_hover_bg, highlightbackground=p.card_border)
-        self.search_icon_lbl.configure(bg=p.card_hover_bg, fg=p.text_secondary)
-        self.search_entry.configure(bg=p.card_bg, fg=p.text_primary, insertbackground=p.text_primary)
-        self.chk_auto_apply.configure(
-            bg=p.card_hover_bg, fg=p.text_primary, activebackground=p.card_hover_bg, selectcolor=p.card_bg
-        )
-        self.chk_rest_pose.configure(
-            bg=p.card_hover_bg, fg=p.text_primary, activebackground=p.card_hover_bg, selectcolor=p.card_bg
-        )
-        self.pose_canvas.configure(bg=p.card_bg)
+        self.chk_inline_neck = QtWidgets.QCheckBox("🔗 頭頸自然聯動 (頸部 45% 自動跟隨)")
+        self.chk_inline_neck.setMinimumHeight(22)
+        self.chk_inline_neck.setChecked(True)
+        self.chk_inline_neck.toggled.connect(self._on_inline_neck_coupled)
+        head_sliders_col.addWidget(self.chk_inline_neck)
 
-        self.col3_inner.configure(bg=p.card_bg)
-        self.col3_filter_bar.configure(bg=p.card_bg)
-        self._set_muscle_group_filter(self.selected_muscle_group)
+        head_row.addLayout(head_sliders_col, 1)
+        tw_vbox.addWidget(head_box, 0)
 
-        self.floating_canvas.configure(bg=p.page_bg)
+        wrist_box = QtWidgets.QFrame()
+        wrist_box.setObjectName("SubtleBox")
+        wrist_box.setMinimumHeight(252)
+        w_vbox = QtWidgets.QVBoxLayout(wrist_box)
+        w_vbox.setContentsMargins(8, 8, 8, 8)
+        w_vbox.setSpacing(4)
 
-        self._redraw_hero_section()
-        self._redraw_feature_col_1()
-        self._redraw_feature_col_2()
-        self._redraw_feature_col_3()
-        self._redraw_category_cards()
-        self._redraw_pose_cards()
-        self._redraw_floating_console()
+        w_hdr = QtWidgets.QHBoxLayout()
+        w_hdr.setSpacing(4)
+        w_title = QtWidgets.QLabel("✋ 左右手腕角度微調 (彎曲 / 偏擺 / 翻腕)")
+        w_title.setMinimumHeight(24)
+        w_title.setStyleSheet("font-weight: bold; font-size: 12px;")
+        w_hdr.addWidget(w_title, 1)
 
-    # --------------------------------------------------------------------------
-    # BUILD UI LAYOUT
-    # --------------------------------------------------------------------------
+        btn_w_mir = QtWidgets.QPushButton("🪞 右手同左手")
+        btn_w_mir.setMinimumHeight(24)
+        btn_w_mir.clicked.connect(lambda: self._mirror_wrists_inline("left"))
+        w_hdr.addWidget(btn_w_mir, 0)
 
-    def _build_ui(self) -> None:
-        p = self.palette
+        btn_w_rst = QtWidgets.QPushButton("手腕歸零")
+        btn_w_rst.setMinimumHeight(24)
+        btn_w_rst.clicked.connect(self._reset_wrists_inline)
+        w_hdr.addWidget(btn_w_rst, 0)
+        w_vbox.addLayout(w_hdr)
 
-        # 1. STICKY TOP NAVBAR
-        self.navbar_frame = tk.Frame(
-            self.root,
-            bg=p.nav_bg,
-            highlightbackground=p.nav_border,
-            highlightthickness=1,
-            padx=20,
-            pady=8,
-        )
-        self.navbar_frame.pack(fill="x", side="top")
+        for cid, short_lbl, dsc in (
+            (CH_L_WRIST_DOWN_UP, "左手腕上下彎曲", 60.0),
+            (CH_L_WRIST_IN_OUT, "左手腕內外偏擺", 40.0),
+            (CH_L_FOREARM_TWIST, "左手腕/前臂翻轉", 90.0),
+            (CH_R_WRIST_DOWN_UP, "右手腕上下彎曲", 60.0),
+            (CH_R_WRIST_IN_OUT, "右手腕內外偏擺", 40.0),
+            (CH_R_FOREARM_TWIST, "右手腕/前臂翻轉", 90.0),
+        ):
+            w_vbox.addWidget(self._create_inline_tweak_slider_row(cid, short_lbl, dsc))
 
-        self.nav_left_lbl = tk.Label(
-            self.navbar_frame,
-            text="← Minito_OSCPOSE",
-            bg=p.nav_bg,
-            fg=p.text_secondary,
-            font=(UI_FONT, 10, "bold"),
-        )
-        self.nav_left_lbl.pack(side="left", padx=(0, 14))
+        tw_vbox.addWidget(wrist_box, 0)
 
-        self.nav_center_lbl = tk.Label(
-            self.navbar_frame,
-            text="#46 Dimensional Layering · Design in Depth",
-            bg=p.nav_bg,
-            fg=p.text_primary,
-            font=(UI_FONT, 11, "bold"),
-        )
-        self.nav_center_lbl.pack(side="left")
+        tw_bot = QtWidgets.QHBoxLayout()
+        tw_bot.setSpacing(6)
+        btn_save_inline = QtWidgets.QPushButton("💾 另存微調後 .anim")
+        btn_save_inline.setMinimumHeight(28)
+        btn_save_inline.setObjectName("BtnMint")
+        btn_save_inline.clicked.connect(lambda: self._save_tweaked_pose_dialog(parent_win=self.win))
+        tw_bot.addWidget(btn_save_inline, 1)
 
-        self.btn_theme_toggle = tk.Button(
-            self.navbar_frame,
-            text=self._get_theme_badge_text(),
-            command=self._cycle_theme_mode,
-            bg="#F1F5F9",
-            fg="#0F172A",
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=4,
-            cursor="hand2",
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.btn_theme_toggle.pack(side="right", padx=(8, 0))
+        btn_rst_all_inline = QtWidgets.QPushButton("🔄 全部微調歸零")
+        btn_rst_all_inline.setMinimumHeight(28)
+        btn_rst_all_inline.setObjectName("BtnPink")
+        btn_rst_all_inline.clicked.connect(self._reset_all_inline)
+        tw_bot.addWidget(btn_rst_all_inline, 1)
+        tw_vbox.addLayout(tw_bot)
+        tw_vbox.addStretch(1)
 
-        self.nav_conn_box = tk.Frame(self.navbar_frame, bg=p.nav_bg)
-        self.nav_conn_box.pack(side="right", padx=6)
-        self.nav_conn_labels: List[tk.Label] = []
+        self.tweak_scroll.setWidget(self.tweak_scroll_container)
+        tweak_tab_outer.addWidget(self.tweak_scroll, 1)
+        self.col3_tabs.addTab(tweak_tab, "🎛️ 頭部 & 手腕微調")
 
-        self.ip_var = tk.StringVar(value="127.0.0.1")
-        self.port_var = tk.IntVar(value=9000)
-        self.tdm_var = tk.BooleanVar(value=True)
-        self.bus_var = tk.IntVar(value=2)
-        self.enable_var = tk.BooleanVar(value=False)
-        self.freeze_var = tk.BooleanVar(value=False)
+        # TAB 2: 93-CHANNEL MONITOR & SINGLE-CHANNEL SLIDER
+        ch_tab = QtWidgets.QWidget()
+        ch_tab.setObjectName("TabPage")
+        ch_vbox = QtWidgets.QVBoxLayout(ch_tab)
+        ch_vbox.setContentsMargins(8, 8, 8, 8)
+        ch_vbox.setSpacing(6)
 
-        lbl_osc = tk.Label(self.nav_conn_box, text="OSC 目標:", font=(UI_FONT, 9, "bold"))
-        lbl_osc.pack(side="left", padx=(0, 4))
-        self.nav_conn_labels.append(lbl_osc)
+        sel_box = QtWidgets.QFrame()
+        sel_box.setObjectName("SubtleBox")
+        sel_row = QtWidgets.QHBoxLayout(sel_box)
+        sel_row.setContentsMargins(8, 4, 8, 4)
+        sel_row.setSpacing(6)
 
-        self.ip_entry = tk.Entry(
-            self.nav_conn_box, textvariable=self.ip_var, width=11, relief="solid", bd=1, font=(UI_FONT, 9)
-        )
-        self.ip_entry.pack(side="left", padx=2, ipady=1)
+        self.quick_ch_lbl = QtWidgets.QLabel("🎯 CH15 頭部左右轉")
+        self.quick_ch_lbl.setFixedWidth(128)
+        self.quick_ch_lbl.setStyleSheet("font-weight: bold; font-size: 11px;")
+        sel_row.addWidget(self.quick_ch_lbl, 0)
 
-        lbl_colon = tk.Label(self.nav_conn_box, text=":", font=(UI_FONT, 9, "bold"))
-        lbl_colon.pack(side="left")
-        self.nav_conn_labels.append(lbl_colon)
+        self.quick_ch_slider = QtWidgets.QSlider(horiz_ori)
+        self.quick_ch_slider.setRange(-100, 100)
+        self.quick_ch_slider.setValue(0)
+        self.quick_ch_slider.valueChanged.connect(self._on_quick_table_slider_changed)
+        sel_row.addWidget(self.quick_ch_slider, 1)
 
-        self.port_entry = tk.Entry(
-            self.nav_conn_box, textvariable=self.port_var, width=5, relief="solid", bd=1, font=(UI_FONT, 9)
-        )
-        self.port_entry.pack(side="left", padx=2, ipady=1)
+        self.quick_ch_val_lbl = QtWidgets.QLabel("+0.00")
+        self.quick_ch_val_lbl.setObjectName("MintTag")
+        self.quick_ch_val_lbl.setFixedWidth(52)
+        sel_row.addWidget(self.quick_ch_val_lbl, 0)
 
-        tk.Button(
-            self.nav_conn_box,
-            text="套用",
-            command=self._apply_connection,
-            bg="#6366F1",
-            fg="#FFFFFF",
-            activebackground="#4F46E5",
-            activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            padx=9,
-            pady=2,
-            cursor="hand2",
-            font=(UI_FONT, 9, "bold"),
-        ).pack(side="left", padx=(4, 10))
+        btn_q_zero = QtWidgets.QPushButton("0")
+        btn_q_zero.setFixedWidth(28)
+        btn_q_zero.clicked.connect(self._reset_selected_table_channel)
+        sel_row.addWidget(btn_q_zero, 0)
+        ch_vbox.addWidget(sel_box, 0)
 
-        self.tdm_chk = tk.Checkbutton(
-            self.nav_conn_box,
-            text="TDM 多工同步",
-            variable=self.tdm_var,
-            command=self._on_mode_change,
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.tdm_chk.pack(side="left", padx=2)
-
-        lbl_bus = tk.Label(self.nav_conn_box, text="匯流排:", font=(UI_FONT, 9))
-        lbl_bus.pack(side="left", padx=(4, 2))
-        self.nav_conn_labels.append(lbl_bus)
-
-        self.bus_spin = tk.Spinbox(
-            self.nav_conn_box,
-            from_=1,
-            to=4,
-            textvariable=self.bus_var,
-            width=2,
-            command=self._on_mode_change,
-            relief="solid",
-            bd=1,
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.bus_spin.pack(side="left", padx=2)
-
-        # MAIN CONTAINER
-        self.main_container = tk.Frame(self.root, bg=p.page_bg)
-        self.main_container.pack(fill="both", expand=True, padx=22, pady=(8, 14))
-
-        # 2. HERO WITH LAYERED CARDS
-        self.hero_canvas = tk.Canvas(
-            self.main_container,
-            height=138,
-            bg=p.page_bg,
-            highlightthickness=0,
-            bd=0,
-        )
-        self.hero_canvas.pack(fill="x", pady=(0, 10))
-        self.hero_canvas.bind("<Configure>", lambda _e: self._redraw_hero_section())
-        self.hero_canvas.bind("<Button-1>", self._on_hero_canvas_click)
-
-        # 3. FEATURE CARDS WITH OFFSET GRADIENT SHADOWS
-        self.features_grid = tk.Frame(self.main_container, bg=p.page_bg)
-        self.features_grid.pack(fill="both", expand=True, pady=(0, 10))
-        self.features_grid.grid_columnconfigure(0, weight=33, minsize=340)
-        self.features_grid.grid_columnconfigure(1, weight=34, minsize=360)
-        self.features_grid.grid_columnconfigure(2, weight=33, minsize=350)
-        self.features_grid.grid_rowconfigure(0, weight=1)
-
-        # --- FEATURE CARD 1: LAYER 1 (Category Cover Gallery + Category Quick Search + Folder Selector) ---
-        self.col1_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
-        self.col1_canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.col1_inner = tk.Frame(self.col1_canvas, bg=p.card_bg, bd=0, highlightthickness=0)
-
-        self.col1_search_bar = tk.Frame(
-            self.col1_inner,
-            bg=p.card_hover_bg,
-            highlightbackground=p.card_border,
-            highlightthickness=1,
-            padx=6,
-            pady=5,
-        )
-        self.col1_search_bar.pack(fill="x", pady=(0, 6))
-
-        self.cat_search_icon_lbl = tk.Label(self.col1_search_bar, text="🔍", font=(UI_FONT, 9))
-        self.cat_search_icon_lbl.pack(side="left", padx=(0, 3))
-
-        self.cat_search_var = tk.StringVar(value="")
-        self.cat_search_var.trace_add("write", lambda *_: self._filter_category_list())
-        self.cat_search_entry = tk.Entry(
-            self.col1_search_bar, textvariable=self.cat_search_var, relief="solid", bd=1, font=(UI_FONT, 9)
-        )
-        self.cat_search_entry.pack(side="left", fill="x", expand=True, ipady=1, padx=(0, 2))
-
-        self.btn_clear_cat_search = tk.Button(
-            self.col1_search_bar,
-            text="✕",
-            command=lambda: self.cat_search_var.set(""),
-            relief="flat",
-            bd=0,
-            padx=4,
-            pady=1,
-            cursor="hand2",
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.btn_clear_cat_search.pack(side="left", padx=(0, 4))
-
-        self.btn_choose_pose_dir = tk.Button(
-            self.col1_search_bar,
-            text="📁 選目錄",
-            command=self._choose_custom_avaterpose_folder,
-            relief="flat",
-            bd=0,
-            padx=6,
-            pady=2,
-            cursor="hand2",
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.btn_choose_pose_dir.pack(side="left", padx=(0, 3))
-
-        self.btn_create_local_dir = tk.Button(
-            self.col1_search_bar,
-            text="➕ 本地建立",
-            command=self._create_local_avaterpose_folder_ui,
-            relief="solid",
-            bd=1,
-            padx=6,
-            pady=1,
-            cursor="hand2",
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.btn_create_local_dir.pack(side="left")
-
-        cat_list_wrap = tk.Frame(self.col1_inner, bg=p.card_bg, bd=0, highlightthickness=0)
-        cat_list_wrap.pack(fill="both", expand=True)
-
-        self.cat_canvas = tk.Canvas(cat_list_wrap, bg=p.card_bg, highlightthickness=0, bd=0)
-        self.cat_scrollbar = ttk.Scrollbar(cat_list_wrap, orient="vertical", command=self.cat_canvas.yview)
-        self.cat_canvas.configure(yscrollcommand=self.cat_scrollbar.set)
-        self.cat_canvas.pack(side="left", fill="both", expand=True)
-        self.cat_scrollbar.pack(side="right", fill="y")
-
-        self.col1_canvas.bind("<Configure>", lambda _e: self._redraw_feature_col_1())
-        self.col1_canvas.bind("<Button-1>", self._on_col1_header_click)
-        self.cat_canvas.bind("<Configure>", lambda _e: self._redraw_category_cards())
-        self.cat_canvas.bind("<Motion>", self._on_cat_canvas_motion)
-        self.cat_canvas.bind("<Leave>", self._on_cat_canvas_leave)
-        self.cat_canvas.bind("<Button-1>", self._on_cat_canvas_click)
-        self.cat_canvas.bind("<MouseWheel>", lambda e: self.cat_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
-        self.cat_canvas.bind("<Button-4>", lambda _e: self.cat_canvas.yview_scroll(-1, "units"))
-        self.cat_canvas.bind("<Button-5>", lambda _e: self.cat_canvas.yview_scroll(1, "units"))
-
-        # --- FEATURE CARD 2: LAYER 2 ---
-        self.col2_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
-        self.col2_canvas.grid(row=0, column=1, sticky="nsew", padx=8)
-        self.col2_inner = tk.Frame(self.col2_canvas, bg=p.card_bg, bd=0, highlightthickness=0)
-
-        self.col2_search_bar = tk.Frame(
-            self.col2_inner,
-            bg=p.card_hover_bg,
-            highlightbackground=p.card_border,
-            highlightthickness=1,
-            padx=8,
-            pady=5,
-        )
-        self.col2_search_bar.pack(fill="x", pady=(0, 6))
-
-        self.search_icon_lbl = tk.Label(self.col2_search_bar, text="🔍", font=(UI_FONT, 9))
-        self.search_icon_lbl.pack(side="left", padx=(0, 4))
-
-        self.search_var = tk.StringVar(value="")
-        self.search_var.trace_add("write", lambda *_: self._filter_anim_list())
-        self.search_entry = tk.Entry(
-            self.col2_search_bar, textvariable=self.search_var, relief="solid", bd=1, font=(UI_FONT, 9)
-        )
-        self.search_entry.pack(side="left", fill="x", expand=True, ipady=1, padx=(0, 6))
-
-        self.auto_apply_var = tk.BooleanVar(value=True)
-        self.chk_auto_apply = tk.Checkbutton(
-            self.col2_search_bar,
-            text="點選套用",
-            variable=self.auto_apply_var,
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.chk_auto_apply.pack(side="left", padx=2)
-
-        self.rest_fallback_var = tk.BooleanVar(value=True)
-        self.chk_rest_pose = tk.Checkbutton(
-            self.col2_search_bar,
-            text="自然站姿",
-            variable=self.rest_fallback_var,
-            command=self._on_rest_fallback_toggle,
-            font=(UI_FONT, 9, "bold"),
-        )
-        self.chk_rest_pose.pack(side="left", padx=2)
-
-        pose_list_wrap = tk.Frame(self.col2_inner, bg=p.card_bg, bd=0, highlightthickness=0)
-        pose_list_wrap.pack(fill="both", expand=True)
-
-        self.pose_canvas = tk.Canvas(pose_list_wrap, bg=p.card_bg, highlightthickness=0, bd=0)
-        self.pose_scrollbar = ttk.Scrollbar(pose_list_wrap, orient="vertical", command=self.pose_canvas.yview)
-        self.pose_canvas.configure(yscrollcommand=self.pose_scrollbar.set)
-        self.pose_canvas.pack(side="left", fill="both", expand=True)
-        self.pose_scrollbar.pack(side="right", fill="y")
-
-        self.col2_canvas.bind("<Configure>", lambda _e: self._redraw_feature_col_2())
-        self.col2_canvas.bind("<Button-1>", self._on_col2_header_click)
-        self.pose_canvas.bind("<Configure>", lambda _e: self._redraw_pose_cards())
-        self.pose_canvas.bind("<Motion>", self._on_pose_canvas_motion)
-        self.pose_canvas.bind("<Leave>", self._on_pose_canvas_leave)
-        self.pose_canvas.bind("<Button-1>", self._on_pose_canvas_click)
-        self.pose_canvas.bind("<MouseWheel>", lambda e: self.pose_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
-        self.pose_canvas.bind("<Button-4>", lambda _e: self.pose_canvas.yview_scroll(-1, "units"))
-        self.pose_canvas.bind("<Button-5>", lambda _e: self.pose_canvas.yview_scroll(1, "units"))
-
-        # --- FEATURE CARD 3: LAYER 3 ---
-        self.col3_canvas = tk.Canvas(self.features_grid, bg=p.page_bg, highlightthickness=0, bd=0)
-        self.col3_canvas.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
-        self.col3_inner = tk.Frame(self.col3_canvas, bg=p.card_bg, bd=0, highlightthickness=0)
-
-        self.col3_filter_bar = tk.Frame(self.col3_inner, bg=p.card_bg, bd=0, highlightthickness=0)
-        self.col3_filter_bar.pack(fill="x", pady=(0, 6))
-
-        self.group_buttons: Dict[str, tk.Button] = {}
-        groups = [
+        flt_row = QtWidgets.QHBoxLayout()
+        flt_row.setSpacing(4)
+        self.group_buttons: Dict[str, QtWidgets.QPushButton] = {}
+        for g_key, g_label in (
             ("ALL", "全部(93)"),
             ("Root & Height", "根骨骼(4)"),
             ("Torso & Head", "軀幹(15)"),
             ("Legs", "雙腿(16)"),
             ("Arms", "雙臂(18)"),
             ("Fingers", "手指(40)"),
+        ):
+            b = QtWidgets.QPushButton(g_label)
+            b.clicked.connect(lambda _c=False, k=g_key: self._set_muscle_group_filter(k))
+            flt_row.addWidget(b)
+            self.group_buttons[g_key] = b
+        ch_vbox.addLayout(flt_row)
+
+        self.ch_table = QtWidgets.QTableWidget(0, 5)
+        self.ch_table.setHorizontalHeaderLabels(["CH", "部位", "Humanoid 通道名稱", "狀態", "數值"])
+        self.ch_table.verticalHeader().setVisible(False)
+        self.ch_table.setAlternatingRowColors(True)
+        sel_behavior = (
+            QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows
+            if hasattr(QtWidgets.QAbstractItemView, "SelectionBehavior")
+            else QtWidgets.QAbstractItemView.SelectRows
+        )
+        edit_trig = (
+            QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers
+            if hasattr(QtWidgets.QAbstractItemView, "EditTrigger")
+            else QtWidgets.QAbstractItemView.NoEditTriggers
+        )
+        self.ch_table.setSelectionBehavior(sel_behavior)
+        self.ch_table.setEditTriggers(edit_trig)
+        self.ch_table.setColumnWidth(0, 38)
+        self.ch_table.setColumnWidth(1, 68)
+        self.ch_table.setColumnWidth(2, 138)
+        self.ch_table.setColumnWidth(3, 72)
+        self.ch_table.setColumnWidth(4, 56)
+        self.ch_table.itemSelectionChanged.connect(self._on_table_row_selected)
+        ch_vbox.addWidget(self.ch_table, 1)
+
+        self.col3_tabs.addTab(ch_tab, "📊 93 通道列表")
+        self.col3_tabs.currentChanged.connect(self._on_col3_tab_changed)
+        drawer_vbox.addWidget(self.col3_tabs, 1)
+        self.col3_vsplitter.addWidget(self.drawer_panel)
+        self.col3_vsplitter.setStretchFactor(0, 1)
+        self.col3_vsplitter.setStretchFactor(1, 0)
+        c3_vbox.addWidget(self.col3_vsplitter, 1)
+        self._set_col3_drawer_state(expanded=False, refresh_stage=False)
+
+        splitter.addWidget(col3_panel)
+        splitter.setStretchFactor(0, 26)
+        splitter.setStretchFactor(1, 44)
+        splitter.setStretchFactor(2, 30)
+        main_vbox.addWidget(splitter, 1)
+
+        # 4. BOTTOM FLAT CONSOLE BAR (`BottomConsoleBar`)
+        bot_bar = QtWidgets.QFrame()
+        bot_bar.setObjectName("BottomConsoleBar")
+        bot_bar.setFixedHeight(84)
+        bot_row = QtWidgets.QHBoxLayout(bot_bar)
+        bot_row.setContentsMargins(14, 8, 14, 8)
+        bot_row.setSpacing(16)
+
+        bot_left = QtWidgets.QVBoxLayout()
+        bot_left.setSpacing(6)
+
+        t_row = QtWidgets.QHBoxLayout()
+        t_row.setSpacing(8)
+        btn_play = QtWidgets.QPushButton("▶ 播放")
+        btn_play.setObjectName("BtnMint")
+        btn_play.clicked.connect(self._play)
+        t_row.addWidget(btn_play, 0)
+
+        btn_pause = QtWidgets.QPushButton("⏸ 暫停")
+        btn_pause.clicked.connect(self._pause)
+        t_row.addWidget(btn_pause, 0)
+
+        btn_stop = QtWidgets.QPushButton("⏹ 重置")
+        btn_stop.clicked.connect(self._stop)
+        t_row.addWidget(btn_stop, 0)
+
+        lbl_tl = QtWidgets.QLabel("⏱️ 時間軸:")
+        lbl_tl.setObjectName("SecondaryText")
+        t_row.addWidget(lbl_tl, 0)
+
+        self.timeline_slider = QtWidgets.QSlider(horiz_ori)
+        self.timeline_slider.setRange(0, 300)
+        self.timeline_slider.setValue(0)
+        self.timeline_slider.valueChanged.connect(self._on_timeline_slider_changed)
+        t_row.addWidget(self.timeline_slider, 1)
+
+        self.time_readout_lbl = QtWidgets.QLabel("0.00s / 3.00s")
+        self.time_readout_lbl.setObjectName("MintTag")
+        self.time_readout_lbl.setFixedWidth(96)
+        t_row.addWidget(self.time_readout_lbl, 0)
+
+        self.chk_loop = QtWidgets.QCheckBox("循環")
+        self.chk_loop.setChecked(True)
+        self.chk_loop.toggled.connect(lambda c: setattr(self.engine, "loop", bool(c)))
+        t_row.addWidget(self.chk_loop, 0)
+        bot_left.addLayout(t_row)
+
+        h_row = QtWidgets.QHBoxLayout()
+        h_row.setSpacing(8)
+        lbl_ht = QtWidgets.QLabel("📏 角色高度微調 (Menu Height):")
+        lbl_ht.setObjectName("SecondaryText")
+        h_row.addWidget(lbl_ht, 0)
+
+        self.height_slider = QtWidgets.QSlider(horiz_ori)
+        self.height_slider.setRange(0, 100)
+        self.height_slider.setValue(50)
+        self.height_slider.valueChanged.connect(self._on_height_slider_changed)
+        h_row.addWidget(self.height_slider, 1)
+
+        self.height_readout_lbl = QtWidgets.QLabel("50% (+0.00m)")
+        self.height_readout_lbl.setObjectName("PinkTag")
+        self.height_readout_lbl.setFixedWidth(96)
+        h_row.addWidget(self.height_readout_lbl, 0)
+
+        btn_rst_h = QtWidgets.QPushButton("重置 50%")
+        btn_rst_h.clicked.connect(self._reset_height)
+        h_row.addWidget(btn_rst_h, 0)
+        bot_left.addLayout(h_row)
+
+        bot_row.addLayout(bot_left, 3)
+
+        root_box = QtWidgets.QFrame()
+        root_box.setObjectName("SubtleBox")
+        root_grid = QtWidgets.QGridLayout(root_box)
+        root_grid.setContentsMargins(10, 6, 10, 6)
+        root_grid.setHorizontalSpacing(14)
+        root_grid.setVerticalSpacing(4)
+
+        self.root_val_labels: Dict[int, QtWidgets.QLabel] = {}
+        root_specs = [
+            (0, 0, CHANNEL_ROOT_PITCH, "CH90 俯仰 (Pitch)"),
+            (0, 1, CHANNEL_ROOT_ROLL, "CH91 側傾 (Roll)"),
+            (1, 0, CHANNEL_ROOT_YAW, "CH92 朝向 (Yaw)"),
+            (1, 1, CHANNEL_ROOT_HEIGHT, "CH93 高度 (Height)"),
         ]
-        for g_key, g_label in groups:
-            btn = tk.Button(
-                self.col3_filter_bar,
-                text=g_label,
-                command=lambda k=g_key: self._set_muscle_group_filter(k),
-                relief="flat",
-                bd=0,
-                padx=7,
-                pady=3,
-                cursor="hand2",
-                font=(UI_FONT, 9, "bold"),
-            )
-            btn.pack(side="left", padx=(0, 3))
-            self.group_buttons[g_key] = btn
+        for r_idx, c_idx, cid, r_title in root_specs:
+            cell = QtWidgets.QHBoxLayout()
+            cell.setSpacing(6)
+            k_lbl = QtWidgets.QLabel(r_title)
+            k_lbl.setObjectName("SecondaryText")
+            v_lbl = QtWidgets.QLabel("+0°" if cid != CHANNEL_ROOT_HEIGHT else "+0.00m")
+            v_lbl.setObjectName("MintTag" if cid == CHANNEL_ROOT_HEIGHT else "PinkTag")
+            v_lbl.setFixedWidth(58)
+            cell.addWidget(k_lbl, 1)
+            cell.addWidget(v_lbl, 0)
+            root_grid.addLayout(cell, r_idx, c_idx)
+            self.root_val_labels[cid] = v_lbl
 
-        tree_wrap = tk.Frame(self.col3_inner, bg=p.card_bg, bd=0, highlightthickness=0)
-        tree_wrap.pack(fill="both", expand=True)
+        bot_row.addWidget(root_box, 2)
+        main_vbox.addWidget(bot_bar, 0)
 
-        cols = ("channel_id", "group", "muscle_name", "has_curve", "current_val")
-        self.tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", style="Depth.Treeview")
-        self.tree.heading("channel_id", text="CH")
-        self.tree.heading("group", text="部位")
-        self.tree.heading("muscle_name", text="Humanoid 通道名稱")
-        self.tree.heading("has_curve", text="狀態")
-        self.tree.heading("current_val", text="數值")
+        self._populate_channel_table_rows()
 
-        self.tree.column("channel_id", width=36, anchor="center")
-        self.tree.column("group", width=78, anchor="center")
-        self.tree.column("muscle_name", width=148, anchor="w")
-        self.tree.column("has_curve", width=56, anchor="center")
-        self.tree.column("current_val", width=62, anchor="e")
-
-        tree_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=tree_scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        tree_scroll.pack(side="right", fill="y")
-
-        self.col3_canvas.bind("<Configure>", lambda _e: self._redraw_feature_col_3())
-        self._populate_tree_rows()
-
-        # ----------------------------------------------------------------------
-        # 4. FLOATING UI ELEMENTS SECTION (`bg-gradient-to-br from-slate-900 to-slate-800 rounded-3xl`)
-        # ----------------------------------------------------------------------
-        self.floating_canvas = tk.Canvas(
-            self.main_container,
-            height=178,
-            bg=p.page_bg,
-            highlightthickness=0,
-            bd=0,
+    def _create_inline_tweak_slider_row(
+        self, ch_id: int, label_text: str, deg_scale: float
+    ) -> "QtWidgets.QWidget":
+        horiz_ori = (
+            QtCore.Qt.Orientation.Horizontal
+            if hasattr(QtCore.Qt, "Orientation")
+            else QtCore.Qt.Horizontal
         )
-        self.floating_canvas.pack(fill="x")
-        self.floating_canvas.bind("<Configure>", lambda _e: self._redraw_floating_console())
-        self.floating_canvas.bind("<Button-1>", self._on_floating_canvas_click)
+        row_w = QtWidgets.QWidget()
+        row_w.setMinimumHeight(28)
+        row = QtWidgets.QHBoxLayout(row_w)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(6)
 
-        # Match the exact mid-slate color `#162033` of the console gradient so there are no dark box corners!
-        console_mid_hex = "#162033"
-        self.floating_sliders_frame = tk.Frame(self.floating_canvas, bg=console_mid_hex, bd=0, highlightthickness=0)
+        lbl = QtWidgets.QLabel(label_text)
+        lbl.setFixedWidth(122)
+        lbl.setMinimumHeight(22)
+        lbl.setStyleSheet("font-size: 12px;")
+        row.addWidget(lbl, 0)
 
-        # Row 1: Height Radial Slider (`Minito/OSC/Height`)
-        h_row = tk.Frame(self.floating_sliders_frame, bg=console_mid_hex, bd=0, highlightthickness=0)
-        h_row.pack(fill="x", pady=(0, 6))
+        slider = QtWidgets.QSlider(horiz_ori)
+        slider.setMinimumHeight(22)
+        slider.setRange(-100, 100)
+        slider.setValue(0)
+        row.addWidget(slider, 1)
 
-        tk.Label(
-            h_row,
-            text="📏 角色高度調整 (Height):",
-            bg=console_mid_hex,
-            fg="#F1F5F9",
-            font=(UI_FONT, 9, "bold"),
-            width=21,
-            anchor="w",
-        ).pack(side="left")
+        val_lbl = QtWidgets.QLabel("+0°")
+        val_lbl.setObjectName("MintTag")
+        val_lbl.setFixedWidth(46)
+        val_lbl.setMinimumHeight(22)
+        row.addWidget(val_lbl, 0)
 
-        self.height_radial_var = tk.DoubleVar(value=0.5)
-        self.height_label_var = tk.StringVar(value="50% (+0.00m)")
-        self.height_scale = ttk.Scale(
-            h_row,
-            from_=0.0,
-            to=1.0,
-            orient="horizontal",
-            variable=self.height_radial_var,
-            command=self._on_height_slider_change,
-            style="Floating.Horizontal.TScale",
+        slider.valueChanged.connect(
+            lambda v, cid=ch_id, dsc=deg_scale: self._on_inline_slider_moved(cid, v / 100.0, dsc)
         )
-        self.height_scale.pack(side="left", fill="x", expand=True, padx=8)
+        self._inline_tweak_sliders[ch_id] = (slider, val_lbl, deg_scale)
+        return row_w
 
-        tk.Label(
-            h_row,
-            textvariable=self.height_label_var,
-            bg="#1E293B",
-            fg="#38BDF8",
-            padx=6,
-            pady=2,
-            font=(UI_FONT, 9, "bold"),
-            width=13,
-        ).pack(side="left", padx=(0, 6))
-
-        tk.Button(
-            h_row,
-            text="重置 50%",
-            command=self._reset_height,
-            bg="#334155",
-            fg="#FFFFFF",
-            activebackground="#475569",
-            activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            padx=8,
-            pady=2,
-            cursor="hand2",
-            font=(UI_FONT, 9, "bold"),
-        ).pack(side="left")
-
-        # Row 2: Timeline Scrubber
-        t_row = tk.Frame(self.floating_sliders_frame, bg=console_mid_hex, bd=0, highlightthickness=0)
-        t_row.pack(fill="x")
-
-        tk.Label(
-            t_row,
-            text="⏱️ 時間軸與播放進度:",
-            bg=console_mid_hex,
-            fg="#F1F5F9",
-            font=(UI_FONT, 9, "bold"),
-            width=21,
-            anchor="w",
-        ).pack(side="left")
-
-        self.timeline_var = tk.DoubleVar(value=0.0)
-        self.timeline_scale = ttk.Scale(
-            t_row,
-            from_=0.0,
-            to=3.0,
-            orient="horizontal",
-            variable=self.timeline_var,
-            command=self._on_scrub,
-            style="Floating.Horizontal.TScale",
-        )
-        self.timeline_scale.pack(side="left", fill="x", expand=True, padx=8)
-
-        self.time_label_var = tk.StringVar(value="0.00s / 3.00s")
-        tk.Label(
-            t_row,
-            textvariable=self.time_label_var,
-            bg="#1E293B",
-            fg="#A5B4FC",
-            padx=6,
-            pady=2,
-            font=(UI_FONT, 9, "bold"),
-            width=13,
-        ).pack(side="left", padx=(0, 6))
-
-        self.loop_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(
-            t_row,
-            text="循環播放",
-            variable=self.loop_var,
-            command=lambda: setattr(self.engine, "loop", self.loop_var.get()),
-            bg=console_mid_hex,
-            fg="#E2E8F0",
-            activebackground=console_mid_hex,
-            selectcolor="#1E293B",
-            font=(UI_FONT, 9, "bold"),
-        ).pack(side="left")
-
-        self.speed_var = tk.DoubleVar(value=1.0)
-        self.hz_var = tk.DoubleVar(value=45.0)
-        self.file_label_var = tk.StringVar(
-            value="BuiltIn_Wave_And_Fingers_Demo · 50/93 通道 · 內建範例"
-        )
-
-        self.cat_listbox = None
-        self.anim_listbox = None
-
-    # --------------------------------------------------------------------------
-    # SECTION 2 RENDERER: HERO WITH LAYERED CARDS (`46-dimensional-layering.html`)
-    # --------------------------------------------------------------------------
-
-    def _redraw_hero_section(self) -> None:
-        c = self.hero_canvas
-        c.delete("all")
-        w = max(800, c.winfo_width())
-        h = max(130, c.winfo_height())
-        p = self.palette
-        page_rgb = _hex_to_rgb(p.page_bg)
-
-        c.create_text(
-            8,
-            12,
-            text="Design in Depth",
-            fill=p.text_primary,
-            font=(UI_FONT, 24, "bold"),
-            anchor="nw",
-        )
-        c.create_text(
-            10,
-            56,
-            text="Create visual hierarchy through layered elements, shadows, and depth.\n"
-                 "自動顯示分類 cover.jpg 封面 · 無封面自動顯示 3D 資料夾圖片 · 自動偵測系統深色模式。",
-            fill=p.text_secondary,
-            font=(UI_FONT, 9),
-            anchor="nw",
-        )
-
-        draw_pill_badge(
-            c,
-            10,
-            102,
-            f"🎞️ {self.file_label_var.get()}",
-            bg="#1E293B" if p.is_dark else "#E2E8F0",
-            fg="#F8FAFC" if p.is_dark else "#0F172A",
-            border="#334155" if p.is_dark else "#CBD5E1",
-            font_size=9,
-            pad_x=10,
-            pad_y=4,
-        )
-
-        # Right Side: "Stacked Perspectives" 3-Layer RGBA Gradient Card Stack (zero black corner spikes!)
-        stack_w = min(510, int(w * 0.45))
-        stack_h = h - 22
-        sx1 = w - stack_w - 18
-        sy1 = 6
-
-        bg_layer_photo = self.cover_engine.get_gradient_card_photo(
-            stack_w, stack_h, p.hero_back_start, p.hero_back_end, page_rgb, radius=22, alpha=0.25 if not p.is_dark else 0.35
-        )
-        if bg_layer_photo:
-            c.create_image(sx1 + 14, sy1 + 12, image=bg_layer_photo, anchor="nw")
-        else:
-            draw_rounded_rect(c, sx1 + 14, sy1 + 12, sx1 + stack_w + 14, sy1 + stack_h + 12, radius=22, fill="#C7D2FE", outline="")
-
-        mid_layer_photo = self.cover_engine.get_gradient_card_photo(
-            stack_w, stack_h, p.hero_mid_start, p.hero_mid_end, page_rgb, radius=22, alpha=0.50 if not p.is_dark else 0.60
-        )
-        if mid_layer_photo:
-            c.create_image(sx1 + 7, sy1 + 6, image=mid_layer_photo, anchor="nw")
-        else:
-            draw_rounded_rect(c, sx1 + 7, sy1 + 6, sx1 + stack_w + 7, sy1 + stack_h + 6, radius=22, fill="#818CF8", outline="")
-
-        front_layer_photo = self.cover_engine.get_gradient_card_photo(
-            stack_w, stack_h, p.hero_front_start, p.hero_front_end, page_rgb, radius=22, alpha=1.0
-        )
-        if front_layer_photo:
-            c.create_image(sx1, sy1, image=front_layer_photo, anchor="nw")
-        else:
-            draw_rounded_rect(c, sx1, sy1, sx1 + stack_w, sy1 + stack_h, radius=22, fill="#4F46E5", outline="")
-
-        c.create_text(
-            sx1 + 22,
-            sy1 + 12,
-            text="Stacked Perspectives · 93 通道動作串流",
-            fill="#FFFFFF",
-            font=(UI_FONT, 12, "bold"),
-            anchor="nw",
-        )
-        c.create_text(
-            sx1 + 22,
-            sy1 + 38,
-            text="第 0 層 Override (高度與趴姿/臥姿傾角) + 89 層 Additive 全身與手指肌肉",
-            fill="#E0E7FF",
-            font=(UI_FONT, 9),
-            anchor="nw",
-        )
-
-        self._hero_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
-
-        is_en = self.enable_var.get()
-        btn1_bg = "#10B981" if is_en else "#FFFFFF"
-        btn1_fg = "#FFFFFF" if is_en else "#4F46E5"
-        btn1_txt = "● OSC 串流運行中 (ON)" if is_en else "▶ 啟用 OSC 串流 (OFF)"
-        bx1, by1, bx2, by2 = sx1 + 22, sy1 + 66, sx1 + 218, sy1 + 98
-        draw_rounded_rect(c, bx1, by1, bx2, by2, radius=10, fill=btn1_bg, outline="")
-        c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=btn1_txt, fill=btn1_fg, font=(UI_FONT, 9, "bold"))
-        self._hero_btn_bounds["enable"] = (bx1, by1, bx2, by2)
-
-        is_frz = self.freeze_var.get()
-        btn2_bg = "#F59E0B" if is_frz else "#312E81"
-        btn2_fg = "#FFFFFF"
-        btn2_txt = "❄ 已凍結 (可開 APS)" if is_frz else "❄ 凍結姿勢 (APS 鎖定)"
-        fx1, fy1, fx2, fy2 = sx1 + 226, sy1 + 66, sx1 + 392, sy1 + 98
-        draw_rounded_rect(c, fx1, fy1, fx2, fy2, radius=10, fill=btn2_bg, outline="#6366F1")
-        c.create_text((fx1 + fx2) * 0.5, (fy1 + fy2) * 0.5, text=btn2_txt, fill=btn2_fg, font=(UI_FONT, 9, "bold"))
-        self._hero_btn_bounds["freeze"] = (fx1, fy1, fx2, fy2)
-
-        rx1, ry1, rx2, ry2 = sx1 + 400, sy1 + 66, sx1 + stack_w - 16, sy1 + 98
-        draw_rounded_rect(c, rx1, ry1, rx2, ry2, radius=10, fill="#4338CA", outline="#818CF8")
-        c.create_text((rx1 + rx2) * 0.5, (ry1 + ry2) * 0.5, text="⚡ 重發", fill="#FFFFFF", font=(UI_FONT, 9, "bold"))
-        self._hero_btn_bounds["resend"] = (rx1, ry1, rx2, ry2)
-
-    def _on_hero_canvas_click(self, event) -> None:
-        for key, (x1, y1, x2, y2) in getattr(self, "_hero_btn_bounds", {}).items():
-            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
-                if key == "enable":
-                    self.enable_var.set(not self.enable_var.get())
-                    self._on_toggle_enable()
-                elif key == "freeze":
-                    self.freeze_var.set(not self.freeze_var.get())
-                    self._on_toggle_freeze()
-                elif key == "resend":
-                    self.engine.force_resend_all()
-                break
-
-    # --------------------------------------------------------------------------
-    # SECTION 3 RENDERERS: 3 FEATURE CARDS WITH OFFSET GRADIENT BACKINGS
-    # --------------------------------------------------------------------------
-
-    def _redraw_feature_col_1(self) -> None:
-        c = self.col1_canvas
-        c.delete("all")
-        w = max(260, c.winfo_width())
-        h = max(280, c.winfo_height())
-        p = self.palette
-        page_rgb = _hex_to_rgb(p.page_bg)
-
-        pad = 10
-        x1, y1, x2, y2 = 4, 4, w - pad, h - pad
-        draw_offset_gradient_feature_card(
-            c,
-            self.cover_engine,
-            x1,
-            y1,
-            x2,
-            y2,
-            p.layer1_grad_start,
-            p.layer1_grad_end,
-            p.layer1_hex,
-            p.card_bg,
-            p.card_border,
-            page_rgb,
-            offset_px=7.0,
-            radius=18.0,
-        )
-
-        draw_rounded_rect(c, x1 + 14, y1 + 14, x1 + 54, y1 + 54, radius=12, fill=p.layer1_icon_bg, outline="")
-        c.create_rectangle(x1 + 24, y1 + 22, x1 + 34, y1 + 45, outline=p.layer1_icon_fg, width=2)
-        c.create_polygon(
-            x1 + 34, y1 + 25, x1 + 45, y1 + 31, x1 + 36, y1 + 45,
-            outline=p.layer1_icon_fg, fill="", width=2
-        )
-
-        c.create_text(
-            x1 + 64,
-            y1 + 14,
-            text="Layer 1 · 分類封面",
-            fill=p.text_primary,
-            font=(UI_FONT, 11, "bold"),
-            anchor="nw",
-        )
-
-        short_dir = self.avaterpose_root
-        if len(short_dir) > 28:
-            short_dir = "…" + short_dir[-27:]
-        c.create_text(
-            x1 + 64,
-            y1 + 36,
-            text=f"📂 {short_dir}",
-            fill=p.text_secondary,
-            font=(UI_FONT, 9),
-            anchor="nw",
-        )
-
-        self._col1_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
-        b1_x1, b1_y1, b1_x2, b1_y2 = x2 - 148, y1 + 15, x2 - 66, y1 + 39
-        draw_rounded_rect(c, b1_x1, b1_y1, b1_x2, b1_y2, radius=8, fill=p.layer1_icon_bg, outline="")
-        c.create_text((b1_x1 + b1_x2) * 0.5, (b1_y1 + b1_y2) * 0.5, text="🖼️ 設為封面", fill=p.layer1_icon_fg, font=(UI_FONT, 9, "bold"))
-        self._col1_btn_bounds["set_cover"] = (b1_x1, b1_y1, b1_x2, b1_y2)
-
-        b2_x1, b2_y1, b2_x2, b2_y2 = x2 - 60, y1 + 15, x2 - 12, y1 + 39
-        draw_rounded_rect(c, b2_x1, b2_y1, b2_x2, b2_y2, radius=8, fill=p.card_hover_bg, outline=p.card_border)
-        c.create_text((b2_x1 + b2_x2) * 0.5, (b2_y1 + b2_y2) * 0.5, text="🔄 掃描", fill=p.text_primary, font=(UI_FONT, 9))
-        self._col1_btn_bounds["rescan"] = (b2_x1, b2_y1, b2_x2, b2_y2)
-
-        # Inset inner frame by 16px from bottom/sides so rectangular Frame never pokes out of 18px rounded corners!
-        c.create_window(
-            x1 + 14,
-            y1 + 64,
-            width=max(100, (x2 - x1) - 28),
-            height=max(100, (y2 - y1) - 80),
-            window=self.col1_inner,
-            anchor="nw",
-        )
-
-    def _on_col1_header_click(self, event) -> None:
-        for key, (x1, y1, x2, y2) in getattr(self, "_col1_btn_bounds", {}).items():
-            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
-                if key == "set_cover":
-                    self._set_selected_category_cover()
-                elif key == "rescan":
-                    self._rescan_avaterpose_folder()
-                break
-
-    def _redraw_feature_col_2(self) -> None:
-        c = self.col2_canvas
-        c.delete("all")
-        w = max(280, c.winfo_width())
-        h = max(280, c.winfo_height())
-        p = self.palette
-        page_rgb = _hex_to_rgb(p.page_bg)
-
-        pad = 10
-        x1, y1, x2, y2 = 4, 4, w - pad, h - pad
-        draw_offset_gradient_feature_card(
-            c,
-            self.cover_engine,
-            x1,
-            y1,
-            x2,
-            y2,
-            p.layer2_grad_start,
-            p.layer2_grad_end,
-            p.layer2_hex,
-            p.card_bg,
-            p.card_border,
-            page_rgb,
-            offset_px=7.0,
-            radius=18.0,
-        )
-
-        draw_rounded_rect(c, x1 + 14, y1 + 14, x1 + 54, y1 + 54, radius=12, fill=p.layer2_icon_bg, outline="")
-        c.create_rectangle(x1 + 23, y1 + 32, x1 + 45, y1 + 45, outline=p.layer2_icon_fg, width=2)
-        c.create_line(x1 + 25, y1 + 27, x1 + 43, y1 + 27, fill=p.layer2_icon_fg, width=2)
-        c.create_line(x1 + 28, y1 + 22, x1 + 40, y1 + 22, fill=p.layer2_icon_fg, width=2)
-
-        c.create_text(
-            x1 + 64,
-            y1 + 14,
-            text="Layer 2 · 動作清單",
-            fill=p.text_primary,
-            font=(UI_FONT, 11, "bold"),
-            anchor="nw",
-        )
-        cache_badge_str = GLOBAL_CACHE_MANAGER.get_status_badge_text()
-        c.create_text(
-            x1 + 64,
-            y1 + 36,
-            text=f"點選即串流 · {cache_badge_str}",
-            fill=p.text_secondary,
-            font=(UI_FONT, 9),
-            anchor="nw",
-        )
-
-        self._col2_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
-        btns = [
-            ("rebuild_cache", "⚡ 快取", x2 - 218, x2 - 168),
-            ("open_dir", "📂 目錄", x2 - 164, x2 - 114),
-            ("browse", "📄 .anim", x2 - 110, x2 - 58),
-            ("demo", "✨ 範例", x2 - 54, x2 - 10),
-        ]
-        for key, label, bx1, bx2 in btns:
-            by1, by2 = y1 + 15, y1 + 39
-            draw_rounded_rect(
-                c, bx1, by1, bx2, by2, radius=8,
-                fill=p.layer2_icon_bg if key == "browse" else p.card_hover_bg,
-                outline="" if key == "browse" else p.card_border,
-            )
-            c.create_text(
-                (bx1 + bx2) * 0.5,
-                (by1 + by2) * 0.5,
-                text=label,
-                fill=p.layer2_icon_fg if key == "browse" else p.text_primary,
-                font=(UI_FONT, 9, "bold" if key == "browse" else "normal"),
-            )
-            self._col2_btn_bounds[key] = (bx1, by1, bx2, by2)
-
-        c.create_window(
-            x1 + 14,
-            y1 + 64,
-            width=max(100, (x2 - x1) - 28),
-            height=max(100, (y2 - y1) - 80),
-            window=self.col2_inner,
-            anchor="nw",
-        )
-
-    def _on_col2_header_click(self, event) -> None:
-        for key, (x1, y1, x2, y2) in getattr(self, "_col2_btn_bounds", {}).items():
-            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
-                if key == "rebuild_cache":
-                    self._rebuild_cache_ui()
-                elif key == "open_dir":
-                    self._open_avaterpose_folder()
-                elif key == "browse":
-                    self._browse_anim_file()
-                elif key == "demo":
-                    self._load_demo_anim()
-                break
-
-    def _redraw_feature_col_3(self) -> None:
-        c = self.col3_canvas
-        c.delete("all")
-        w = max(260, c.winfo_width())
-        h = max(280, c.winfo_height())
-        p = self.palette
-        page_rgb = _hex_to_rgb(p.page_bg)
-
-        pad = 10
-        x1, y1, x2, y2 = 4, 4, w - pad, h - pad
-        draw_offset_gradient_feature_card(
-            c,
-            self.cover_engine,
-            x1,
-            y1,
-            x2,
-            y2,
-            p.layer3_grad_start,
-            p.layer3_grad_end,
-            p.layer3_hex,
-            p.card_bg,
-            p.card_border,
-            page_rgb,
-            offset_px=7.0,
-            radius=18.0,
-        )
-
-        draw_rounded_rect(c, x1 + 14, y1 + 14, x1 + 54, y1 + 54, radius=12, fill=p.layer3_icon_bg, outline="")
-        c.create_oval(x1 + 26, y1 + 21, x1 + 42, y1 + 37, outline=p.layer3_icon_fg, width=2)
-        c.create_line(x1 + 30, y1 + 41, x1 + 38, y1 + 41, fill=p.layer3_icon_fg, width=2)
-        c.create_line(x1 + 32, y1 + 45, x1 + 36, y1 + 45, fill=p.layer3_icon_fg, width=2)
-
-        c.create_text(
-            x1 + 64,
-            y1 + 14,
-            text="Layer 3 · 93 通道前景監控",
-            fill=p.text_primary,
-            font=(UI_FONT, 11, "bold"),
-            anchor="nw",
-        )
-        c.create_text(
-            x1 + 64,
-            y1 + 36,
-            text="89 肌肉 + 4 根骨骼 (保護 FaceEmo)",
-            fill=p.text_secondary,
-            font=(UI_FONT, 9),
-            anchor="nw",
-        )
-
-        c.create_window(
-            x1 + 14,
-            y1 + 64,
-            width=max(100, (x2 - x1) - 28),
-            height=max(100, (y2 - y1) - 80),
-            window=self.col3_inner,
-            anchor="nw",
-        )
-
-    # --------------------------------------------------------------------------
-    # CATEGORY COVER GALLERY & POSE CARDS RENDERERS
-    # --------------------------------------------------------------------------
-
-    def _redraw_category_cards(self) -> None:
-        c = self.cat_canvas
-        c.delete("all")
-        w = max(240, c.winfo_width())
-        p = self.palette
-
-        self._cat_card_bounds: List[Tuple[float, float, float, float, int]] = []
-        if not self.category_infos:
-            q_str = self.cat_search_var.get().strip() if hasattr(self, "cat_search_var") else ""
-            empty_msg = f"找不到符合「{q_str}」的分類資料夾" if q_str else "尚無分類資料夾 (可點擊「➕ 本地建立」或「📁 選目錄」)"
-            c.create_text(
-                w * 0.5,
-                70,
-                text=empty_msg,
-                fill=p.text_secondary,
-                font=(UI_FONT, 10),
-            )
-            c.configure(scrollregion=(0, 0, w, 140))
+    def _on_inline_slider_moved(self, ch_id: int, off_val: float, deg_scale: float) -> None:
+        if self._suppress_ui_cb:
             return
+        clamped = self.engine.set_channel_offset(ch_id, off_val, transmit_now=True)
+        if ch_id in self._inline_tweak_sliders:
+            self._inline_tweak_sliders[ch_id][1].setText(f"{clamped * deg_scale:+.0f}°")
+        if ch_id in (CH_HEAD_TURN, CH_HEAD_NOD, CH_HEAD_TILT):
+            self.inline_gimbal.update()
+        self._on_external_tweak_updated(sync_inline=False)
+        if self._tweak_window_ref is not None and self._tweak_window_ref.is_alive():
+            self._tweak_window_ref.sync_sliders_from_engine()
 
-        card_h = 80
-        gap_y = 12
-        pad_x = 6
-        y_cursor = 6
+    def _on_inline_tweak_changed(self) -> None:
+        self._sync_inline_tweak_sliders()
+        self._on_external_tweak_updated(sync_inline=False)
+        if self._tweak_window_ref is not None and self._tweak_window_ref.is_alive():
+            self._tweak_window_ref.sync_sliders_from_engine()
 
+    def _sync_inline_tweak_sliders(self) -> None:
+        if not HAS_QT:
+            return
+        self._suppress_ui_cb = True
+        try:
+            for cid, (slider, val_lbl, dsc) in self._inline_tweak_sliders.items():
+                off = self.engine.get_channel_offset(cid)
+                slider.setValue(int(round(off * 100.0)))
+                val_lbl.setText(f"{off * dsc:+.0f}°")
+            if hasattr(self, "chk_inline_neck"):
+                self.chk_inline_neck.setChecked(self.engine.coupled_head_neck)
+            if hasattr(self, "inline_gimbal"):
+                self.inline_gimbal.update()
+        finally:
+            self._suppress_ui_cb = False
+
+    def _on_inline_neck_coupled(self, checked: bool) -> None:
+        if self._suppress_ui_cb:
+            return
+        self.engine.coupled_head_neck = bool(checked)
+        self.engine.evaluate_frame(self.engine.current_time)
+        self.engine.transmit_current_state()
+        self._on_external_tweak_updated()
+
+    def _reset_head_inline(self) -> None:
+        self.engine.reset_channel_offsets(list(HEAD_TWEAK_CHANNEL_IDS), transmit_now=True)
+        self._on_external_tweak_updated()
+
+    def _reset_wrists_inline(self) -> None:
+        self.engine.reset_channel_offsets(list(WRIST_TWEAK_CHANNEL_IDS), transmit_now=True)
+        self._on_external_tweak_updated()
+
+    def _mirror_wrists_inline(self, source_side: str) -> None:
+        self.engine.mirror_wrist_offsets(source_side=source_side, transmit_now=True)
+        self._on_external_tweak_updated()
+
+    def _reset_all_inline(self) -> None:
+        self.engine.reset_channel_offsets(None, transmit_now=True)
+        self._on_external_tweak_updated()
+
+    def _on_external_tweak_updated(self, sync_inline: bool = True) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        if sync_inline:
+            self._sync_inline_tweak_sliders()
+        cnt = self.engine.get_active_offset_count()
+        self.tweak_summary_tag.setText(f"✦ 微調: {cnt} 軸")
+        self._select_quick_tweak_channel(self.selected_tweak_ch_id)
+        self._refresh_channel_table()
+        self._refresh_live_pose_stage()
+        self._refresh_root_telemetry()
+
+    def _open_pose_tweak_window(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        if self._tweak_window_ref is not None and self._tweak_window_ref.is_alive():
+            self._tweak_window_ref.show()
+            self._tweak_window_ref.raise_()
+            self._tweak_window_ref.sync_sliders_from_engine()
+            return
+        self._tweak_window_ref = MinitoPoseTweakWindow(app=self)
+
+    def _save_tweaked_pose_dialog(self, parent_win=None) -> None:
+        if not HAS_QT:
+            return
+        base_name = self.engine.anim.name if self.engine.anim else "Pose"
+        default_fname = f"{base_name}_Tweaked.anim"
+        initial_dir = self.avaterpose_root
+        if self.category_infos and 0 <= self.selected_category_idx < len(self.category_infos):
+            cat_folder = self.category_infos[self.selected_category_idx].folder_path
+            if os.path.isdir(cat_folder):
+                initial_dir = cat_folder
+
+        dst_path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            parent_win or self.win,
+            "另存微調後的姿勢為 Unity .anim 動作檔",
+            os.path.join(initial_dir, default_fname),
+            "Unity Animation (*.anim);;All Files (*.*)",
+        )
+        if not dst_path:
+            return
+        try:
+            clip_title = os.path.splitext(os.path.basename(dst_path))[0]
+            saved = self.engine.export_current_pose_to_anim_file(dst_path, clip_name=clip_title)
+            self._rescan_avaterpose_folder(keep_selection=True, force_refresh_cache=True)
+            QtWidgets.QMessageBox.information(
+                parent_win or self.win,
+                "另存微調姿勢成功",
+                f"已將套用頭部/手腕微調後的姿勢儲存為：\n\n{saved}\n\n並已自動加入動作庫畫廊！",
+            )
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(parent_win or self.win, "儲存失敗", f"無法儲存 .anim 檔案：\n{exc}")
+
+    def _clear_layout(self, layout) -> None:
+        if not HAS_QT or layout is None:
+            return
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def _rebuild_category_cards_ui(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        self._clear_layout(self.cat_list_vbox)
         for idx, cat_info in enumerate(self.category_infos):
-            is_selected = (idx == self.selected_category_idx)
-            is_hovered = (idx == self.hovered_category_idx)
-
-            offset_px = 5.0 if (is_hovered or is_selected) else 3.0
-            x1 = pad_x
-            y1 = y_cursor
-            x2 = w - pad_x - 8
-            y2 = y1 + card_h
-
-            back_hex = "#EC4899" if (is_selected or is_hovered) else ("#334155" if p.is_dark else "#F472B6")
-            draw_rounded_rect(
-                c,
-                x1 + offset_px,
-                y1 + offset_px,
-                x2 + offset_px,
-                y2 + offset_px,
-                radius=14.0,
-                fill=back_hex,
-                outline="",
+            is_sel = (idx == self.selected_category_idx)
+            pix = self.cover_engine.get_category_qpixmap(cat_info, is_dark=self.is_dark_mode, width=68, height=68)
+            card = CategoryCardWidget(
+                idx=idx,
+                cat_info=cat_info,
+                is_selected=is_sel,
+                pixmap=pix,
+                on_click=self._select_category_by_index,
             )
+            self.cat_list_vbox.addWidget(card)
+        self.cat_list_vbox.addStretch(1)
 
-            fg_fill = p.card_active_bg if is_selected else (p.card_hover_bg if is_hovered else p.card_bg)
-            fg_border = "#EC4899" if is_selected else (p.card_hover_border if is_hovered else p.card_border)
-            draw_rounded_rect(
-                c,
-                x1,
-                y1,
-                x2,
-                y2,
-                radius=14.0,
-                fill=fg_fill,
-                outline=fg_border,
-                width=2 if is_selected else 1,
-            )
+    def _compute_pose_gallery_columns(self, avail_w_override: Optional[int] = None) -> int:
+        is_mega = (self.pose_gallery_mode == "mega")
+        card_pitch = 282 if is_mega else 204
+        avail_w = int(avail_w_override or 0)
+        if avail_w <= 60 and hasattr(self, "pose_scroll"):
+            if hasattr(self.pose_scroll, "viewport") and self.pose_scroll.viewport() is not None:
+                avail_w = self.pose_scroll.viewport().width()
+            if avail_w <= 60:
+                avail_w = self.pose_scroll.width()
+        if avail_w <= 100:
+            return 1 if is_mega else 2
+        return max(1, int((avail_w - 8) // card_pitch))
 
-            # Pass `card_bg_hex=fg_fill` so even without PIL, PPM corners match the card surface!
-            photo = self.cover_engine.get_category_photo(cat_info, is_dark=p.is_dark, card_bg_hex=fg_fill)
-            thumb_x = x1 + 10
-            thumb_y = y1 + (card_h - self.cover_engine.thumb_height) * 0.5
-            if photo is not None:
-                c.create_image(thumb_x, thumb_y, image=photo, anchor="nw")
-
-            text_x = thumb_x + self.cover_engine.thumb_width + 10
-
-            if cat_info.has_custom_cover:
-                b_txt, b_bg, b_fg, b_bd = "COVER.JPG", "#D1FAE5", "#047857", "#A7F3D0"
-            else:
-                b_txt = "ALL POSES" if cat_info.is_all_bucket else "FOLDER"
-                b_bg = p.layer1_icon_bg
-                b_fg = p.layer1_icon_fg
-                b_bd = p.layer1_icon_bg
-
-            draw_pill_badge(c, text_x, y1 + 9, b_txt, bg=b_bg, fg=b_fg, border=b_bd, font_size=9, pad_x=6, pad_y=2)
-
-            draw_pill_badge(
-                c,
-                x2 - 8,
-                y1 + 9,
-                f"{len(cat_info.entries)} 動作",
-                bg="#EC4899" if is_selected else p.card_hover_bg,
-                fg="#FFFFFF" if is_selected else p.text_secondary,
-                border="#EC4899" if is_selected else p.card_border,
-                font_size=9,
-                pad_x=6,
-                pad_y=2,
-                anchor="ne",
-            )
-
-            disp_title = cat_info.category_name
-            if len(disp_title) > 18:
-                disp_title = disp_title[:17] + "…"
-            c.create_text(
-                text_x,
-                y1 + 33,
-                text=disp_title,
-                fill=p.text_primary,
-                font=(UI_FONT, 10, "bold"),
-                anchor="nw",
-            )
-
-            sub_txt = (
-                f"🖼️ {os.path.basename(cat_info.cover_path)}"
-                if (cat_info.has_custom_cover and cat_info.cover_path)
-                else ("📂 整合檢視全部動作" if cat_info.is_all_bucket else "📁 預設資料夾圖片封面")
-            )
-            c.create_text(
-                text_x,
-                y1 + 55,
-                text=sub_txt,
-                fill=p.text_secondary,
-                font=(UI_FONT, 9),
-                anchor="nw",
-            )
-
-            self._cat_card_bounds.append((x1, y1, x2, y2, idx))
-            y_cursor += card_h + gap_y
-
-        c.configure(scrollregion=(0, 0, w, max(y_cursor + 6, c.winfo_height())))
-
-    def _redraw_pose_cards(self) -> None:
-        c = self.pose_canvas
-        c.delete("all")
-        w = max(260, c.winfo_width())
-        p = self.palette
-
-        if not self.filtered_entries:
-            c.create_text(
-                w * 0.5,
-                70,
-                text="找不到符合條件的 .anim 動作檔案",
-                fill=p.text_secondary,
-                font=(UI_FONT, 10),
-            )
-            c.configure(scrollregion=(0, 0, w, 140))
-            self._pose_card_bounds = []
+    def _on_pose_gallery_width_changed(self, avail_w: int) -> None:
+        if not HAS_QT or self.win is None:
             return
+        new_cols = self._compute_pose_gallery_columns(avail_w)
+        if new_cols != self._current_pose_grid_cols and self._pose_card_list:
+            self._reflow_pose_cards_in_place(new_cols)
 
-        card_h = 52
-        gap_y = 9
-        pad_x = 6
-        y_cursor = 6
-        self._pose_card_bounds: List[Tuple[float, float, float, float, int]] = []
+    def _reflow_pose_cards_in_place(self, num_cols: int) -> None:
+        if not HAS_QT or self.win is None or not self._pose_card_list:
+            return
+        num_cols = max(1, int(num_cols))
+        self._current_pose_grid_cols = num_cols
+        while self.pose_grid_layout.count():
+            self.pose_grid_layout.takeAt(0)
+        for idx, card in enumerate(self._pose_card_list):
+            r = idx // num_cols
+            c = idx % num_cols
+            self.pose_grid_layout.addWidget(card, r, c)
+        self.pose_grid_layout.setRowStretch((len(self._pose_card_list) // num_cols) + 1, 1)
+
+    def _rebuild_pose_cards_ui(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        self._clear_layout(self.pose_grid_layout)
+        self._pose_card_by_path.clear()
+        self._pose_card_list.clear()
+        is_mega = (self.pose_gallery_mode == "mega")
+        num_cols = self._compute_pose_gallery_columns()
+        self._current_pose_grid_cols = num_cols
+        thumb_w = 256 if is_mega else 180
+        thumb_h = 184 if is_mega else 136
 
         for idx, entry in enumerate(self.filtered_entries):
-            is_active = (self.selected_pose_filepath == entry.filepath)
-            is_hovered = (self.hovered_pose_idx == idx)
-
-            offset_px = 4.5 if (is_active or is_hovered) else 2.5
-            x1 = pad_x
-            y1 = y_cursor
-            x2 = w - pad_x - 8
-            y2 = y1 + card_h
-
-            back_col = "#F59E0B" if (is_active or is_hovered) else ("#334155" if p.is_dark else "#FCD34D")
-            draw_rounded_rect(
-                c,
-                x1 + offset_px,
-                y1 + offset_px,
-                x2 + offset_px,
-                y2 + offset_px,
-                radius=12.0,
-                fill=back_col,
-                outline="",
-            )
-
-            fg_fill = p.card_active_bg if is_active else (p.card_hover_bg if is_hovered else p.card_bg)
-            fg_border = "#F59E0B" if is_active else (p.card_hover_border if is_hovered else p.card_border)
-            draw_rounded_rect(
-                c,
-                x1,
-                y1,
-                x2,
-                y2,
-                radius=12.0,
-                fill=fg_fill,
-                outline=fg_border,
-                width=2 if is_active else 1,
-            )
-
-            draw_pill_badge(
-                c,
-                x1 + 10,
-                y1 + 13,
-                f"#{idx + 1:02d}",
-                bg="#F59E0B" if is_active else p.layer2_icon_bg,
-                fg="#FFFFFF" if is_active else p.layer2_icon_fg,
-                border="#F59E0B" if is_active else p.layer2_icon_bg,
-                font_size=9,
-                pad_x=7,
-                pad_y=3,
-            )
-
-            disp_name = entry.display_name
-            if len(disp_name) > 24:
-                disp_name = disp_name[:23] + "…"
-            c.create_text(
-                x1 + 56,
-                y1 + 8,
-                text=disp_name,
-                fill=p.text_primary,
-                font=(UI_FONT, 10, "bold"),
-                anchor="nw",
-            )
-            c.create_text(
-                x1 + 56,
-                y1 + 29,
-                text=f"📁 {entry.category}",
-                fill=p.text_secondary,
-                font=(UI_FONT, 9),
-                anchor="nw",
-            )
-
-            if is_active:
-                draw_pill_badge(
-                    c, x2 - 8, y1 + 14, "串流中", bg="#D1FAE5", fg="#047857", border="#A7F3D0",
-                    font_size=9, pad_x=7, pad_y=2, anchor="ne"
+            is_sel = (entry.filepath == self.selected_pose_filepath)
+            pix = None
+            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                pix = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
+                    entry.filepath, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=thumb_w, height=thumb_h
                 )
-            elif is_hovered:
-                draw_pill_badge(
-                    c, x2 - 8, y1 + 14, "套用 →", bg=p.layer2_icon_bg, fg=p.layer2_icon_fg, border=p.layer2_icon_bg,
-                    font_size=9, pad_x=7, pad_y=2, anchor="ne"
+                if pix is None:
+                    self._request_async_pose_thumb(entry.filepath, thumb_w, thumb_h)
+            card = PoseCardWidget(
+                idx=idx,
+                entry=entry,
+                is_selected=is_sel,
+                pixmap=pix,
+                thumb_w=thumb_w,
+                thumb_h=thumb_h,
+                on_click=self._on_pose_card_clicked,
+                on_hover=self._on_pose_card_hovered,
+            )
+            self._pose_card_by_path[entry.filepath] = card
+            self._pose_card_list.append(card)
+            r = idx // num_cols
+            c = idx % num_cols
+            self.pose_grid_layout.addWidget(card, r, c)
+
+        self.pose_grid_layout.setRowStretch((len(self.filtered_entries) // num_cols) + 1, 1)
+        self._refresh_live_pose_stage()
+
+    def _update_pose_card_selection_in_place(
+        self, old_filepath: Optional[str], new_filepath: Optional[str]
+    ) -> None:
+        """
+        Zero-Stutter In-Place Card Highlight Update (`<0.2ms`):
+        Updates only the previously selected and newly selected PoseCardWidget instances
+        instead of destroying and rebuilding the entire gallery layout.
+        """
+        if not HAS_QT or self.win is None:
+            return
+        if old_filepath and old_filepath != new_filepath:
+            old_card = self._pose_card_by_path.get(old_filepath)
+            if old_card is not None:
+                old_card.set_selected_state(False)
+        if new_filepath:
+            new_card = self._pose_card_by_path.get(new_filepath)
+            if new_card is not None:
+                new_card.set_selected_state(True)
+
+    def _refresh_missing_pose_card_thumbnails_in_place(self) -> None:
+        """
+        Updates thumbnails on existing PoseCardWidgets in-place when background thumbnail
+        generation progresses, avoiding full layout rebuild stutter.
+        """
+        if not HAS_QT or self.win is None or not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return
+        is_mega = (self.pose_gallery_mode == "mega")
+        thumb_w = 256 if is_mega else 180
+        thumb_h = 184 if is_mega else 136
+        for fp, card in list(self._pose_card_by_path.items()):
+            if not card.has_pixmap:
+                pix = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
+                    fp, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=thumb_w, height=thumb_h
                 )
+                if pix is not None:
+                    card.set_thumbnail_pixmap(pix)
 
-            self._pose_card_bounds.append((x1, y1, x2, y2, idx))
-            y_cursor += card_h + gap_y
+    def _on_pose_card_clicked(self, idx: int) -> None:
+        if 0 <= idx < len(self.filtered_entries):
+            entry = self.filtered_entries[idx]
+            prev_filepath = self.selected_pose_filepath
+            self.selected_pose_filepath = entry.filepath
+            self._rt_preview_override_ch = None
+            self._update_pose_card_selection_in_place(prev_filepath, entry.filepath)
+            self._load_anim_from_path(entry.filepath, auto_trigger=self.chk_auto_apply.isChecked())
 
-        c.configure(scrollregion=(0, 0, w, max(y_cursor + 6, c.winfo_height())))
+    def _on_col3_tab_changed(self, idx: int) -> None:
+        if idx == 1:
+            self._refresh_channel_table(force=True)
+        self._update_drawer_buttons_ui()
 
-    # --------------------------------------------------------------------------
-    # SECTION 4 RENDERER: FLOATING UI ELEMENTS DARK SLATE CONSOLE
-    # Fixes:
-    #   1. Clipped RGBA console background (no glow ovals spilling into corners)
-    #   2. Native `UI_FONT` for Traditional Chinese labels (no squishing)
-    #   3. Non-overlapping `CH90..CH93` angles vs right-side `Menu Height` card!
-    # --------------------------------------------------------------------------
-
-    def _redraw_floating_console(self) -> None:
-        c = self.floating_canvas
-        c.delete("all")
-        w = max(840, c.winfo_width())
-        h = max(172, c.winfo_height())
-        p = self.palette
-
-        # 1. Clipped RGBA Dark Slate Rounded-3XL Background (glow orbs are clipped inside the mask!)
-        console_photo = self.cover_engine.get_floating_console_photo(
-            w - 8, h - 8, p.floating_bg_start, p.floating_bg_end, radius=24
-        )
-        if console_photo:
-            c.create_image(4, 4, image=console_photo, anchor="nw")
+    def _on_drawer_tab_button_clicked(self, tab_idx: int) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        if not self.col3_drawer_expanded:
+            self._set_col3_drawer_state(expanded=True, tab_index=tab_idx)
+        elif self.col3_tabs.currentIndex() == tab_idx:
+            # Clicking the already-open tab button collapses the drawer back down!
+            self._set_col3_drawer_state(expanded=False)
         else:
-            draw_rounded_rect(c, 4, 4, w - 4, h - 4, radius=24, fill="#162033", outline="#1E293B")
+            self.col3_tabs.setCurrentIndex(tab_idx)
+            self._update_drawer_buttons_ui()
 
-        # Left Column inside Floating Elements
-        c.create_text(
-            26,
-            15,
-            text="Floating Elements · 角色高度微調與時間軸控制台",
-            fill="#FFFFFF",
-            font=(UI_FONT, 12, "bold"),
-            anchor="nw",
+    def _set_col3_drawer_state(
+        self,
+        expanded: bool,
+        tab_index: Optional[int] = None,
+        refresh_stage: bool = True,
+    ) -> None:
+        """
+        Expands the bottom detail drawer upward (`expanded=True`) to show Head/Wrist Fine-Tuning
+        or the 93-Channel Table, or collapses it downward (`expanded=False`) so the Real-Time 3D Stage
+        expands to full height (`336×340`) for unobstructed pose viewing!
+        """
+        self.col3_drawer_expanded = bool(expanded)
+        if not HAS_QT or self.win is None:
+            return
+        if tab_index is not None and hasattr(self, "col3_tabs"):
+            self.col3_tabs.setCurrentIndex(int(tab_index))
+
+        if hasattr(self, "col3_tabs") and hasattr(self, "drawer_panel") and hasattr(self, "col3_vsplitter"):
+            if self.col3_drawer_expanded:
+                self.col3_tabs.setVisible(True)
+                self.drawer_panel.setMinimumHeight(210)
+                self.drawer_panel.setMaximumHeight(16777215)
+                self.live_stage_lbl.setMinimumHeight(190)
+                self.live_stage_lbl.setMaximumHeight(16777215)
+                self.col3_vsplitter.setStretchFactor(0, 4)
+                self.col3_vsplitter.setStretchFactor(1, 6)
+                if hasattr(self.col3_vsplitter, "setSizes"):
+                    total_h = max(600, self.col3_vsplitter.height() or 680)
+                    self.col3_vsplitter.setSizes([int(total_h * 0.42), int(total_h * 0.58)])
+                if self.col3_tabs.currentIndex() == 1:
+                    self._refresh_channel_table(force=True)
+            else:
+                self.col3_tabs.setVisible(False)
+                self.drawer_panel.setFixedHeight(44)
+                self.live_stage_lbl.setMinimumHeight(360)
+                self.live_stage_lbl.setMaximumHeight(16777215)
+                self.col3_vsplitter.setStretchFactor(0, 1)
+                self.col3_vsplitter.setStretchFactor(1, 0)
+                if hasattr(self.col3_vsplitter, "setSizes"):
+                    total_h = max(600, self.col3_vsplitter.height() or 680)
+                    self.col3_vsplitter.setSizes([max(400, total_h - 46), 44])
+
+        self._update_drawer_buttons_ui()
+        self._live_stage_sig = None
+        if refresh_stage:
+            self._refresh_live_pose_stage(force=True)
+
+    def _update_drawer_buttons_ui(self) -> None:
+        if not HAS_QT or self.win is None or not hasattr(self, "btn_drawer_tweak"):
+            return
+        cur_tab = self.col3_tabs.currentIndex() if hasattr(self, "col3_tabs") else 0
+        if self.col3_drawer_expanded:
+            if cur_tab == 0:
+                self.btn_drawer_tweak.setText("▼ 🎛️ 頭部 & 手腕微調 (點擊收起)")
+                self.btn_drawer_tweak.setObjectName("BtnPink")
+                self.btn_drawer_channels.setText("📊 93 通道列表")
+                self.btn_drawer_channels.setObjectName("")
+            else:
+                self.btn_drawer_tweak.setText("🎛️ 頭部 & 手腕微調")
+                self.btn_drawer_tweak.setObjectName("")
+                self.btn_drawer_channels.setText("▼ 📊 93 通道列表 (點擊收起)")
+                self.btn_drawer_channels.setObjectName("BtnMint")
+            self.btn_drawer_toggle.setText("▼ 收起詳情 (放大預覽)")
+            self.btn_drawer_toggle.setObjectName("BtnPinkSoft")
+        else:
+            self.btn_drawer_tweak.setText("▲ 展開：🎛️ 頭部 & 手腕微調")
+            self.btn_drawer_tweak.setObjectName("BtnPinkSoft")
+            self.btn_drawer_channels.setText("▲ 展開：📊 93 通道列表")
+            self.btn_drawer_channels.setObjectName("BtnMintSoft")
+            self.btn_drawer_toggle.setText("▲ 向上拉開詳情")
+            self.btn_drawer_toggle.setObjectName("")
+        _repolish_widget(self.btn_drawer_tweak)
+        _repolish_widget(self.btn_drawer_channels)
+        _repolish_widget(self.btn_drawer_toggle)
+
+    def _on_live_stage_resized(self, _w: int, _h: int) -> None:
+        self._live_stage_sig = None
+        self._refresh_live_pose_stage(force=True)
+
+    def _get_stage_target_dimensions(self) -> Tuple[int, int]:
+        w, h = 0, 0
+        if HAS_QT and hasattr(self, "live_stage_lbl") and self.live_stage_lbl is not None:
+            w = int(self.live_stage_lbl.width())
+            h = int(self.live_stage_lbl.height())
+        if w > 140 and h > 120:
+            if self.col3_drawer_expanded:
+                return (max(280, w - 6), max(190, h - 6))
+            return (max(348, w - 6), max(420, h - 6))
+        if self.col3_drawer_expanded:
+            return (310, 210)
+        return (356, 440)
+
+    def _on_rt_mirror_toggled(self, checked: bool) -> None:
+        self.rt_mirror_view = bool(checked)
+        self._live_stage_sig = None
+        self._refresh_live_pose_stage(force=True)
+
+    def _on_rt_enable_toggled(self, checked: bool) -> None:
+        self.rt_stage_enabled = bool(checked)
+        self._live_stage_sig = None
+        if not self.rt_stage_enabled and hasattr(self, "rt_fps_badge"):
+            self.rt_fps_badge.setText("🖼️ 靜態縮圖模式")
+        self._refresh_live_pose_stage(force=True)
+
+    def _on_rt_res_combo_changed(self, idx: int) -> None:
+        if not HAS_QT or not hasattr(self, "rt_res_combo"):
+            return
+        preset = self.rt_res_combo.itemData(idx)
+        if preset:
+            self.rt_resolution_preset = str(preset)
+            self._live_stage_sig = None
+            self._refresh_live_pose_stage(force=True)
+
+    def _on_rt_camera_dragged(self, yaw_deg: float, pitch_deg: float, zoom: float) -> None:
+        self.rt_cam_yaw_deg = yaw_deg
+        self.rt_cam_pitch_deg = pitch_deg
+        self.rt_cam_zoom = zoom
+        self._refresh_live_pose_stage(force=True)
+
+    def _reset_rt_camera(self) -> None:
+        self.rt_cam_yaw_deg = 0.0
+        self.rt_cam_pitch_deg = 0.0
+        self.rt_cam_zoom = 1.0
+        if HAS_QT and hasattr(self, "live_stage_lbl"):
+            self.live_stage_lbl.yaw_deg = 0.0
+            self.live_stage_lbl.pitch_deg = 0.0
+            self.live_stage_lbl.zoom = 1.0
+        self._refresh_live_pose_stage(force=True)
+
+    def _on_pose_card_hovered(self, idx: int) -> None:
+        if idx < 0:
+            self.hovered_pose_idx = None
+            self._rt_preview_override_ch = None
+            return
+        self.hovered_pose_idx = idx
+
+    def _apply_completed_stage_frame(self, res: Dict[str, Any]) -> None:
+        if not HAS_QT or self.win is None or not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return
+        pil_im = res.get("pil_im")
+        if pil_im is None:
+            return
+        elapsed_ms = float(res.get("elapsed_ms", 0.0))
+        pose_name = str(res.get("pose_name", "Pose"))
+        off_cnt = int(res.get("off_cnt", 0))
+        yaw_deg = float(res.get("yaw_deg", 0.0))
+
+        self.rt_last_frame_ms = elapsed_ms
+        inst_fps = 1000.0 / max(0.5, elapsed_ms)
+        self.rt_ema_fps = self.rt_ema_fps * 0.75 + inst_fps * 0.25
+
+        rw, rh = pil_im.size
+        if hasattr(self, "rt_fps_badge"):
+            self.rt_fps_badge.setText(f"⚡ {rw}×{rh} · {self.rt_ema_fps:.0f} FPS ({elapsed_ms:.1f}ms)")
+
+        cam_tag = f"Yaw {yaw_deg:+.0f}°" if abs(yaw_deg) > 0.5 else "拖曳旋轉"
+        self.stage_title_lbl.setText(
+            f"💃 {_elide_label_text(pose_name, 14)} · {cam_tag}" + (f" · ✦{off_cnt}軸" if off_cnt > 0 else "")
         )
 
-        left_w = max(420, int(w * 0.52))
-        c.create_window(
-            26,
-            45,
-            width=left_w,
-            height=68,
-            window=self.floating_sliders_frame,
-            anchor="nw",
+        pix = pose_thumb.pil_to_qpixmap(pil_im)
+        if pix is not None:
+            self.live_stage_lbl.setPixmap(pix)
+            self.live_stage_lbl.setText("")
+
+        if self.rt_auto_downgrade and elapsed_ms > 85.0:
+            self._rt_slow_frame_streak += 1
+            if self._rt_slow_frame_streak >= 5:
+                self._rt_slow_frame_streak = 0
+                downgrade_order = ["ultra_crisp", "native", "balanced", "fast"]
+                if self.rt_resolution_preset in downgrade_order:
+                    cur_i = downgrade_order.index(self.rt_resolution_preset)
+                    if cur_i + 1 < len(downgrade_order):
+                        next_preset = downgrade_order[cur_i + 1]
+                        self.rt_resolution_preset = next_preset
+                        for c_idx in range(self.rt_res_combo.count()):
+                            if self.rt_res_combo.itemData(c_idx) == next_preset:
+                                self.rt_res_combo.setCurrentIndex(c_idx)
+                                break
+        else:
+            self._rt_slow_frame_streak = 0
+
+    def _poll_async_stage_worker(self) -> None:
+        if self._async_stage_worker is None:
+            return
+        res = self._async_stage_worker.pop_completed_result()
+        if res is not None:
+            self._apply_completed_stage_frame(res)
+
+    def _refresh_live_pose_stage(self, force: bool = False, sync_immediate: bool = False) -> None:
+        if not HAS_QT or self.win is None or not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return
+        canon_w, canon_h = self._get_stage_target_dimensions()
+
+        if not self.rt_stage_enabled:
+            target_entry: Optional[PoseFileEntry] = None
+            if self.selected_pose_filepath:
+                for e in self.filtered_entries:
+                    if e.filepath == self.selected_pose_filepath:
+                        target_entry = e
+                        break
+            if target_entry is None and self.filtered_entries:
+                target_entry = self.filtered_entries[0]
+            if target_entry is not None:
+                self.stage_title_lbl.setText(f"🖼️ 靜態縮圖: {_elide_label_text(target_entry.display_name, 18)}")
+                pix = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
+                    target_entry.filepath, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=canon_w, height=canon_h
+                )
+                if pix is None:
+                    pix = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
+                        target_entry.filepath, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=180, height=136
+                    )
+                    self._request_async_pose_thumb(target_entry.filepath, canon_w, canon_h)
+                if pix is not None:
+                    self.live_stage_lbl.setPixmap(pix)
+                    self.live_stage_lbl.setText("")
+            return
+
+        # Always render self.engine.current_values so the 3D Stage matches VRChat in-game 1:1!
+        ch_source = self.engine.current_values
+        state_sig = hash((
+            self.is_dark_mode,
+            self.rt_resolution_preset,
+            canon_w,
+            canon_h,
+            self.rt_mirror_view,
+            round(self.rt_cam_yaw_deg, 1),
+            round(self.rt_cam_pitch_deg, 1),
+            round(self.rt_cam_zoom, 2),
+            tuple((k, round(v, 3)) for k, v in sorted(ch_source.items())),
+        ))
+        if not force and self._live_stage_sig == state_sig:
+            return
+        self._live_stage_sig = state_sig
+
+        rt_eng = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.renderer.get_realtime_stage_engine()
+        if rt_eng is None:
+            return
+
+        pose_name = self.engine.anim.name if self.engine.anim else "Pose"
+        off_cnt = self.engine.get_active_offset_count()
+        cam_tag = f"Yaw {self.rt_cam_yaw_deg:+.0f}°" if abs(self.rt_cam_yaw_deg) > 0.5 else "拖曳旋轉"
+        self.stage_title_lbl.setText(
+            f"💃 {_elide_label_text(pose_name, 14)} · {cam_tag}" + (f" · ✦{off_cnt}軸" if off_cnt > 0 else "")
         )
 
-        self._floating_btn_bounds: Dict[str, Tuple[float, float, float, float]] = {}
-        play_btns = [
-            ("play", "▶ 播放 (Play)", "#FFFFFF", "#0F172A", 26, 158),
-            ("pause", "⏸ 暫停 (Pause)", "#334155", "#FFFFFF", 166, 286),
-            ("stop", "⏹ 重置 0.0s", "#334155", "#FFFFFF", 294, 404),
-        ]
-        for key, label, bg_col, fg_col, bx1, bx2 in play_btns:
-            by1, by2 = 124, 154
-            draw_rounded_rect(c, bx1, by1, bx2, by2, radius=10, fill=bg_col, outline="")
-            c.create_text((bx1 + bx2) * 0.5, (by1 + by2) * 0.5, text=label, fill=fg_col, font=(UI_FONT, 9, "bold"))
-            self._floating_btn_bounds[key] = (bx1, by1, bx2, by2)
-
-        # Right Column inside Floating Elements:
-        # Frosted Glass Card (`gx1..gx2`) split into:
-        #   - Left sub-zone: `CH90..CH93` progress bars + right-aligned angle/meter readouts
-        #   - Right sub-zone: Dedicated `Menu Height` floating badge (ZERO overlap with CH92/CH93!)
-        gx1 = left_w + 44
-        gy1 = 16
-        gx2 = w - 24
-        gy2 = h - 18
-
-        draw_rounded_rect(c, gx1, gy1, gx2, gy2, radius=16, fill="#1E293B", outline="#334155", width=1)
-
-        # Traffic light dots
-        c.create_oval(gx1 + 14, gy1 + 12, gx1 + 24, gy1 + 22, fill="#F87171", outline="")
-        c.create_oval(gx1 + 30, gy1 + 12, gx1 + 40, gy1 + 22, fill="#FACC15", outline="")
-        c.create_oval(gx1 + 46, gy1 + 12, gx1 + 56, gy1 + 22, fill="#4ADE80", outline="")
-
-        c.create_text(
-            gx1 + 66,
-            gy1 + 9,
-            text="LAYER 0 · 趴姿/臥姿傾角與高度即時進度條",
-            fill="#CBD5E1",
-            font=(UI_FONT, 9, "bold"),
-            anchor="nw",
+        has_initial_pix = (
+            hasattr(self, "live_stage_lbl")
+            and self.live_stage_lbl.pixmap() is not None
+            and not self.live_stage_lbl.pixmap().isNull()
         )
-
-        layout = compute_floating_glass_bar_layout(gx1, gy1, gx2, gy2)
-        bx_start = float(layout["bar_x1"])
-        bx_end = float(layout["bar_x2"])
-        val_right_x = float(layout["value_right_x"])
-        row_ys = layout["row_ys"]
-        f_bx1, f_by1, f_bx2, f_by2 = layout["badge_bounds"]
-
-        bx_mid = (bx_start + bx_end) * 0.5
-        bx_half = (bx_end - bx_start) * 0.5
-
-        v_pitch = self.engine.current_values.get(CHANNEL_ROOT_PITCH, 0.0)
-        v_roll = self.engine.current_values.get(CHANNEL_ROOT_ROLL, 0.0)
-        v_yaw = self.engine.current_values.get(CHANNEL_ROOT_YAW, 0.0)
-        v_height = self.engine.current_values.get(CHANNEL_ROOT_HEIGHT, 0.0)
-
-        bars = [
-            ("CH90 俯仰", v_pitch, f"{v_pitch * 180.0:+.0f}°", "#60A5FA"),
-            ("CH91 側傾", v_roll, f"{v_roll * 180.0:+.0f}°", "#818CF8"),
-            ("CH92 朝向", v_yaw, f"{v_yaw * 180.0:+.0f}°", "#A78BFA"),
-            ("CH93 高度", v_height, f"{v_height * MAX_HEIGHT_OFFSET_METERS:+.2f}m", "#34D399"),
-        ]
-
-        for idx, (b_label, val, unit_txt, bar_col) in enumerate(bars):
-            by = float(row_ys[idx])
-            c.create_text(gx1 + 14, by, text=b_label, fill="#E2E8F0", font=(UI_FONT, 9, "bold"), anchor="nw")
-            draw_rounded_rect(c, bx_start, by + 4, bx_end, by + 12, radius=4, fill="#334155", outline="")
-            c.create_line(bx_mid, by + 2, bx_mid, by + 14, fill="#64748B", width=1)
-
-            clamped = max(-1.0, min(1.0, val))
-            if abs(clamped) > 0.005:
-                fx = bx_mid + clamped * bx_half
-                c.create_rectangle(min(bx_mid, fx), by + 4, max(bx_mid, fx), by + 12, fill=bar_col, outline="")
-
-            # Right-aligned at `val_right_x` (`f_bx1 - 14`), strictly to the left of the Menu Height badge!
-            c.create_text(
-                val_right_x,
-                by,
-                text=unit_txt,
-                fill="#F8FAFC",
-                font=(UI_FONT, 9, "bold"),
-                anchor="ne",
+        if sync_immediate or not has_initial_pix or self._async_stage_worker is None:
+            pil_im, elapsed_ms = rt_eng.render_realtime_frame(
+                dict(ch_source),
+                preset_key=self.rt_resolution_preset,
+                out_w=canon_w,
+                out_h=canon_h,
+                is_dark=self.is_dark_mode,
+                yaw_offset_deg=self.rt_cam_yaw_deg,
+                pitch_offset_deg=self.rt_cam_pitch_deg,
+                zoom=self.rt_cam_zoom,
+                mirror_view=self.rt_mirror_view,
             )
+            self._apply_completed_stage_frame({
+                "pil_im": pil_im,
+                "elapsed_ms": elapsed_ms,
+                "preset_key": self.rt_resolution_preset,
+                "pose_name": pose_name,
+                "off_cnt": off_cnt,
+                "yaw_deg": self.rt_cam_yaw_deg,
+                "state_sig": state_sig,
+            })
+        else:
+            self._async_stage_worker.submit_job({
+                "rt_eng": rt_eng,
+                "channels": dict(ch_source),
+                "preset_key": self.rt_resolution_preset,
+                "out_w": canon_w,
+                "out_h": canon_h,
+                "is_dark": self.is_dark_mode,
+                "yaw_deg": self.rt_cam_yaw_deg,
+                "pitch_deg": self.rt_cam_pitch_deg,
+                "zoom": self.rt_cam_zoom,
+                "mirror_view": self.rt_mirror_view,
+                "pose_name": pose_name,
+                "off_cnt": off_cnt,
+                "state_sig": state_sig,
+            })
 
-        # Dedicated Right-Hand Floating Badge (`Menu Height`) — never covers CH92 or CH93!
-        draw_rounded_rect(c, f_bx1, f_by1, f_bx2, f_by2, radius=14, fill="#6366F1", outline="#818CF8", width=1)
+    def _muscle_matches_filter(self, m: MuscleDef) -> bool:
+        if self.selected_muscle_group == "ALL":
+            return True
+        if self.selected_muscle_group == "Fingers":
+            return m.group in ("Left Hand", "Right Hand")
+        return m.group == self.selected_muscle_group
 
-        menu_offset_m = (self.height_radial_var.get() - 0.5) * 2.0 * MAX_HEIGHT_OFFSET_METERS
-        c.create_text(
-            (f_bx1 + f_bx2) * 0.5,
-            f_by1 + 10,
-            text=f"{menu_offset_m:+.2f}m",
-            fill="#FFFFFF",
-            font=(UI_FONT, 11, "bold"),
-            anchor="n",
-        )
-        c.create_text(
-            (f_bx1 + f_bx2) * 0.5,
-            f_by1 + 32,
-            text="Menu Height",
-            fill="#E0E7FF",
-            font=(UI_FONT, 8, "bold"),
-            anchor="n",
-        )
+    def _set_muscle_group_filter(self, group_key: str) -> None:
+        self.selected_muscle_group = group_key
+        for k, btn in self.group_buttons.items():
+            btn.setObjectName("BtnMint" if k == group_key else "")
+            _repolish_widget(btn)
+        self._populate_channel_table_rows()
+        self._refresh_channel_table(force=True)
 
-    def _on_floating_canvas_click(self, event) -> None:
-        for key, (x1, y1, x2, y2) in getattr(self, "_floating_btn_bounds", {}).items():
-            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
-                if key == "play":
-                    self._play()
-                elif key == "pause":
-                    self._pause()
-                elif key == "stop":
-                    self._stop()
-                break
+    def _populate_channel_table_rows(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        filtered = [m for m in MUSCLE_TABLE if self._muscle_matches_filter(m)]
+        self.ch_table.setRowCount(len(filtered))
+        self._table_row_by_ch: Dict[int, int] = {}
+        for row_idx, m in enumerate(filtered):
+            self._table_row_by_ch[m.channel_id] = row_idx
+            self.ch_table.setItem(row_idx, 0, QtWidgets.QTableWidgetItem(f"{m.channel_id:02d}"))
+            self.ch_table.setItem(row_idx, 1, QtWidgets.QTableWidgetItem(m.group))
+            self.ch_table.setItem(row_idx, 2, QtWidgets.QTableWidgetItem(m.human_name))
+            self.ch_table.setItem(row_idx, 3, QtWidgets.QTableWidgetItem("-"))
+            self.ch_table.setItem(row_idx, 4, QtWidgets.QTableWidgetItem("+0.000"))
 
-    # --------------------------------------------------------------------------
-    # INTERACTION HANDLERS
-    # --------------------------------------------------------------------------
+    def _format_channel_status_label(self, ch_id: int, active_set: set) -> str:
+        eff_off = self.engine.get_effective_channel_offset(ch_id)
+        if abs(eff_off) > 1e-4:
+            return f"✦ 微調({eff_off:+.2f})"
+        return "● 曲線" if ch_id in active_set else "站姿基底"
 
-    def _on_cat_canvas_motion(self, event) -> None:
-        cx = self.cat_canvas.canvasx(event.x)
-        cy = self.cat_canvas.canvasy(event.y)
-        hovered = None
-        for x1, y1, x2, y2, idx in getattr(self, "_cat_card_bounds", []):
-            if x1 <= cx <= x2 and y1 <= cy <= y2:
-                hovered = idx
-                break
-        if hovered != self.hovered_category_idx:
-            self.hovered_category_idx = hovered
-            self.cat_canvas.configure(cursor="hand2" if hovered is not None else "")
-            self._redraw_category_cards()
+    def _refresh_channel_table(self, force: bool = False) -> None:
+        if not HAS_QT or self.win is None or not self.engine.anim:
+            return
+        if not force and (not getattr(self, "col3_drawer_expanded", False) or (hasattr(self, "col3_tabs") and self.col3_tabs.currentIndex() != 1)):
+            return
+        active_set = set(self.engine.anim.curves.keys())
+        for ch_id, row_idx in getattr(self, "_table_row_by_ch", {}).items():
+            status_str = self._format_channel_status_label(ch_id, active_set)
+            val = self.engine.current_values.get(ch_id, 0.0)
+            st_item = self.ch_table.item(row_idx, 3)
+            val_item = self.ch_table.item(row_idx, 4)
+            if st_item is not None:
+                st_item.setText(status_str)
+            if val_item is not None:
+                val_item.setText(f"{val:+.3f}")
 
-    def _on_cat_canvas_leave(self, _event) -> None:
-        if self.hovered_category_idx is not None:
-            self.hovered_category_idx = None
-            self.cat_canvas.configure(cursor="")
-            self._redraw_category_cards()
+    def _on_table_row_selected(self) -> None:
+        items = self.ch_table.selectedItems()
+        if not items:
+            return
+        row_idx = items[0].row()
+        ch_item = self.ch_table.item(row_idx, 0)
+        if ch_item is None:
+            return
+        try:
+            ch_id = int(ch_item.text())
+            self._select_quick_tweak_channel(ch_id)
+        except ValueError:
+            pass
 
-    def _on_cat_canvas_click(self, event) -> None:
-        cx = self.cat_canvas.canvasx(event.x)
-        cy = self.cat_canvas.canvasy(event.y)
-        for x1, y1, x2, y2, idx in getattr(self, "_cat_card_bounds", []):
-            if x1 <= cx <= x2 and y1 <= cy <= y2:
-                self._select_category_by_index(idx)
-                break
+    def _select_quick_tweak_channel(self, ch_id: int) -> None:
+        if not HAS_QT or self.win is None or not (1 <= ch_id <= len(MUSCLE_TABLE)):
+            return
+        self.selected_tweak_ch_id = ch_id
+        m = MUSCLE_TABLE[ch_id - 1]
+        self.quick_ch_lbl.setText(f"🎯 CH{ch_id:02d} {_elide_label_text(m.human_name, 13)}")
+        cur_off = self.engine.get_channel_offset(ch_id)
+        self._suppress_ui_cb = True
+        try:
+            self.quick_ch_slider.setValue(int(round(cur_off * 100.0)))
+            self.quick_ch_val_lbl.setText(f"{cur_off:+.2f}")
+        finally:
+            self._suppress_ui_cb = False
+
+    def _on_quick_table_slider_changed(self, int_val: int) -> None:
+        if self._suppress_ui_cb:
+            return
+        off = int_val / 100.0
+        ch_id = self.selected_tweak_ch_id
+        self.quick_ch_val_lbl.setText(f"{off:+.2f}")
+        self.engine.set_channel_offset(ch_id, off, transmit_now=True)
+        self._sync_inline_tweak_sliders()
+        self._on_external_tweak_updated(sync_inline=False)
+        if self._tweak_window_ref is not None and self._tweak_window_ref.is_alive():
+            self._tweak_window_ref.sync_sliders_from_engine()
+
+    def _reset_selected_table_channel(self) -> None:
+        ch_id = self.selected_tweak_ch_id
+        self.engine.set_channel_offset(ch_id, 0.0, transmit_now=True)
+        self._on_external_tweak_updated()
+        if self._tweak_window_ref is not None and self._tweak_window_ref.is_alive():
+            self._tweak_window_ref.sync_sliders_from_engine()
 
     def _select_category_by_index(self, idx: int) -> None:
         if not self.category_infos:
             self.current_category_entries = []
-            self._redraw_category_cards()
+            self._rebuild_category_cards_ui()
             self._filter_anim_list()
             return
         idx = max(0, min(len(self.category_infos) - 1, idx))
         self.selected_category_idx = idx
         self.selected_category_name = self.category_infos[idx].category_name
         self.current_category_entries = list(self.category_infos[idx].entries)
-        self._redraw_category_cards()
+        self._rebuild_category_cards_ui()
         self._filter_anim_list()
-
-    def _on_pose_canvas_motion(self, event) -> None:
-        cx = self.pose_canvas.canvasx(event.x)
-        cy = self.pose_canvas.canvasy(event.y)
-        hovered = None
-        for x1, y1, x2, y2, idx in getattr(self, "_pose_card_bounds", []):
-            if x1 <= cx <= x2 and y1 <= cy <= y2:
-                hovered = idx
-                break
-        if hovered != self.hovered_pose_idx:
-            self.hovered_pose_idx = hovered
-            self.pose_canvas.configure(cursor="hand2" if hovered is not None else "")
-            self._redraw_pose_cards()
-
-    def _on_pose_canvas_leave(self, _event) -> None:
-        if self.hovered_pose_idx is not None:
-            self.hovered_pose_idx = None
-            self.pose_canvas.configure(cursor="")
-            self._redraw_pose_cards()
-
-    def _on_pose_canvas_click(self, event) -> None:
-        cx = self.pose_canvas.canvasx(event.x)
-        cy = self.pose_canvas.canvasy(event.y)
-        for x1, y1, x2, y2, idx in getattr(self, "_pose_card_bounds", []):
-            if x1 <= cx <= x2 and y1 <= cy <= y2:
-                if 0 <= idx < len(self.filtered_entries):
-                    entry = self.filtered_entries[idx]
-                    self.selected_pose_filepath = entry.filepath
-                    self._load_anim_from_path(entry.filepath, auto_trigger=self.auto_apply_var.get())
-                    self._redraw_pose_cards()
-                break
-
-    def _set_selected_category_cover(self) -> None:
-        if not self.category_infos:
-            return
-        cat_info = self.category_infos[self.selected_category_idx]
-        target_dir = cat_info.folder_path
-        os.makedirs(target_dir, exist_ok=True)
-
-        src_img = filedialog.askopenfilename(
-            title=f"為分類「{cat_info.category_name}」選擇封面圖片 (將自動儲存為 cover.jpg)",
-            initialdir=target_dir,
-            filetypes=[("Image Files", "*.jpg *.jpeg *.png *.webp *.bmp"), ("All Files", "*.*")],
-        )
-        if not src_img:
-            return
-
-        dst_cover = os.path.join(target_dir, "cover.jpg")
-        try:
-            if HAS_PIL:
-                with Image.open(src_img) as im:
-                    im.convert("RGB").save(dst_cover, format="JPEG", quality=92)
-            else:
-                shutil.copy2(src_img, dst_cover)
-            self.cover_engine.clear_cache()
-            self._rescan_avaterpose_folder(keep_selection=True)
-        except Exception as exc:
-            messagebox.showerror("設定封面失敗", f"無法儲存 cover.jpg:\n{exc}")
-
-    # --------------------------------------------------------------------------
-    # ENGINE & UI STATE SYNCHRONIZATION
-    # --------------------------------------------------------------------------
-
-    def _on_height_slider_change(self, val_str: str) -> None:
-        r = float(val_str)
-        offset_m = (r - 0.5) * 2.0 * MAX_HEIGHT_OFFSET_METERS
-        self.height_label_var.set(f"{int(round(r * 100))}% ({offset_m:+.2f}m)")
-        self.engine.set_menu_height_radial(r)
-        self._redraw_floating_console()
-
-    def _reset_height(self) -> None:
-        self.height_radial_var.set(0.5)
-        self.height_label_var.set("50% (+0.00m)")
-        self.engine.set_menu_height_radial(0.5)
-        self._redraw_floating_console()
-
-    def _on_rest_fallback_toggle(self) -> None:
-        self.engine.use_natural_rest_fallback = bool(self.rest_fallback_var.get())
-        self.engine.evaluate_frame(self.engine.current_time)
-        self.engine.force_resend_all()
-        self._refresh_curve_list()
-
-    def _rescan_avaterpose_folder(
-        self,
-        keep_selection: bool = False,
-        custom_dir: Optional[str] = None,
-        force_refresh_cache: bool = False,
-    ) -> None:
-        prev_cat_name = self.selected_category_name if keep_selection else None
-        self.avaterpose_root = get_avaterpose_root_dir(custom_dir=custom_dir)
-        self.all_category_infos = scan_avaterpose_categories_with_covers(
-            self.avaterpose_root, use_cache=not force_refresh_cache
-        )
-        self.categories_map = {
-            c.category_name: c.entries for c in self.all_category_infos if not c.is_all_bucket
-        }
-        all_entries = self.all_category_infos[0].entries if self.all_category_infos else []
-        GLOBAL_CACHE_MANAGER.start_background_warmup(
-            self.avaterpose_root,
-            all_entries,
-            on_complete=lambda: self.root.after(0, self._redraw_feature_col_2) if hasattr(self, "root") else None,
-        )
-        self._redraw_feature_col_1_if_ready()
-        if hasattr(self, "col2_canvas"):
-            self._redraw_feature_col_2()
-        self._filter_category_list(preferred_cat_name=prev_cat_name)
-
-    def _rebuild_cache_ui(self) -> None:
-        """Clears and rebuilds all `.minito_cache` files (`.mcache`, `dir_index_v1.json`, and `thumbs/*.png`)."""
-        t0 = time.perf_counter()
-        cache_dir = GLOBAL_CACHE_MANAGER.clear_all_caches(self.avaterpose_root)
-        self.cover_engine.clear_cache()
-        self._rescan_avaterpose_folder(keep_selection=True, force_refresh_cache=True)
-        all_entries = self.all_category_infos[0].entries if self.all_category_infos else []
-        count = GLOBAL_CACHE_MANAGER.warm_all_synchronously(self.avaterpose_root, all_entries)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        self._redraw_feature_col_2()
-        messagebox.showinfo(
-            "快取重建完成",
-            f"已自動建立並更新所有快取檔案（耗時 {elapsed_ms:.1f} ms）：\n\n"
-            f"📂 快取目錄：{cache_dir}\n"
-            f"⚡ 預解析動作快取：{count} 個 .anim (.mcache)\n"
-            f"🗂️ 分類索引快取：dir_index_v1.json\n"
-            f"🖼️ 封面縮圖快取：thumbs/*.png",
-        )
-
-    def _redraw_feature_col_1_if_ready(self) -> None:
-        if hasattr(self, "col1_canvas"):
-            self._redraw_feature_col_1()
+        self._schedule_low_priority_category_warmup(self.current_category_entries)
 
     def _filter_category_list(self, preferred_cat_name: Optional[str] = None) -> None:
         target_name = preferred_cat_name if preferred_cat_name is not None else self.selected_category_name
-        query = self.cat_search_var.get() if hasattr(self, "cat_search_var") else ""
+        query = self.cat_search_edit.text() if (HAS_QT and hasattr(self, "cat_search_edit")) else ""
         self.category_infos = filter_categories_by_query(self.all_category_infos, query)
-        self.hovered_category_idx = None
-
         if self.category_infos:
             chosen_idx = 0
             if target_name:
@@ -4737,59 +5881,234 @@ class MinitoOSCPoseApp:
             self._select_category_by_index(chosen_idx)
         else:
             self.current_category_entries = []
-            self._redraw_category_cards()
+            self._rebuild_category_cards_ui()
             self._filter_anim_list()
 
+    def _filter_anim_list(self) -> None:
+        keyword = self.pose_search_edit.text().strip().lower() if (HAS_QT and hasattr(self, "pose_search_edit")) else ""
+        self.filtered_entries = [
+            e for e in self.current_category_entries
+            if not keyword or keyword in e.display_name.lower() or keyword in e.category.lower()
+        ]
+        self.hovered_pose_idx = None
+        if self.selected_pose_filepath is None and self.filtered_entries:
+            first_fp = self.filtered_entries[0].filepath
+            self.selected_pose_filepath = first_fp
+            try:
+                parsed = GLOBAL_CACHE_MANAGER.load_or_parse_anim(first_fp, pose_root=self.avaterpose_root)
+                if parsed.curves:
+                    self.engine.load_animation(parsed, force_resync=True)
+                    if HAS_QT and self.win is not None and hasattr(self, "active_pose_lbl"):
+                        self.active_pose_lbl.setText(
+                            f"{parsed.name} · {len(parsed.curves)}/93 通道 · {parsed.duration:.2f}s · {parsed.source_format}"
+                        )
+            except Exception:
+                pass
+        self._rebuild_pose_cards_ui()
+
+    def _rescan_avaterpose_folder(
+        self,
+        keep_selection: bool = False,
+        custom_dir: Optional[str] = None,
+        force_refresh_cache: bool = False,
+    ) -> None:
+        prev_cat = self.selected_category_name if keep_selection else None
+        self.avaterpose_root = get_avaterpose_root_dir(custom_dir=custom_dir)
+        if HAS_QT and hasattr(self, "dir_path_lbl"):
+            self.dir_path_lbl.setText(f"📂 {_elide_label_text(self.avaterpose_root, 36)}")
+        self.all_category_infos = scan_avaterpose_categories_with_covers(
+            self.avaterpose_root, use_cache=not force_refresh_cache
+        )
+        self.categories_map = {
+            c.category_name: c.entries for c in self.all_category_infos if not c.is_all_bucket
+        }
+        self._filter_category_list(preferred_cat_name=prev_cat)
+
+    def _request_async_pose_thumb(self, anim_filepath: str, width: int, height: int) -> None:
+        if not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return
+        queue_list = getattr(self, "_async_thumb_queue", None)
+        if queue_list is None:
+            queue_list = []
+            self._async_thumb_queue = queue_list
+            self._async_thumb_worker_active = False
+
+        key = (anim_filepath, int(width), int(height), bool(self.is_dark_mode))
+        if key in queue_list:
+            return
+        queue_list.append(key)
+        if getattr(self, "_async_thumb_worker_active", False):
+            return
+        self._async_thumb_worker_active = True
+
+        def _worker():
+            try:
+                while queue_list:
+                    fp, w, h, dark_flag = queue_list.pop(0)
+                    try:
+                        parsed = GLOBAL_CACHE_MANAGER.load_or_parse_anim(fp, pose_root=self.avaterpose_root)
+                        rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+                        ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed, rest_map)
+                        pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
+                            fp, ch_vals, is_dark=dark_flag, width=w, height=h, pose_root=self.avaterpose_root
+                        )
+                        if HAS_QT and self.win is not None:
+                            QtCore.QTimer.singleShot(0, self._on_warmup_progress_ui)
+                    except Exception:
+                        pass
+            finally:
+                self._async_thumb_worker_active = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _schedule_low_priority_category_warmup(self, entries: List[PoseFileEntry]) -> None:
+        if not entries or not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return
+        uncached = [
+            e for e in entries
+            if pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_pil_if_cached(
+                e.filepath, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=180, height=136
+            ) is None
+        ][:12]
+        if not uncached:
+            self._update_db_idle_status_ui()
+            return
+        GLOBAL_CACHE_MANAGER.start_background_warmup(
+            self.avaterpose_root,
+            uncached,
+            on_complete=lambda: QtCore.QTimer.singleShot(0, self._on_warmup_finished_ui) if (HAS_QT and self.win) else None,
+            on_progress=lambda _d, _t: QtCore.QTimer.singleShot(0, self._on_warmup_progress_ui) if (HAS_QT and self.win) else None,
+            on_tqdm=lambda snap: QtCore.QTimer.singleShot(0, lambda s=snap: self._on_tqdm_snapshot_ui(s)) if (HAS_QT and self.win) else None,
+            is_streaming_fn=lambda: bool(self.engine.pose_enabled or self.engine.is_playing),
+            max_thumb_batch=12,
+            micro_batch_size=3,
+            active_dark_mode=self.is_dark_mode,
+        )
+
+    def _on_tqdm_snapshot_ui(self, snap) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        self.tqdm_progress_bar.setValue(int(round(float(getattr(snap, "percent", 0.0)))))
+        self.tqdm_status_lbl.setText(f"📊 {getattr(snap, 'formatted_bar', '')}")
+
+    def _update_db_idle_status_ui(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        self.tqdm_progress_bar.setValue(100)
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            st = pose_thumb.GLOBAL_POSE_DB.get_stats(self.avaterpose_root)
+            self.tqdm_status_lbl.setText(
+                f"🗄️ SQLite DB ({os.path.basename(str(st['db_path']))}): "
+                f"{st['animations']} 動作 / {st['pose_thumbnails']} 縮圖 · ✅ 就緒"
+            )
+
+    def _on_warmup_progress_ui(self) -> None:
+        now = time.monotonic()
+        if now - getattr(self, "_last_prog_redraw_ts", 0.0) < 0.25:
+            return
+        self._last_prog_redraw_ts = now
+        self._refresh_missing_pose_card_thumbnails_in_place()
+
+    def _on_warmup_finished_ui(self) -> None:
+        self._update_db_idle_status_ui()
+        self._refresh_missing_pose_card_thumbnails_in_place()
+
+    def _toggle_pose_gallery_mode(self) -> None:
+        if self.pose_gallery_mode == "grid":
+            self.pose_gallery_mode = "mega"
+            self.btn_gallery_mode.setText("🖼️ 雙欄大圖")
+        else:
+            self.pose_gallery_mode = "grid"
+            self.btn_gallery_mode.setText("🌟 巨圖模式")
+        self._rebuild_pose_cards_ui()
+
+    def _set_selected_category_cover(self) -> None:
+        if not HAS_QT or not self.category_infos:
+            return
+        cat_info = self.category_infos[self.selected_category_idx]
+        os.makedirs(cat_info.folder_path, exist_ok=True)
+        src_img, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self.win,
+            f"為分類「{cat_info.category_name}」選擇 1:1 封面圖片 (cover.jpg)",
+            cat_info.folder_path,
+            "Image Files (*.jpg *.jpeg *.png *.webp *.bmp);;All Files (*.*)",
+        )
+        if not src_img:
+            return
+        dst_cover = os.path.join(cat_info.folder_path, "cover.jpg")
+        try:
+            if HAS_PIL:
+                with Image.open(src_img) as im:
+                    im.convert("RGB").save(dst_cover, format="JPEG", quality=92)
+            else:
+                shutil.copy2(src_img, dst_cover)
+            self.cover_engine.clear_cache()
+            self._rescan_avaterpose_folder(keep_selection=True)
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self.win, "設定封面失敗", f"無法儲存 cover.jpg:\n{exc}")
+
     def _choose_custom_avaterpose_folder(self) -> None:
-        """
-        Allows the user to freely select any directory on their computer as the `AvaterPose` root
-        (or a parent folder containing `AvaterPose`), saves it to `minito_oscpose_config.json`,
-        and immediately rescans!
-        """
-        initial_dir = self.avaterpose_root if os.path.isdir(self.avaterpose_root) else get_application_base_dir()
-        picked = filedialog.askdirectory(
-            title="選擇動作庫資料夾 (可選擇現有 AvaterPose 資料夾或任意自訂動作目錄)",
-            initialdir=initial_dir,
+        if not HAS_QT:
+            return
+        picked = QtWidgets.QFileDialog.getExistingDirectory(
+            self.win,
+            "選擇動作庫資料夾 (AvaterPose)",
+            self.avaterpose_root if os.path.isdir(self.avaterpose_root) else get_application_base_dir(),
         )
         if not picked:
             return
-
         picked_abs = os.path.abspath(picked)
         sub_avaterpose = os.path.join(picked_abs, "AvaterPose")
         if os.path.basename(picked_abs).lower() not in ("avaterpose", "avatarpose") and os.path.isdir(sub_avaterpose):
             picked_abs = sub_avaterpose
-
         resolved = set_custom_avaterpose_root_dir(picked_abs, create_if_missing=True, populate_if_empty=False)
         self.cover_engine.clear_cache()
         self._rescan_avaterpose_folder(keep_selection=False, custom_dir=resolved)
 
     def _create_local_avaterpose_folder_ui(self) -> None:
-        """
-        One-click creates `<exe或腳本所在本地目錄>/AvaterPose` (and populates sample categories if empty),
-        switches the active pose library to that local directory, saves config, and rescans!
-        """
         try:
             local_dir = create_local_avaterpose_dir(populate_samples=True)
             self.cover_engine.clear_cache()
             self._rescan_avaterpose_folder(keep_selection=False, custom_dir=local_dir)
-            messagebox.showinfo(
-                "本地 AvaterPose 資料夾已就緒",
-                f"已在程式所在本地目錄建立並切換至 AvaterPose 資料夾：\n\n{local_dir}\n\n"
-                "您可將子資料夾與 .anim 動作放入此目錄（並可在各分類資料夾放入 cover.jpg 作為封面）。",
-            )
+            if HAS_QT:
+                QtWidgets.QMessageBox.information(
+                    self.win,
+                    "本地 AvaterPose 資料夾已就緒",
+                    f"已在本地目錄建立並切換至 AvaterPose 資料夾：\n\n{local_dir}",
+                )
         except Exception as exc:
-            messagebox.showerror("建立本地資料夾失敗", f"無法在本地目錄建立 AvaterPose：\n{exc}")
+            if HAS_QT:
+                QtWidgets.QMessageBox.critical(self.win, "建立失敗", str(exc))
 
-    def _filter_anim_list(self) -> None:
-        keyword = self.search_var.get().strip().lower()
-        self.filtered_entries = []
+    def _rebuild_cache_ui(self) -> None:
+        GLOBAL_CACHE_MANAGER.clear_all_caches(self.avaterpose_root)
+        self.cover_engine.clear_cache()
+        self._rescan_avaterpose_folder(keep_selection=True, force_refresh_cache=True)
+        all_entries = self.all_category_infos[0].entries if self.all_category_infos else []
+        GLOBAL_CACHE_MANAGER.start_background_warmup(
+            self.avaterpose_root,
+            all_entries,
+            on_complete=lambda: QtCore.QTimer.singleShot(0, self._on_warmup_finished_ui) if (HAS_QT and self.win) else None,
+            on_progress=lambda _d, _t: QtCore.QTimer.singleShot(0, self._on_warmup_progress_ui) if (HAS_QT and self.win) else None,
+            on_tqdm=lambda snap: QtCore.QTimer.singleShot(0, lambda s=snap: self._on_tqdm_snapshot_ui(s)) if (HAS_QT and self.win) else None,
+            is_streaming_fn=lambda: bool(self.engine.pose_enabled or self.engine.is_playing),
+            max_thumb_batch=0,
+            micro_batch_size=3,
+            active_dark_mode=self.is_dark_mode,
+        )
 
-        for entry in self.current_category_entries:
-            if not keyword or keyword in entry.display_name.lower() or keyword in entry.category.lower():
-                self.filtered_entries.append(entry)
-
-        self.hovered_pose_idx = None
-        self._redraw_pose_cards()
+    def _open_vrm_thumbnailer_window(self) -> None:
+        if not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return
+        rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+        pose_thumb.MinitoThumbnailerWindow(
+            parent=self.win,
+            pose_root=self.avaterpose_root,
+            parse_anim_fn=parse_unity_anim_file,
+            rest_values_by_ch=rest_map,
+            on_thumbnails_updated=lambda: self._rebuild_pose_cards_ui(),
+            is_dark=self.is_dark_mode,
+        )
 
     def _open_avaterpose_folder(self) -> None:
         os.makedirs(self.avaterpose_root, exist_ok=True)
@@ -4800,67 +6119,113 @@ class MinitoOSCPoseApp:
                 subprocess.Popen(["open", self.avaterpose_root])
             else:
                 subprocess.Popen(["xdg-open", self.avaterpose_root])
-        except Exception as exc:
-            messagebox.showinfo("AvaterPose 目錄路徑", f"請手動開啟目錄:\n{self.avaterpose_root}\n({exc})")
+        except Exception:
+            pass
+
+    def _browse_anim_file(self) -> None:
+        if not HAS_QT:
+            return
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self.win,
+            "選擇 Unity .anim 動作檔案",
+            self.avaterpose_root,
+            "Unity Animation / JSON (*.anim *.json);;All Files (*.*)",
+        )
+        if path:
+            self.selected_pose_filepath = path
+            self._load_anim_from_path(path, auto_trigger=self.chk_auto_apply.isChecked())
+            self._rebuild_pose_cards_ui()
+
+    def _load_demo_anim(self) -> None:
+        self.engine.is_playing = False
+        demo = create_builtin_demo_animation()
+        self.selected_pose_filepath = None
+        self.engine.load_animation(demo, force_resync=True)
+        if HAS_QT and self.win is not None:
+            self.active_pose_lbl.setText(f"{demo.name} · {len(demo.curves)}/93 通道 · {demo.source_format}")
+        self._on_external_tweak_updated()
+        self._rebuild_pose_cards_ui()
 
     def _load_anim_from_path(self, path: str, auto_trigger: bool = False) -> None:
         try:
-            parsed = parse_unity_anim_file(path)
+            parsed = GLOBAL_CACHE_MANAGER.load_or_parse_anim(path, pose_root=self.avaterpose_root)
             if not parsed.curves:
-                messagebox.showwarning(
-                    "未偵測到可用骨骼曲線",
-                    f"檔案: {os.path.basename(path)}\n\n"
-                    "未找到可映射的 Humanoid 肌肉、Baked MuscleClip 或骨骼旋轉曲線。\n"
-                    "若此動作包為二進位或內嵌於 FBX，可在 Unity 使用 Tools -> Minito_OSCPOSE 匯出工具轉換至 AvaterPose。",
-                )
+                if HAS_QT:
+                    QtWidgets.QMessageBox.warning(self.win, "未偵測到可用骨骼曲線", f"檔案: {os.path.basename(path)}")
                 return
-
             self.engine.is_playing = False
             self.engine.load_animation(parsed, force_resync=True)
-            self.timeline_scale.configure(to=max(0.0167, parsed.duration))
-            self.timeline_var.set(0.0)
-            self.file_label_var.set(
-                f"{parsed.name} · {len(parsed.curves)}/93 通道 · {parsed.duration:.2f}s · {parsed.source_format}"
-            )
-            self._refresh_curve_list()
-
+            if HAS_QT and self.win is not None:
+                self.active_pose_lbl.setText(
+                    f"{parsed.name} · {len(parsed.curves)}/93 通道 · {parsed.duration:.2f}s · {parsed.source_format}"
+                )
             if auto_trigger:
-                if self.freeze_var.get():
-                    self.freeze_var.set(False)
+                need_btn_sync = False
+                if self.engine.pose_frozen:
                     self.engine.set_pose_frozen(False)
-                if not self.enable_var.get():
-                    self.enable_var.set(True)
+                    need_btn_sync = True
+                if not self.engine.pose_enabled:
                     self.engine.set_pose_enabled(True)
+                    need_btn_sync = True
                 else:
                     self.engine.force_resend_all()
+                if need_btn_sync:
+                    self._update_stream_buttons_ui()
                 if parsed.duration > 0.05:
                     self.engine.is_playing = True
-
-            self._redraw_hero_section()
-            self._redraw_floating_console()
+            self._on_external_tweak_updated()
         except Exception as exc:
-            messagebox.showerror("讀取失敗", f"無法解析動作檔案:\n{exc}")
+            if HAS_QT:
+                QtWidgets.QMessageBox.critical(self.win, "讀取失敗", str(exc))
 
     def _apply_connection(self) -> None:
-        self.osc_client.set_target(self.ip_var.get().strip(), int(self.port_var.get()))
+        if not HAS_QT:
+            return
+        self.osc_client.set_target(self.ip_edit.text().strip(), int(self.port_spin.value()))
 
     def _on_mode_change(self) -> None:
-        self.engine.use_tdm_sync = bool(self.tdm_var.get())
-        self.engine.tdm_buses = int(self.bus_var.get())
+        if not HAS_QT:
+            return
+        self.engine.use_tdm_sync = bool(self.chk_tdm.isChecked())
+        self.engine.tdm_buses = int(self.bus_spin.value())
 
-    def _on_toggle_enable(self) -> None:
-        self.engine.set_pose_enabled(bool(self.enable_var.get()))
-        self._redraw_hero_section()
+    def _toggle_stream_enable(self) -> None:
+        self.engine.set_pose_enabled(not self.engine.pose_enabled)
+        self._update_stream_buttons_ui()
 
-    def _on_toggle_freeze(self) -> None:
-        self.engine.set_pose_frozen(bool(self.freeze_var.get()))
-        self._redraw_hero_section()
+    def _toggle_pose_freeze(self) -> None:
+        self.engine.set_pose_frozen(not self.engine.pose_frozen)
+        self._update_stream_buttons_ui()
+
+    def _update_stream_buttons_ui(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        if self.engine.pose_enabled:
+            self.btn_enable_stream.setText("● OSC 串流運行中 (ON)")
+            self.btn_enable_stream.setObjectName("BtnMint")
+        else:
+            self.btn_enable_stream.setText("▶ 啟用 OSC 串流 (OFF)")
+            self.btn_enable_stream.setObjectName("BtnPink")
+        if self.engine.pose_frozen:
+            self.btn_freeze_pose.setText("❄ 已凍結 (可開 APS)")
+            self.btn_freeze_pose.setObjectName("BtnPinkSoft")
+        else:
+            self.btn_freeze_pose.setText("❄ 凍結姿勢 (APS 鎖定)")
+            self.btn_freeze_pose.setObjectName("")
+        _repolish_widget(self.btn_enable_stream)
+        _repolish_widget(self.btn_freeze_pose)
+
+    def _on_rest_fallback_toggle(self, checked: bool) -> None:
+        self.engine.use_natural_rest_fallback = bool(checked)
+        self.engine.evaluate_frame(self.engine.current_time)
+        self.engine.force_resend_all()
+        self._refresh_channel_table()
+        self._refresh_live_pose_stage()
 
     def _play(self) -> None:
-        if not self.enable_var.get():
-            self.enable_var.set(True)
+        if not self.engine.pose_enabled:
             self.engine.set_pose_enabled(True)
-            self._redraw_hero_section()
+            self._update_stream_buttons_ui()
         self.engine.is_playing = True
 
     def _pause(self) -> None:
@@ -4871,124 +6236,291 @@ class MinitoOSCPoseApp:
         self.engine.current_time = 0.0
         self.engine.evaluate_frame(0.0)
         self.engine.transmit_current_state()
-        self._redraw_floating_console()
+        self._refresh_root_telemetry()
 
-    def _on_scrub(self, val_str: str) -> None:
-        t = float(val_str)
+    def _on_timeline_slider_changed(self, int_val: int) -> None:
+        if self._suppress_ui_cb or not self.engine.anim:
+            return
+        dur = max(0.0167, self.engine.anim.duration)
+        t = (int_val / 300.0) * dur
         self.engine.current_time = t
         self.engine.evaluate_frame(t)
         if not self.engine.is_playing:
             self.engine.transmit_current_state()
-        self._redraw_floating_console()
+        self._refresh_root_telemetry()
 
-    def _load_demo_anim(self) -> None:
-        self.engine.is_playing = False
-        demo = create_builtin_demo_animation()
-        self.selected_pose_filepath = None
-        self.engine.load_animation(demo, force_resync=True)
-        self.timeline_scale.configure(to=demo.duration)
-        self.file_label_var.set(f"{demo.name} · {len(demo.curves)}/93 通道 · {demo.source_format}")
-        self._refresh_curve_list()
-        self._redraw_pose_cards()
-        self._redraw_hero_section()
-        self._redraw_floating_console()
+    def _on_height_slider_changed(self, int_val: int) -> None:
+        r = int_val / 100.0
+        offset_m = (r - 0.5) * 2.0 * MAX_HEIGHT_OFFSET_METERS
+        self.height_readout_lbl.setText(f"{int_val}% ({offset_m:+.2f}m)")
+        self.engine.set_menu_height_radial(r)
 
-    def _browse_anim_file(self) -> None:
-        path = filedialog.askopenfilename(
-            title="選擇 Unity .anim 動作檔案",
-            initialdir=self.avaterpose_root,
-            filetypes=[("Unity Animation / JSON", "*.anim *.json"), ("All Files", "*.*")],
-        )
-        if path:
-            self.selected_pose_filepath = path
-            self._load_anim_from_path(path, auto_trigger=self.auto_apply_var.get())
-            self._redraw_pose_cards()
+    def _reset_height(self) -> None:
+        self.height_slider.setValue(50)
 
-    def _set_muscle_group_filter(self, group_key: str) -> None:
-        self.selected_muscle_group = group_key
-        p = self.palette
-        for k, btn in self.group_buttons.items():
-            is_sel = (k == group_key)
-            btn.configure(
-                bg="#10B981" if is_sel else p.card_hover_bg,
-                fg="#FFFFFF" if is_sel else p.text_primary,
-                activebackground="#059669" if is_sel else p.card_border,
-            )
-        self._populate_tree_rows()
-        self._refresh_curve_list()
+    def _refresh_root_telemetry(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        for cid, lbl in self.root_val_labels.items():
+            v = self.engine.current_values.get(cid, 0.0)
+            if cid == CHANNEL_ROOT_HEIGHT:
+                lbl.setText(f"{v * MAX_HEIGHT_OFFSET_METERS:+.2f}m")
+            else:
+                lbl.setText(f"{v * 180.0:+.0f}°")
 
-    def _muscle_matches_filter(self, m: MuscleDef) -> bool:
-        if self.selected_muscle_group == "ALL":
-            return True
-        if self.selected_muscle_group == "Fingers":
-            return m.group in ("Left Hand", "Right Hand")
-        return m.group == self.selected_muscle_group
-
-    def _populate_tree_rows(self) -> None:
-        for item in self.tree.get_children():
-            self.tree.delete(item)
-        for m in MUSCLE_TABLE:
-            if self._muscle_matches_filter(m):
-                self.tree.insert(
-                    "",
-                    "end",
-                    iid=str(m.channel_id),
-                    values=(m.channel_id, m.group, m.human_name, "-", "0.000"),
-                )
-
-    def _refresh_curve_list(self) -> None:
+    def _on_ui_timer_tick(self) -> None:
+        if not HAS_QT or self.win is None:
+            return
+        self._poll_async_stage_worker()
         if not self.engine.anim:
             return
-        active_set = set(self.engine.anim.curves.keys())
-        existing_items = set(self.tree.get_children())
-        for m in MUSCLE_TABLE:
-            iid = str(m.channel_id)
-            if iid not in existing_items:
-                continue
-            has_c = "● 曲線" if m.channel_id in active_set else "站姿基底"
-            val = self.engine.current_values.get(m.channel_id, 0.0)
-            self.tree.item(
-                iid,
-                values=(m.channel_id, m.group, m.human_name, has_c, f"{val:+.3f}"),
+        dur = max(0.0167, self.engine.anim.duration)
+        cur = self.engine.current_time
+        self.time_readout_lbl.setText(f"{cur:.2f}s / {dur:.2f}s")
+        if self.engine.is_playing:
+            self._rt_preview_override_ch = None
+            self._suppress_ui_cb = True
+            try:
+                self.timeline_slider.setValue(int(round((cur / dur) * 300.0)))
+            finally:
+                self._suppress_ui_cb = False
+            self._refresh_channel_table()
+            if self.rt_stage_enabled:
+                self._refresh_live_pose_stage(force=False)
+        self._refresh_root_telemetry()
+
+
+def render_uni_flat_ui_preview_png(
+    output_path: str,
+    pose_root: Optional[str] = None,
+    is_dark: bool = True,
+    width: int = 1320,
+    height: int = 860,
+) -> Optional[str]:
+    """
+    Renders a pixel-accurate visual verification snapshot of the PyQt Flat "CHUNITHM Uni" UI
+    (showing the non-overlapping 3-column flat layout, 1:1 square covers, 3D VRM pose cards,
+    and the Head/Wrist Fine-Tuning controls in either Uni Dark or Uni Light palette).
+    """
+    if not HAS_PIL:
+        return None
+    p = UNI_DARK_PALETTE if is_dark else UNI_LIGHT_PALETTE
+    root_dir = pose_root or get_avaterpose_root_dir()
+    cats = scan_avaterpose_categories_with_covers(root_dir)
+    cov_eng = CoverThumbnailEngine(thumb_width=64, thumb_height=64)
+
+    img = Image.new("RGB", (width, height), _hex_to_rgb(p.window_bg))
+    draw = ImageDraw.Draw(img)
+
+    c_panel = _hex_to_rgb(p.panel_bg)
+    c_card = _hex_to_rgb(p.card_bg)
+    c_border = _hex_to_rgb(p.border)
+    c_pri = _hex_to_rgb(p.text_primary)
+    c_sec = _hex_to_rgb(p.text_secondary)
+    c_mint = _hex_to_rgb(p.accent_green)
+    c_mint_soft = _hex_to_rgb(p.accent_green_soft)
+    c_pink = _hex_to_rgb(p.accent_pink)
+    c_pink_soft = _hex_to_rgb(p.accent_pink_soft)
+
+    # 1. Top Nav Bar
+    draw.rounded_rectangle((14, 12, width - 14, 60), radius=8, fill=c_panel, outline=c_border, width=1)
+    draw.rounded_rectangle((26, 23, 148, 49), radius=4, fill=c_pink)
+    draw.text((36, 29), "UNI // OSCPOSE", fill=(255, 255, 255))
+    draw.text((162, 29), "CHUNITHM Uni Flat UI  |  PyQt Non-Overlapping Layout", fill=c_pri)
+    draw.rounded_rectangle((width - 240, 22, width - 26, 50), radius=6, fill=c_card, outline=c_mint, width=1)
+    draw.text((width - 224, 29), "Theme: Uni Black / White", fill=c_mint)
+
+    # 2. Stream Control Bar
+    draw.rounded_rectangle((14, 68, width - 14, 118), radius=8, fill=c_panel, outline=c_border, width=1)
+    draw.rounded_rectangle((26, 80, 134, 106), radius=4, fill=c_mint_soft, outline=c_mint, width=1)
+    draw.text((36, 86), "ACTIVE POSE", fill=c_mint)
+    draw.text((148, 86), "Cute_Peace_Pose  |  93 Channels  |  TDM Sync Ready", fill=c_pri)
+    draw.rounded_rectangle((width - 420, 78, width - 230, 108), radius=6, fill=c_mint)
+    draw.text((width - 400, 86), "OSC STREAM ACTIVE (ON)", fill=_hex_to_rgb(p.accent_green_fg))
+    draw.rounded_rectangle((width - 220, 78, width - 26, 108), radius=6, fill=c_pink)
+    draw.text((width - 200, 86), "FINE-TUNE STUDIO", fill=(255, 255, 255))
+
+    # 3. Three Flat Columns
+    col_top, col_bot = 128, height - 98
+    c1_x1, c1_x2 = 14, 334
+    c2_x1, c2_x2 = 344, 884
+    c3_x1, c3_x2 = 894, width - 14
+
+    for x1, x2 in ((c1_x1, c1_x2), (c2_x1, c2_x2), (c3_x1, c3_x2)):
+        draw.rounded_rectangle((x1, col_top, x2, col_bot), radius=8, fill=c_panel, outline=c_border, width=1)
+
+    # Column 1: Categories with 1:1 Square Covers
+    draw.rounded_rectangle((c1_x1 + 12, col_top + 12, c1_x1 + 144, col_top + 34), radius=4, fill=c_pink_soft, outline=c_pink, width=1)
+    draw.text((c1_x1 + 20, col_top + 16), "01 // CATEGORIES", fill=c_pink)
+    draw.rounded_rectangle((c1_x1 + 12, col_top + 44, c1_x2 - 12, col_top + 74), radius=5, fill=c_card, outline=c_border, width=1)
+    draw.text((c1_x1 + 22, col_top + 52), "Search categories...", fill=c_sec)
+
+    for idx, cat in enumerate(cats[:4]):
+        cy1 = col_top + 86 + idx * 84
+        cy2 = cy1 + 76
+        is_sel = (idx == 0)
+        draw.rounded_rectangle(
+            (c1_x1 + 12, cy1, c1_x2 - 12, cy2),
+            radius=8,
+            fill=c_pink_soft if is_sel else c_card,
+            outline=c_pink if is_sel else c_border,
+            width=2 if is_sel else 1,
+        )
+        cov_im = cov_eng.get_category_pil_image(cat, is_dark=is_dark, width=60, height=60)
+        if cov_im is not None:
+            img.paste(cov_im.convert("RGB"), (c1_x1 + 20, cy1 + 8), cov_im)
+        draw.text((c1_x1 + 92, cy1 + 14), _elide_label_text(cat.category_name, 20), fill=c_pri)
+        draw.rounded_rectangle((c1_x1 + 92, cy1 + 40, c1_x1 + 164, cy1 + 60), radius=4, fill=c_mint_soft, outline=c_mint, width=1)
+        draw.text((c1_x1 + 100, cy1 + 44), f"{len(cat.entries)} poses", fill=c_mint)
+
+    # Column 2: 3D VRM Pose Gallery
+    draw.rounded_rectangle((c2_x1 + 12, col_top + 12, c2_x1 + 160, col_top + 34), radius=4, fill=c_mint_soft, outline=c_mint, width=1)
+    draw.text((c2_x1 + 20, col_top + 16), "02 // POSE GALLERY", fill=c_mint)
+    draw.rounded_rectangle((c2_x1 + 12, col_top + 44, c2_x2 - 12, col_top + 74), radius=5, fill=c_card, outline=c_border, width=1)
+    draw.text((c2_x1 + 22, col_top + 52), "Filter poses  |  SQLite WAL DB Ready", fill=c_sec)
+
+    all_entries = cats[0].entries if cats else []
+    rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+    for idx, entry in enumerate(all_entries[:4]):
+        r, c = divmod(idx, 2)
+        px1 = c2_x1 + 14 + c * 256
+        py1 = col_top + 86 + r * 224
+        px2 = px1 + 244
+        py2 = py1 + 212
+        is_sel = (idx == 0)
+        draw.rounded_rectangle(
+            (px1, py1, px2, py2),
+            radius=8,
+            fill=c_mint_soft if is_sel else c_card,
+            outline=c_mint if is_sel else c_border,
+            width=2 if is_sel else 1,
+        )
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            parsed = parse_unity_anim_file(entry.filepath)
+            ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed, rest_map)
+            p_im = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
+                entry.filepath, ch_vals, is_dark=is_dark, width=228, height=154, pose_root=root_dir
             )
+            if p_im is not None:
+                img.paste(p_im.convert("RGB"), (px1 + 8, py1 + 8), p_im)
+        draw.rounded_rectangle((px1 + 10, py1 + 168, px1 + 44, py1 + 188), radius=4, fill=c_pink if is_sel else c_mint_soft)
+        draw.text((px1 + 15, py1 + 171), f"#{idx + 1:02d}", fill=(255, 255, 255) if is_sel else c_mint)
+        draw.text((px1 + 52, py1 + 171), _elide_label_text(entry.display_name, 18), fill=c_pri)
+        draw.text((px1 + 10, py1 + 192), _elide_label_text(entry.category, 24), fill=c_sec)
 
-    def _schedule_ui_refresh(self) -> None:
-        self._poll_os_dark_mode_if_auto()
+    # Column 3: Live 3D Stage + Head Gimbal Pad & Wrist Sliders
+    draw.rounded_rectangle((c3_x1 + 12, col_top + 12, c3_x1 + 166, col_top + 34), radius=4, fill=c_pink_soft, outline=c_pink, width=1)
+    draw.text((c3_x1 + 20, col_top + 16), "03 // STAGE & TUNE", fill=c_pink)
 
-        if self.engine.anim:
-            dur = self.engine.anim.duration
-            cur = self.engine.current_time
-            self.time_label_var.set(f"{cur:.2f}s / {dur:.2f}s")
-            if self.engine.is_playing:
-                self.timeline_var.set(cur)
+    st_x1, st_y1, st_x2, st_y2 = c3_x1 + 12, col_top + 44, c3_x2 - 12, col_top + 236
+    draw.rounded_rectangle((st_x1, st_y1, st_x2, st_y2), radius=6, fill=c_card, outline=c_border, width=1)
+    if all_entries and HAS_POSE_THUMBNAILER and pose_thumb is not None:
+        parsed0 = parse_unity_anim_file(all_entries[0].filepath)
+        ch0 = pose_thumb.evaluate_anim_representative_channels(parsed0, rest_map)
+        ch0[CH_HEAD_TURN] = min(1.0, ch0.get(CH_HEAD_TURN, 0.0) + 0.35)
+        ch0[CH_R_WRIST_DOWN_UP] = min(1.0, ch0.get(CH_R_WRIST_DOWN_UP, 0.0) + 0.40)
+        st_im = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.renderer.render_pose_pil_image(
+            ch0, width=st_x2 - st_x1 - 16, height=176, is_dark=is_dark, corner_radius=6
+        )
+        img.paste(st_im.convert("RGB"), (st_x1 + 8, st_y1 + 8), st_im)
 
-            active_set = set(self.engine.anim.curves.keys())
-            existing_items = set(self.tree.get_children())
-            for ch_id in active_set:
-                iid = str(ch_id)
-                if iid in existing_items:
-                    m = MUSCLE_TABLE[ch_id - 1]
-                    val = self.engine.current_values.get(ch_id, 0.0)
-                    self.tree.item(
-                        iid,
-                        values=(ch_id, m.group, m.human_name, "● 曲線", f"{val:+.3f}"),
-                    )
-            self._redraw_floating_console()
-        self.root.after(60, self._schedule_ui_refresh)
+    hb_y1, hb_y2 = col_top + 246, col_top + 386
+    draw.rounded_rectangle((st_x1, hb_y1, st_x2, hb_y2), radius=6, fill=c_card, outline=c_border, width=1)
+    pad_x1, pad_y1, pad_x2, pad_y2 = st_x1 + 12, hb_y1 + 14, st_x1 + 124, hb_y1 + 126
+    draw.rounded_rectangle((pad_x1, pad_y1, pad_x2, pad_y2), radius=6, fill=_hex_to_rgb(p.input_bg), outline=c_border, width=1)
+    pmx, pmy = (pad_x1 + pad_x2) // 2, (pad_y1 + pad_y2) // 2
+    draw.ellipse((pad_x1 + 10, pad_y1 + 10, pad_x2 - 10, pad_y2 - 10), outline=c_border, width=1)
+    draw.line((pad_x1 + 10, pmy, pad_x2 - 10, pmy), fill=c_border, width=1)
+    draw.line((pmx, pad_y1 + 10, pmx, pad_y2 - 10), fill=c_border, width=1)
+    tx, ty = pmx + 18, pmy - 14
+    draw.line((pmx, pmy, tx, ty), fill=c_mint, width=2)
+    draw.ellipse((tx - 6, ty - 6, tx + 6, ty + 6), fill=c_pink, outline=(255, 255, 255), width=2)
+
+    draw.text((pad_x2 + 14, hb_y1 + 14), "Head Direction (Yaw / Pitch / Roll)", fill=c_pri)
+    for s_idx, (s_lbl, frac) in enumerate((("Turn L/R", 0.68), ("Nod D/U", 0.62), ("Tilt L/R", 0.45))):
+        sy = hb_y1 + 42 + s_idx * 28
+        draw.text((pad_x2 + 14, sy), s_lbl, fill=c_sec)
+        bx1, bx2 = pad_x2 + 86, st_x2 - 14
+        draw.rounded_rectangle((bx1, sy + 5, bx2, sy + 11), radius=3, fill=c_border)
+        hx = int(bx1 + (bx2 - bx1) * frac)
+        draw.rounded_rectangle((bx1, sy + 5, hx, sy + 11), radius=3, fill=c_mint)
+        draw.ellipse((hx - 6, sy + 2, hx + 6, sy + 14), fill=c_pink)
+
+    wb_y1, wb_y2 = col_top + 396, col_bot - 12
+    draw.rounded_rectangle((st_x1, wb_y1, st_x2, wb_y2), radius=6, fill=c_card, outline=c_border, width=1)
+    draw.text((st_x1 + 12, wb_y1 + 10), "Left & Right Wrist 3-Axis Fine-Tuning", fill=c_pri)
+    for w_idx, (w_lbl, frac) in enumerate((
+        ("L Wrist Down-Up", 0.55),
+        ("L Wrist In-Out", 0.50),
+        ("L Forearm Twist", 0.65),
+        ("R Wrist Down-Up", 0.72),
+        ("R Wrist In-Out", 0.42),
+        ("R Forearm Twist", 0.60),
+    )):
+        wy = wb_y1 + 36 + w_idx * 26
+        if wy + 18 > wb_y2:
+            break
+        draw.text((st_x1 + 12, wy), w_lbl, fill=c_sec)
+        bx1, bx2 = st_x1 + 140, st_x2 - 56
+        draw.rounded_rectangle((bx1, wy + 5, bx2, wy + 11), radius=3, fill=c_border)
+        hx = int(bx1 + (bx2 - bx1) * frac)
+        draw.rounded_rectangle((bx1, wy + 5, hx, wy + 11), radius=3, fill=c_mint)
+        draw.ellipse((hx - 5, wy + 3, hx + 5, wy + 13), fill=c_pink)
+        draw.rounded_rectangle((st_x2 - 48, wy, st_x2 - 10, wy + 18), radius=3, fill=c_mint_soft)
+        draw.text((st_x2 - 42, wy + 2), f"{int((frac - 0.5) * 120):+d}deg", fill=c_mint)
+
+    # 4. Bottom Flat Console Bar
+    draw.rounded_rectangle((14, height - 88, width - 14, height - 12), radius=8, fill=c_panel, outline=c_border, width=1)
+    draw.rounded_rectangle((28, height - 76, 102, height - 52), radius=5, fill=c_mint)
+    draw.text((40, height - 70), "PLAY", fill=_hex_to_rgb(p.accent_green_fg))
+    draw.text((120, height - 70), "Timeline: 0.00s / 3.00s  |  Menu Height: 50% (+0.00m)", fill=c_pri)
+    draw.rounded_rectangle((120, height - 42, width - 380, height - 34), radius=4, fill=c_border)
+    draw.rounded_rectangle((120, height - 42, 460, height - 34), radius=4, fill=c_mint)
+    draw.ellipse((454, height - 46, 468, height - 30), fill=c_pink)
+
+    draw.rounded_rectangle((width - 350, height - 78, width - 26, height - 22), radius=6, fill=c_card, outline=c_border, width=1)
+    draw.text((width - 336, height - 68), "CH90 Pitch: +0deg     CH91 Roll: +0deg", fill=c_sec)
+    draw.text((width - 336, height - 44), "CH92 Yaw:   +0deg     CH93 Height: +0.00m", fill=c_mint)
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    img.save(output_path, format="PNG")
+    return os.path.abspath(output_path)
 
 
 def main() -> None:
-    if not HAS_TK:
-        print("Tkinter is not available in this environment. Running headless self-test...")
+    if not HAS_QT:
+        print(
+            "PyQt (PyQt6 / PyQt5 / PySide6) is not installed in this environment.\n"
+            "To launch the Flat CHUNITHM Uni GUI on your PC, install PyQt6:\n"
+            "    pip install PyQt6 Pillow tqdm numpy\n"
+            "Running headless engine & database verification..."
+        )
         root_dir = get_avaterpose_root_dir()
         cat_infos = scan_avaterpose_categories_with_covers(root_dir)
-        is_dark = detect_system_dark_mode()
-        print(f"Scanned AvaterPose directory: {root_dir} -> {len(cat_infos)} category cards ready. OS Dark Mode: {is_dark}")
+        print(f"Scanned AvaterPose directory: {root_dir} -> {len(cat_infos)} category cards ready.")
         return
 
-    root = tk.Tk()
-    app = MinitoOSCPoseApp(root)
-    root.mainloop()
+    import traceback
+    try:
+        qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+        app = MinitoOSCPoseApp(qt_app)
+        if app.win is not None:
+            app.win.show()
+            app.win.raise_()
+            app.win.activateWindow()
+        if hasattr(qt_app, "exec"):
+            sys.exit(qt_app.exec())
+        else:
+            sys.exit(qt_app.exec_())
+    except Exception as exc:
+        err_text = traceback.format_exc()
+        try:
+            log_path = os.path.join(get_application_base_dir(), "minito_oscpose_startup_error.log")
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write(err_text)
+        except Exception:
+            pass
+        print(err_text, file=sys.stderr)
 
 
 if __name__ == "__main__":
