@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Minito_OSCPOSE - Standalone Unity .anim to VRChat OSC Pose Streamer (PyQt Flat "UNI" Edition)
-=============================================================================================
-UI Design System (PyQt6 / PyQt5 / PySide6):
-  1. Pure Flat Design (`扁平化設計`):
-     - Clean 1px solid borders, flat cards, flat pill badges, flat sliders, and zero 3D drop-shadow clutter.
-  2. Strict Non-Overlapping Layout (`零字型堆疊`):
-     - Built entirely with native Qt Layout Managers (`QVBoxLayout`, `QHBoxLayout`, `QGridLayout`, `QSplitter`,
-       `QScrollArea`, `QTabWidget`, `QTableWidget`) and elided text labels — text across different blocks can
-       never collide or stack on top of each other at any window size or DPI scale.
-  3. CHUNITHM X-VERSE "Uni (ユニ)" Color Palette:
-     - Base Monochrome: Pure White (`#FFFFFF` / `#F4F6FA`) in Uni Light Mode or Obsidian Black (`#0B0D13` / `#12151E`) in Uni Dark Mode.
-     - Dual Signature Accents: Uni Mint Green (`#00E5A3` / `#00C48C`) & Uni Rose Pink (`#FF4D8D` / `#F43F7A`).
+Minito_OSCPOSE - Standalone Unity .anim to VRChat OSC Pose Streamer (PyQt Flat Edition)
+=======================================================================================
+UI Key Highlights:
+  1. Pure Flat Design:
+     - Zero 3D bevels, zero sunken/raised frames, zero overlapping canvas text.
+  2. Strict Non-Overlapping Layout:
+     - Built on PyQt (`PyQt6` / `PyQt5` / `PySide6`) `QVBoxLayout`, `QHBoxLayout`, `QGridLayout`,
+       and `QSplitter` with explicit padding, minimum heights, and elided labels so text NEVER overlaps.
+  3. Dual-Tone Flat Color Palette:
+     - Base Monochrome: Pure White (`#FFFFFF` / `#F4F6FA`) in Light Mode or Obsidian Black (`#0B0D13` / `#12151E`) in Dark Mode.
+     - Dual Signature Accents: Mint Green (`#00E5A3` / `#00C48C`) & Rose Pink (`#FF4D8D` / `#F43F7A`).
+  4. External Language Packs (`lang/zh_TW.json`, `lang/en_US.json`):
+     - Zero hardcoded CJK characters in source code; supports live in-app language switching.
 """
 
 import base64
@@ -222,10 +223,10 @@ def _build_muscle_table() -> List[MuscleDef]:
 
     # --- Root Orientation (Prone/Lying Down) & Root Height Channels (Channels 90..93) ---
     raw_unity_muscles.extend([
-        (-1, "Root Pitch (前後俯仰/臥倒)", ("RootPitch", "Minito.RootPitch"), "Root & Height", 0.0),
-        (-2, "Root Roll (左右側傾/側臥)", ("RootRoll", "Minito.RootRoll"), "Root & Height", 0.0),
-        (-3, "Root Yaw (水平朝向旋轉)", ("RootYaw", "Minito.RootYaw"), "Root & Height", 0.0),
-        (-4, "Root Height Offset (動作高低位移)", ("RootHeight", "Minito.RootHeight"), "Root & Height", 0.0),
+        (-1, "Root Pitch (Forward/Backward Tilt)", ("RootPitch", "Minito.RootPitch"), "Root & Height", 0.0),
+        (-2, "Root Roll (Side Tilt)", ("RootRoll", "Minito.RootRoll"), "Root & Height", 0.0),
+        (-3, "Root Yaw (Horizontal Heading)", ("RootYaw", "Minito.RootYaw"), "Root & Height", 0.0),
+        (-4, "Root Height Offset (Vertical Shift)", ("RootHeight", "Minito.RootHeight"), "Root & Height", 0.0),
     ])
 
     table: List[MuscleDef] = []
@@ -1100,9 +1101,11 @@ def _parse_unity_anim_file_uncached(filepath: str) -> ParsedAnimation:
 
     if raw_bytes[:8].startswith(b"UnityFS") or (b"%YAML" not in raw_bytes[:256] and not raw_bytes.lstrip().startswith(b"{")):
         raise ValueError(
-            "此 .anim 檔案為 Unity 二進位 (Binary) 序列化格式。\n"
-            "請在 Unity 的 Edit -> Project Settings -> Editor 將 Asset Serialization 設為 Force Text，\n"
-            "或使用 Tools -> Minito_OSCPOSE -> 匯出選取的動作至 AvaterPose 工具轉換。"
+            _tr(
+                "dialog.binary_anim_err",
+                "This .anim file is in Unity Binary serialization format.\n"
+                "Please set Asset Serialization to Force Text in Unity (Edit -> Project Settings -> Editor).",
+            )
         )
 
     text = raw_bytes.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
@@ -1355,17 +1358,129 @@ def load_user_config() -> Dict[str, object]:
 def save_user_config(cfg_updates: Dict[str, object]) -> str:
     cfg = load_user_config()
     cfg.update(cfg_updates)
+    # Strip any non-ASCII values from config keys other than paths if needed, and serialize with ensure_ascii=True
     cfg_path = get_config_file_path()
     try:
         os.makedirs(os.path.dirname(os.path.abspath(cfg_path)), exist_ok=True)
         with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            json.dump(cfg, f, ensure_ascii=True, indent=2)
     except OSError:
         fallback_path = os.path.expanduser(f"~/.{CONFIG_FILENAME}")
         with open(fallback_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            json.dump(cfg, f, ensure_ascii=True, indent=2)
         return fallback_path
     return cfg_path
+
+
+class I18nManager:
+    """
+    External Language Pack Manager (`<base_dir>/lang/*.json`):
+    Loads `lang/zh_TW.json` and `lang/en_US.json` (plus any custom `lang/*.json` files)
+    while keeping 0 CJK characters inside the Python source code and config!
+    """
+
+    def __init__(self) -> None:
+        self.lang_code: str = "zh_TW"
+        self.available_packs: Dict[str, Dict[str, str]] = {}
+        self.strings: Dict[str, str] = {}
+        self.discover_and_load()
+
+    def get_lang_dirs(self) -> List[str]:
+        dirs = [os.path.join(get_application_base_dir(), "lang")]
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            mp_lang = os.path.join(meipass, "lang")
+            if mp_lang not in dirs:
+                dirs.append(mp_lang)
+        return dirs
+
+    def discover_and_load(self, preferred_code: Optional[str] = None) -> None:
+        self.available_packs.clear()
+        for ldir in self.get_lang_dirs():
+            if not os.path.isdir(ldir):
+                continue
+            try:
+                for fn in sorted(os.listdir(ldir)):
+                    if fn.lower().endswith(".json"):
+                        code = os.path.splitext(fn)[0]
+                        full = os.path.join(ldir, fn)
+                        try:
+                            with open(full, "r", encoding="utf-8") as f:
+                                data = json.load(f)
+                            if isinstance(data, dict) and code not in self.available_packs:
+                                self.available_packs[code] = {str(k): str(v) for k, v in data.items()}
+                        except Exception:
+                            pass
+            except OSError:
+                pass
+
+        if preferred_code is None:
+            cfg = load_user_config()
+            saved_lang = str(cfg.get("language", "")).strip()
+            if saved_lang and saved_lang.isascii():
+                preferred_code = saved_lang
+
+        if preferred_code and preferred_code in self.available_packs:
+            self.lang_code = preferred_code
+        elif "zh_TW" in self.available_packs:
+            self.lang_code = "zh_TW"
+        elif "en_US" in self.available_packs:
+            self.lang_code = "en_US"
+        elif self.available_packs:
+            self.lang_code = next(iter(self.available_packs.keys()))
+        else:
+            self.lang_code = "en_US"
+
+        self.strings = self.available_packs.get(self.lang_code, {})
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None and hasattr(pose_thumb, "GLOBAL_THUMB_I18N"):
+            pose_thumb.GLOBAL_THUMB_I18N.set_language(self.lang_code)
+
+    def set_language(self, lang_code: str, persist: bool = True) -> None:
+        code_clean = str(lang_code).strip()
+        if not code_clean:
+            return
+        if not self.available_packs:
+            self.discover_and_load(code_clean)
+        self.lang_code = code_clean
+        self.strings = self.available_packs.get(code_clean, {})
+        if persist and code_clean.isascii():
+            save_user_config({"language": code_clean})
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None and hasattr(pose_thumb, "GLOBAL_THUMB_I18N"):
+            pose_thumb.GLOBAL_THUMB_I18N.set_language(code_clean)
+
+    def get_available_languages(self) -> List[Tuple[str, str]]:
+        if not self.available_packs:
+            self.discover_and_load()
+        out: List[Tuple[str, str]] = []
+        for code in ("zh_TW", "en_US"):
+            if code in self.available_packs:
+                disp = self.available_packs[code].get("meta.lang_name", code)
+                out.append((code, disp))
+        for code, pack in sorted(self.available_packs.items()):
+            if code not in ("zh_TW", "en_US"):
+                out.append((code, pack.get("meta.lang_name", code)))
+        if not out:
+            out.append(("en_US", "English (en_US)"))
+        return out
+
+    def tr(self, key: str, default_en: str, **kwargs: object) -> str:
+        tmpl = self.strings.get(key, default_en)
+        if kwargs:
+            try:
+                return tmpl.format(**kwargs)
+            except Exception:
+                try:
+                    return default_en.format(**kwargs)
+                except Exception:
+                    return default_en
+        return tmpl
+
+
+GLOBAL_I18N = I18nManager()
+
+
+def _tr(key: str, default_en: str, **kwargs: object) -> str:
+    return GLOBAL_I18N.tr(key, default_en, **kwargs)
 
 
 def _has_any_anim_files(root_dir: str) -> bool:
@@ -1490,8 +1605,13 @@ def get_avaterpose_root_dir(custom_dir: Optional[str] = None) -> str:
 
 
 def _create_sample_avaterpose_library(root_dir: str) -> None:
+    # Clean up legacy CJK-named sample folders if present so paths & config stay 100% ASCII-clean
+    for item_d in (os.listdir(root_dir) if os.path.isdir(root_dir) else []):
+        if not item_d.isascii() and item_d.startswith(("01_Standing_", "02_Sitting_", "03_Prone_And_Lying_")):
+            shutil.rmtree(os.path.join(root_dir, item_d), ignore_errors=True)
+
     samples = {
-        "01_Standing_站姿": {
+        "01_Standing": {
             "Cute_Peace_Pose.anim": {
                 "RootT.y": 0.95,
                 "RootQ.x": 0.0,
@@ -1548,7 +1668,7 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "Right Forearm Stretch": 0.90,
             },
         },
-        "02_Sitting_坐姿": {
+        "02_Sitting": {
             "Relaxed_Sit_Pose.anim": {
                 "RootT.y": 0.45,
                 "RootQ.x": 0.0,
@@ -1569,8 +1689,8 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "Right Forearm Stretch": 0.65,
             },
         },
-        "03_Prone_And_Lying_臥姿與趴姿": {
-            "Prone_Cute_Kick_趴姿托腮.anim": {
+        "03_Prone_And_Lying": {
+            "Prone_Cute_Kick.anim": {
                 "RootT.y": 0.18,
                 "RootQ.x": 0.67559,
                 "RootQ.y": 0.0,
@@ -1591,7 +1711,7 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "Right Arm Front-Back": 0.60,
                 "Right Forearm Stretch": -0.75,
             },
-            "Supine_Sleep_仰臥平躺.anim": {
+            "Supine_Sleep.anim": {
                 "RootT.y": 0.15,
                 "RootQ.x": -0.69466,
                 "RootQ.y": 0.0,
@@ -1666,13 +1786,14 @@ def scan_avaterpose_directory(
     bridge = None
     if HAS_POSE_THUMBNAILER and pose_thumb is not None and len(walk_rows) > 0:
         bridge = pose_thumb.TqdmProgressBridge(
-            total=len(walk_rows), desc="掃描動作目錄", unit="dir", gui_callback=tqdm_cb
+            total=len(walk_rows), desc="Scanning Pose Folders", unit="dir", gui_callback=tqdm_cb
         )
 
+    root_cat_label = _tr("col1.root_category", "[Root Directory]")
     try:
         for dirpath, filenames in walk_rows:
             rel_dir = os.path.relpath(dirpath, root_dir)
-            category_name = "[根目錄 Root]" if rel_dir == "." else rel_dir.replace("\\", " / ")
+            category_name = root_cat_label if rel_dir == "." else rel_dir.replace("\\", " / ")
             if bridge is not None:
                 bridge.update(1, item_name=category_name)
 
@@ -1680,6 +1801,7 @@ def scan_avaterpose_directory(
                 f for f in filenames if f.lower().endswith((".anim", ".json"))
             )
             if not anim_files:
+                # Ignore empty folders with zero pose files!
                 continue
 
             entries: List[PoseFileEntry] = []
@@ -1688,7 +1810,8 @@ def scan_avaterpose_directory(
                 disp = os.path.splitext(fname)[0]
                 entries.append(PoseFileEntry(display_name=disp, filepath=full_path, category=category_name))
 
-            categories[category_name] = entries
+            if entries:
+                categories[category_name] = entries
     finally:
         if bridge is not None:
             bridge.close()
@@ -1700,15 +1823,27 @@ def scan_avaterpose_categories_with_covers(root_dir: str, use_cache: bool = True
     if use_cache and "GLOBAL_CACHE_MANAGER" in globals():
         cached_cats = GLOBAL_CACHE_MANAGER.load_cached_category_infos(root_dir)
         if cached_cats is not None:
-            return cached_cats
+            # Filter out any empty non-root categories and localize the all-poses bucket name
+            non_empty: List[CategoryInfo] = []
+            for c in cached_cats:
+                if c.is_all_bucket:
+                    c.category_name = _tr("col1.all_poses", "All Poses")
+                    non_empty.append(c)
+                elif len(c.entries) > 0:
+                    non_empty.append(c)
+            if non_empty:
+                return non_empty
 
     raw_map = scan_avaterpose_directory(root_dir)
     all_entries: List[PoseFileEntry] = []
     category_infos: List[CategoryInfo] = []
+    root_cat_label = _tr("col1.root_category", "[Root Directory]")
 
     for cat_name, entries in raw_map.items():
+        if not entries:
+            continue
         all_entries.extend(entries)
-        if cat_name == "[根目錄 Root]":
+        if cat_name == root_cat_label:
             folder_path = root_dir
         else:
             rel_os_path = cat_name.replace(" / ", os.sep)
@@ -1724,31 +1859,10 @@ def scan_avaterpose_categories_with_covers(root_dir: str, use_cache: bool = True
             )
         )
 
-    # Also include immediate subfolders inside `root_dir` even if the user has not dropped `.anim` files in yet
-    if os.path.isdir(root_dir):
-        existing_folders = {os.path.normcase(os.path.abspath(c.folder_path)) for c in category_infos}
-        try:
-            for item in sorted(os.listdir(root_dir)):
-                sub_full = os.path.join(root_dir, item)
-                if os.path.isdir(sub_full) and not item.startswith("."):
-                    norm_sub = os.path.normcase(os.path.abspath(sub_full))
-                    if norm_sub not in existing_folders:
-                        category_infos.append(
-                            CategoryInfo(
-                                category_name=item,
-                                folder_path=sub_full,
-                                entries=[],
-                                cover_path=resolve_category_cover_path(sub_full),
-                                is_all_bucket=False,
-                            )
-                        )
-                        existing_folders.add(norm_sub)
-        except OSError:
-            pass
-
+    # Empty subfolders (`len(entries) == 0`) are intentionally omitted so the category list stays clean!
     root_cover = resolve_category_cover_path(root_dir)
     all_info = CategoryInfo(
-        category_name="全部動作 (All Poses)",
+        category_name=_tr("col1.all_poses", "All Poses"),
         folder_path=root_dir,
         entries=all_entries,
         cover_path=root_cover,
@@ -1765,18 +1879,18 @@ def filter_categories_by_query(
     query: str,
 ) -> List[CategoryInfo]:
     """
-    Fast search filter for Category Folders (`Layer 1 · 分類封面`):
+    Fast search filter for Category Folders:
+      - Automatically ignores empty category folders (`len(cat.entries) == 0` when `not cat.is_all_bucket`).
       - Supports case-insensitive multi-keyword search (space-separated).
-      - Matches category folder name (`category_name`), folder basename, or any `.anim` pose
-        display name inside that category folder.
     """
+    non_empty_cats = [c for c in categories if c.is_all_bucket or len(c.entries) > 0]
     q = query.strip().lower()
     if not q:
-        return list(categories)
+        return non_empty_cats
 
     tokens = [tok for tok in q.split() if tok]
     matched: List[CategoryInfo] = []
-    for cat in categories:
+    for cat in non_empty_cats:
         cat_haystack = f"{cat.category_name} {os.path.basename(cat.folder_path)}".lower()
         if all(tok in cat_haystack for tok in tokens):
             matched.append(cat)
@@ -2147,7 +2261,7 @@ class MinitoCacheManager:
                 if HAS_POSE_THUMBNAILER and pose_thumb is not None and len(thumb_Queue) > 0:
                     tqdm_bridge = pose_thumb.TqdmProgressBridge(
                         total=len(thumb_Queue),
-                        desc="低優先度生成預覽",
+                        desc="Low-Priority Thumbnail Warmup",
                         unit="anim",
                         gui_callback=on_tqdm,
                     )
@@ -2250,10 +2364,10 @@ class MinitoCacheManager:
         db_tag = "SQLite DB"
         if HAS_POSE_THUMBNAILER and pose_thumb is not None:
             st = pose_thumb.GLOBAL_POSE_DB.get_stats(self._active_pose_root)
-            db_tag = f"🗄️ DB:{st['animations']}動作/{st['pose_thumbnails']}圖"
+            db_tag = f"🗄️ DB:{st['animations']}/{st['pose_thumbnails']}"
         if self.is_warming_up:
-            return f"🐢 低優先度分批 {self.warmup_done_count}/{self.warmup_total_count} · {db_tag}"
-        return f"⚡ 快取就緒 · {db_tag}"
+            return f"🐢 Warmup {self.warmup_done_count}/{self.warmup_total_count} · {db_tag}"
+        return f"⚡ Cache Ready · {db_tag}"
 
 
 GLOBAL_CACHE_MANAGER = MinitoCacheManager()
@@ -2313,6 +2427,44 @@ def _compose_root_yxz_deg_to_quat(pitch_deg: float, yaw_deg: float, roll_deg: fl
     return (qx, qy, qz, qw)
 
 
+
+# Centerline channels whose values are negated when mirroring a Humanoid pose Left <-> Right:
+# Spine L/R (2), Spine Twist (3), Chest L/R (5), Chest Twist (6), UpperChest L/R (8), UpperChest Twist (9),
+# Neck Tilt L/R (11), Neck Turn L/R (12), Head Tilt L/R (14), Head Turn L/R (15), Root Roll (91), Root Yaw (92)
+MIRROR_NEGATE_CHANNEL_IDS: Tuple[int, ...] = (2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 91, 92)
+
+
+def apply_humanoid_pose_mirror(values: Dict[int, float]) -> Dict[int, float]:
+    """
+    Mirrors a 93-channel Humanoid pose Left <-> Right:
+      1. Negates Roll/Tilt and Yaw/Twist on centerline bones (`Spine`, `Chest`, `UpperChest`, `Neck`, `Head`, `Root`).
+      2. Swaps Left Leg (`CH16..23`) <-> Right Leg (`CH24..31`).
+      3. Swaps Left Shoulder/Arm/Forearm/Wrist (`CH32..40`) <-> Right Shoulder/Arm/Forearm/Wrist (`CH41..49`).
+      4. Swaps Left Hand Fingers (`CH50..69`) <-> Right Hand Fingers (`CH70..89`).
+    """
+    out: Dict[int, float] = dict(values)
+    for cid in MIRROR_NEGATE_CHANNEL_IDS:
+        if cid in values:
+            v = -float(values[cid])
+            out[cid] = 0.0 if abs(v) < 1e-7 else max(-1.0, min(1.0, v))
+    # Swap Left Leg (16..23) <-> Right Leg (24..31)
+    for k in range(8):
+        c_l, c_r = 16 + k, 24 + k
+        out[c_l] = float(values.get(c_r, MUSCLE_TABLE[c_l - 1].rest_value))
+        out[c_r] = float(values.get(c_l, MUSCLE_TABLE[c_r - 1].rest_value))
+    # Swap Left Arm/Shoulder/Wrist (32..40) <-> Right Arm/Shoulder/Wrist (41..49)
+    for k in range(9):
+        c_l, c_r = 32 + k, 41 + k
+        out[c_l] = float(values.get(c_r, MUSCLE_TABLE[c_l - 1].rest_value))
+        out[c_r] = float(values.get(c_l, MUSCLE_TABLE[c_r - 1].rest_value))
+    # Swap Left Hand Fingers (50..69) <-> Right Hand Fingers (70..89)
+    for k in range(20):
+        c_l, c_r = 50 + k, 70 + k
+        out[c_l] = float(values.get(c_r, MUSCLE_TABLE[c_l - 1].rest_value))
+        out[c_r] = float(values.get(c_l, MUSCLE_TABLE[c_r - 1].rest_value))
+    return out
+
+
 class TDMStreamEngine:
     PARAM_ENABLE = "/avatar/parameters/Minito/OSC/Enable"
     PARAM_FREEZE = "/avatar/parameters/Minito/OSC/Freeze"
@@ -2333,10 +2485,11 @@ class TDMStreamEngine:
         self.use_natural_rest_fallback: bool = True
         self.pose_enabled: bool = False
         self.pose_frozen: bool = False
+        self.pose_mirrored: bool = False
 
         self.menu_height_radial: float = 0.5
 
-        # Live Pose Fine-Tuning (即時姿勢微調: 頭部方向、手腕角度、全身關節 Additive Offsets & Overrides)
+        # Live Pose Fine-Tuning & Output Mirroring (Head, Wrists, Full-Body Additive Offsets & Left/Right Mirror)
         self.base_values: Dict[int, float] = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
         self.channel_offsets: Dict[int, float] = {}
         self.channel_overrides: Dict[int, float] = {}
@@ -2583,6 +2736,18 @@ class TDMStreamEngine:
                 eff_off = self.get_effective_channel_offset_unlocked(ch_id)
                 final_v = base_v + eff_off
             self.current_values[ch_id] = max(-1.0, min(1.0, final_v))
+        if self.pose_mirrored:
+            self.current_values = apply_humanoid_pose_mirror(self.current_values)
+
+    def set_pose_mirrored(self, mirrored: bool, transmit_now: bool = True) -> None:
+        with self._lock:
+            self.pose_mirrored = bool(mirrored)
+            self._evaluate_unlocked(self.current_time)
+            for m in MUSCLE_TABLE:
+                self.last_sent_values[m.channel_id] = -999.0
+                self.last_direct_values[m.channel_id] = -999.0
+        if transmit_now:
+            self.transmit_current_state()
 
     def evaluate_frame(self, t: float) -> None:
         with self._lock:
@@ -2807,13 +2972,13 @@ def detect_system_dark_mode() -> bool:
 
 
 # ==============================================================================
-# 8. CHUNITHM X-VERSE "UNI (ユニ)" FLAT DESIGN THEME PALETTES (DARK & LIGHT)
+# 8. FLAT DESIGN THEME PALETTES (DARK & LIGHT)
 #    - Dominant Base: Obsidian Black (#0B0D13 / #12151E) or Pure White (#FFFFFF / #F4F6FA)
-#    - Signature Accents: Uni Mint Green (#00E5A3 / #00C48C) & Uni Rose Pink (#FF4D8D / #F43F7A)
+#    - Signature Accents: Mint Green (#00E5A3 / #00C48C) & Rose Pink (#FF4D8D / #F43F7A)
 # ==============================================================================
 
 @dataclass(frozen=True)
-class UniFlatPalette:
+class FlatThemePalette:
     is_dark: bool
     name: str
     window_bg: str         # Main window flat background
@@ -2826,10 +2991,10 @@ class UniFlatPalette:
     text_primary: str      # Primary headline & body text (White or Black)
     text_secondary: str    # Secondary label text
     text_muted: str        # Muted caption text
-    accent_green: str      # Uni Mint Green primary accent
+    accent_green: str      # Mint Green primary accent
     accent_green_fg: str   # Text color on Mint Green button
     accent_green_soft: str # Flat Mint Green tint background
-    accent_pink: str       # Uni Rose Pink secondary accent
+    accent_pink: str       # Rose Pink secondary accent
     accent_pink_fg: str    # Text color on Rose Pink button
     accent_pink_soft: str  # Flat Rose Pink tint background
 
@@ -2838,9 +3003,9 @@ class UniFlatPalette:
         return self.window_bg
 
 
-UNI_DARK_PALETTE = UniFlatPalette(
+DARK_THEME_PALETTE = FlatThemePalette(
     is_dark=True,
-    name="Uni Dark (曜石黑 + 薄荷綠/櫻花粉)",
+    name="Dark (Obsidian Black + Mint/Pink)",
     window_bg="#0B0D13",
     panel_bg="#12151E",
     card_bg="#171B26",
@@ -2859,9 +3024,9 @@ UNI_DARK_PALETTE = UniFlatPalette(
     accent_pink_soft="#2D1222",
 )
 
-UNI_LIGHT_PALETTE = UniFlatPalette(
+LIGHT_THEME_PALETTE = FlatThemePalette(
     is_dark=False,
-    name="Uni Light (純淨白 + 翠綠/櫻花粉)",
+    name="Light (Pure White + Mint/Pink)",
     window_bg="#F4F6FA",
     panel_bg="#FFFFFF",
     card_bg="#F8FAFC",
@@ -2881,11 +3046,11 @@ UNI_LIGHT_PALETTE = UniFlatPalette(
 )
 
 # Backwards-compatible aliases
-DARK_PALETTE = UNI_DARK_PALETTE
-LIGHT_PALETTE = UNI_LIGHT_PALETTE
+DARK_PALETTE = DARK_THEME_PALETTE
+LIGHT_PALETTE = LIGHT_THEME_PALETTE
 
 
-def build_uni_flat_stylesheet(p: UniFlatPalette) -> str:
+def build_flat_stylesheet(p: FlatThemePalette) -> str:
     """
     Generates a clean, flat QSS stylesheet with zero 3D bevels, zero drop shadows,
     and strict padding/margins so text across different widgets never overlaps.
@@ -2942,7 +3107,7 @@ def build_uni_flat_stylesheet(p: UniFlatPalette) -> str:
             color: {p.text_muted};
             font-size: 11px;
         }}
-        QLabel#UniBrandBadge {{
+        QLabel#BrandBadge {{
             background-color: {p.accent_pink};
             color: {p.accent_pink_fg};
             border-radius: 4px;
@@ -3185,8 +3350,8 @@ def build_folder_cover_ppm_bytes(
     card_bg_rgb: Optional[Tuple[int, int, int]] = None,
 ) -> bytes:
     """
-    Pure-Python generator for the Flat CHUNITHM Uni Folder Icon (1:1 square `88x88`) in binary PPM (`P6`) format.
-    Uses Uni Mint Green `(0, 229, 163)` and Uni Rose Pink `(255, 77, 141)` on a flat dark or white surface.
+    Pure-Python generator for the Flat Folder Icon (1:1 square `88x88`) in binary PPM (`P6`) format.
+    Uses Mint Green `(0, 229, 163)` and Rose Pink `(255, 77, 141)` on a flat dark or white surface.
     """
     out = bytearray(f"P6\n{width} {height}\n255\n".encode("ascii"))
     outer_rgb = card_bg_rgb if card_bg_rgb is not None else ((18, 21, 30) if is_dark else (255, 255, 255))
@@ -3272,7 +3437,7 @@ def compute_floating_glass_bar_layout(
 
 class CoverThumbnailEngine:
     """
-    Loads original 1:1 square `cover.jpg` thumbnails (or flat Uni Mint/Pink folder icons)
+    Loads original 1:1 square `cover.jpg` thumbnails (or flat Mint/Pink folder icons)
     and caches both `PIL.Image` and PyQt `QPixmap` objects.
     """
 
@@ -3352,7 +3517,7 @@ class CoverThumbnailEngine:
         except Exception:
             return None, thumb_cache_path
 
-    def build_flat_uni_folder_pil(self, is_all_bucket: bool = False, is_dark: bool = True) -> Optional["Image.Image"]:
+    def build_flat_folder_pil(self, is_all_bucket: bool = False, is_dark: bool = True) -> Optional["Image.Image"]:
         if not HAS_PIL:
             return None
         w, h = self.thumb_width, self.thumb_height
@@ -3405,7 +3570,7 @@ class CoverThumbnailEngine:
 
             fb_key = f"folder_pil::{'all' if cat_info.is_all_bucket else 'cat'}::{is_dark}::{w}x{h}"
             if fb_key not in self._pil_cache:
-                fb_im = self.build_flat_uni_folder_pil(is_all_bucket=cat_info.is_all_bucket, is_dark=is_dark)
+                fb_im = self.build_flat_folder_pil(is_all_bucket=cat_info.is_all_bucket, is_dark=is_dark)
                 if fb_im is not None:
                     self._pil_cache[fb_key] = fb_im
             return self._pil_cache.get(fb_key)
@@ -3428,64 +3593,76 @@ class CoverThumbnailEngine:
 
 
 # ==============================================================================
-# 10. PYQT FLAT WIDGETS & POSE FINE-TUNING STUDIO (`CHUNITHM Uni` Theme)
+# 10. PYQT FLAT WIDGETS & POSE FINE-TUNING STUDIO
 # ==============================================================================
 
-TWEAK_TAB_SPECS: List[Tuple[str, List[Tuple[int, str, str, float]]]] = [
-    (
-        "👤 頭部與手腕核心微調",
-        [
-            (CH_HEAD_TURN, "頭部左右轉向 (Head Turn L/R)", "👤 頭部與頸部視線方向", 45.0),
-            (CH_HEAD_NOD, "頭部上下俯仰 (Head Nod Down/Up)", "👤 頭部與頸部視線方向", 40.0),
-            (CH_HEAD_TILT, "頭部左右歪頭 (Head Tilt L/R)", "👤 頭部與頸部視線方向", 40.0),
-            (CH_NECK_TURN, "頸部左右轉向 (Neck Turn L/R)", "👤 頭部與頸部視線方向", 35.0),
-            (CH_NECK_NOD, "頸部上下俯仰 (Neck Nod Down/Up)", "👤 頭部與頸部視線方向", 35.0),
-            (CH_NECK_TILT, "頸部左右歪斜 (Neck Tilt L/R)", "👤 頭部與頸部視線方向", 35.0),
-            (CH_L_WRIST_DOWN_UP, "左手腕上下彎曲 (L Hand Down-Up)", "✋ 左手腕 3 軸角度", 60.0),
-            (CH_L_WRIST_IN_OUT, "左手腕內外偏擺 (L Hand In-Out)", "✋ 左手腕 3 軸角度", 40.0),
-            (CH_L_FOREARM_TWIST, "左手腕/前臂翻轉 (L Forearm Twist)", "✋ 左手腕 3 軸角度", 90.0),
-            (CH_R_WRIST_DOWN_UP, "右手腕上下彎曲 (R Hand Down-Up)", "🤚 右手腕 3 軸角度", 60.0),
-            (CH_R_WRIST_IN_OUT, "右手腕內外偏擺 (R Hand In-Out)", "🤚 右手腕 3 軸角度", 40.0),
-            (CH_R_FOREARM_TWIST, "右手腕/前臂翻轉 (R Forearm Twist)", "🤚 右手腕 3 軸角度", 90.0),
-        ],
-    ),
-    (
-        "💪 手肘 / 肩膀 / 雙臂",
-        [
-            (CH_L_ELBOW_STRETCH, "左手肘彎曲伸展 (L Elbow Stretch)", "💪 左臂與手肘", 80.0),
-            (CH_L_ARM_DOWN_UP, "左大臂上下舉放 (L Arm Down-Up)", "💪 左臂與手肘", 90.0),
-            (CH_L_ARM_FRONT_BACK, "左大臂前後擺動 (L Arm Front-Back)", "💪 左臂與手肘", 90.0),
-            (CH_L_ARM_TWIST, "左大臂內外旋轉 (L Arm Twist)", "💪 左臂與手肘", 90.0),
-            (32, "左肩上下聳肩 (L Shoulder Down-Up)", "💪 左臂與手肘", 30.0),
-            (33, "左肩前後內縮 (L Shoulder Front-Back)", "💪 左臂與手肘", 30.0),
-            (CH_R_ELBOW_STRETCH, "右手肘彎曲伸展 (R Elbow Stretch)", "💪 右臂與手肘", 80.0),
-            (CH_R_ARM_DOWN_UP, "右大臂上下舉放 (R Arm Down-Up)", "💪 右臂與手肘", 90.0),
-            (CH_R_ARM_FRONT_BACK, "右大臂前後擺動 (R Arm Front-Back)", "💪 右臂與手肘", 90.0),
-            (CH_R_ARM_TWIST, "右大臂內外旋轉 (R Arm Twist)", "💪 右臂與手肘", 90.0),
-            (41, "右肩上下聳肩 (R Shoulder Down-Up)", "💪 右臂與手肘", 30.0),
-            (42, "右肩前後內縮 (R Shoulder Front-Back)", "💪 右臂與手肘", 30.0),
-        ],
-    ),
-    (
-        "🧍 胸腰軀幹 / 雙腿 / 根骨骼",
-        [
-            (4, "胸部前後俯仰 (Chest Front-Back)", "🧍 胸腰軀幹", 35.0),
-            (5, "胸部左右側傾 (Chest Left-Right)", "🧍 胸腰軀幹", 35.0),
-            (6, "胸部左右旋轉 (Chest Twist L/R)", "🧍 胸腰軀幹", 35.0),
-            (1, "腰部前後俯仰 (Spine Front-Back)", "🧍 胸腰軀幹", 35.0),
-            (2, "腰部左右側傾 (Spine Left-Right)", "🧍 胸腰軀幹", 35.0),
-            (3, "腰部左右旋轉 (Spine Twist L/R)", "🧍 胸腰軀幹", 35.0),
-            (16, "左大腿前後抬放 (L UpperLeg F/B)", "🦵 雙腿微調", 80.0),
-            (19, "左膝彎曲伸展 (L Knee Stretch)", "🦵 雙腿微調", 80.0),
-            (24, "右大腿前後抬放 (R UpperLeg F/B)", "🦵 雙腿微調", 80.0),
-            (27, "右膝彎曲伸展 (R Knee Stretch)", "🦵 雙腿微調", 80.0),
-            (CHANNEL_ROOT_YAW, "整體水平轉向 (Root Yaw 朝向)", "🧭 根骨骼與高度", 180.0),
-            (CHANNEL_ROOT_PITCH, "整體前後傾角 (Root Pitch 俯仰)", "🧭 根骨骼與高度", 180.0),
-            (CHANNEL_ROOT_ROLL, "整體左右傾角 (Root Roll 側傾)", "🧭 根骨骼與高度", 180.0),
-            (CHANNEL_ROOT_HEIGHT, "整體高度偏移 (Root Height)", "🧭 根骨骼與高度", 100.0),
-        ],
-    ),
-]
+def get_localized_tweak_tab_specs() -> List[Tuple[str, List[Tuple[int, str, str, float]]]]:
+    sec_hn = _tr("studio.sec_head_neck", "👤 Head & Neck Gaze Direction")
+    sec_lw = _tr("studio.sec_l_wrist", "✋ Left Wrist 3-Axis Angles")
+    sec_rw = _tr("studio.sec_r_wrist", "🤚 Right Wrist 3-Axis Angles")
+    sec_la = _tr("studio.sec_l_arm", "💪 Left Arm & Elbow")
+    sec_ra = _tr("studio.sec_r_arm", "💪 Right Arm & Elbow")
+    sec_tr = _tr("studio.sec_torso", "🧍 Spine & Chest Torso")
+    sec_lg = _tr("studio.sec_legs", "🦵 Left & Right Legs")
+    sec_rt = _tr("studio.sec_root", "🧭 Root Orientation & Height")
+    return [
+        (
+            _tr("studio.tab_head_wrist", "👤 Head & Wrist Core Tune"),
+            [
+                (CH_HEAD_TURN, _tr("tweak.head_turn", "Head Turn L/R"), sec_hn, 45.0),
+                (CH_HEAD_NOD, _tr("tweak.head_nod", "Head Nod D/U"), sec_hn, 40.0),
+                (CH_HEAD_TILT, _tr("tweak.head_tilt", "Head Tilt L/R"), sec_hn, 40.0),
+                (CH_NECK_TURN, "Neck Turn L/R", sec_hn, 35.0),
+                (CH_NECK_NOD, "Neck Nod Down/Up", sec_hn, 35.0),
+                (CH_NECK_TILT, "Neck Tilt L/R", sec_hn, 35.0),
+                (CH_L_WRIST_DOWN_UP, _tr("tweak.l_wrist_du", "L Wrist Down-Up"), sec_lw, 60.0),
+                (CH_L_WRIST_IN_OUT, _tr("tweak.l_wrist_io", "L Wrist In-Out"), sec_lw, 40.0),
+                (CH_L_FOREARM_TWIST, _tr("tweak.l_forearm_tw", "L Forearm Twist"), sec_lw, 90.0),
+                (CH_R_WRIST_DOWN_UP, _tr("tweak.r_wrist_du", "R Wrist Down-Up"), sec_rw, 60.0),
+                (CH_R_WRIST_IN_OUT, _tr("tweak.r_wrist_io", "R Wrist In-Out"), sec_rw, 40.0),
+                (CH_R_FOREARM_TWIST, _tr("tweak.r_forearm_tw", "R Forearm Twist"), sec_rw, 90.0),
+            ],
+        ),
+        (
+            _tr("studio.tab_arms", "💪 Elbows / Shoulders / Arms"),
+            [
+                (CH_L_ELBOW_STRETCH, "Left Forearm Stretch (Elbow)", sec_la, 80.0),
+                (CH_L_ARM_DOWN_UP, "Left Arm Down-Up", sec_la, 90.0),
+                (CH_L_ARM_FRONT_BACK, "Left Arm Front-Back", sec_la, 90.0),
+                (CH_L_ARM_TWIST, "Left Arm Twist In-Out", sec_la, 90.0),
+                (32, "Left Shoulder Down-Up", sec_la, 30.0),
+                (33, "Left Shoulder Front-Back", sec_la, 30.0),
+                (CH_R_ELBOW_STRETCH, "Right Forearm Stretch (Elbow)", sec_ra, 80.0),
+                (CH_R_ARM_DOWN_UP, "Right Arm Down-Up", sec_ra, 90.0),
+                (CH_R_ARM_FRONT_BACK, "Right Arm Front-Back", sec_ra, 90.0),
+                (CH_R_ARM_TWIST, "Right Arm Twist In-Out", sec_ra, 90.0),
+                (41, "Right Shoulder Down-Up", sec_ra, 30.0),
+                (42, "Right Shoulder Front-Back", sec_ra, 30.0),
+            ],
+        ),
+        (
+            _tr("studio.tab_torso_legs", "🧍 Torso / Legs / Root"),
+            [
+                (4, "Chest Front-Back", sec_tr, 35.0),
+                (5, "Chest Left-Right", sec_tr, 35.0),
+                (6, "Chest Twist L/R", sec_tr, 35.0),
+                (1, "Spine Front-Back", sec_tr, 35.0),
+                (2, "Spine Left-Right", sec_tr, 35.0),
+                (3, "Spine Twist L/R", sec_tr, 35.0),
+                (16, "Left UpperLeg Front-Back", sec_lg, 80.0),
+                (19, "Left LowerLeg Stretch (Knee)", sec_lg, 80.0),
+                (24, "Right UpperLeg Front-Back", sec_lg, 80.0),
+                (27, "Right LowerLeg Stretch (Knee)", sec_lg, 80.0),
+                (CHANNEL_ROOT_YAW, _tr("bottom.root_yaw", "CH92 Root Yaw"), sec_rt, 180.0),
+                (CHANNEL_ROOT_PITCH, _tr("bottom.root_pitch", "CH90 Root Pitch"), sec_rt, 180.0),
+                (CHANNEL_ROOT_ROLL, _tr("bottom.root_roll", "CH91 Root Roll"), sec_rt, 180.0),
+                (CHANNEL_ROOT_HEIGHT, _tr("bottom.root_height", "CH93 Root Height"), sec_rt, 100.0),
+            ],
+        ),
+    ]
+
+
+TWEAK_TAB_SPECS = get_localized_tweak_tab_specs()
 
 
 def _elide_label_text(text: str, max_chars: int = 24) -> str:
@@ -3510,7 +3687,7 @@ def _repolish_widget(widget) -> None:
 
 class _AsyncStageRenderWorker:
     """
-    Non-blocking Background Real-Time 3D Stage Renderer Worker (`非阻塞背景 3D 舞台渲染執行緒`):
+    Non-blocking Background Real-Time 3D Stage Renderer Worker:
     Uses a 1-slot latest-request mailbox (`_pending_job`) so clicking a pose card, hovering,
     or dragging sliders/camera returns in <0.02ms on the PyQt GUI thread while the background
     thread renders the 100% watertight 64-bit Z-buffer VRM mesh and posts the latest frame.
@@ -3584,9 +3761,9 @@ if HAS_QT:
 
     class ResponsivePoseScrollArea(QtWidgets.QScrollArea):
         """
-        Responsive Pose Gallery ScrollArea (`響應式自動多欄動作畫廊捲動區`):
+        Responsive Pose Gallery ScrollArea:
         Automatically notifies `on_width_changed` when the viewport width changes so the
-        pose grid dynamically increases or decreases column count (`1..6+ 欄`) to fill horizontal space!
+        pose grid dynamically increases or decreases column count (`1..6+ cols`) to fill horizontal space!
         """
 
         def __init__(self, on_width_changed: Callable[[int], None], parent=None):
@@ -3608,7 +3785,7 @@ if HAS_QT:
 
     class RealtimeStageLabelWidget(QtWidgets.QLabel):
         """
-        Interactive Real-Time 3D Stage Viewport (`實時 3D 舞台互動視窗`):
+        Interactive Real-Time 3D Stage Viewport:
           - Expands dynamically with splitter drag & drawer collapse (`resizeEvent`)
           - Left-drag: 360° Orbit Camera (`yaw_offset_deg`, `pitch_offset_deg`)
           - Mouse wheel: Zoom (`0.50x .. 3.00x`)
@@ -3692,8 +3869,8 @@ if HAS_QT:
 
     class PullUpDrawerHandleBar(QtWidgets.QFrame):
         """
-        Interactive Pull-Up / Push-Down Drawer Handle Bar (`底部向上拉開 / 向下收起抽屜頂欄`):
-        Supports both clicking the tab/toggle buttons AND dragging vertically (`向上拉展開 / 向下拉收起`).
+        Interactive Pull-Up / Push-Down Drawer Handle Bar:
+        Supports both clicking the tab/toggle buttons AND dragging vertically.
         """
 
         def __init__(
@@ -3744,7 +3921,7 @@ if HAS_QT:
 
     class HeadGimbalPadWidget(QtWidgets.QWidget):
         """
-        Flat 2D XY Gimbal Pad (`頭部方向 2D 十字觸控板`) with CHUNITHM Uni Mint Green & Rose Pink crosshair.
+        Flat 2D XY Gimbal Pad with Mint Green & Rose Pink crosshair.
         Drag anywhere to adjust Head Turn Left-Right (`CH15`) and Head Nod Down-Up (`CH13`).
         """
 
@@ -3752,7 +3929,7 @@ if HAS_QT:
             self,
             engine: TDMStreamEngine,
             on_changed: Callable[[], None],
-            palette_fn: Callable[[], UniFlatPalette],
+            palette_fn: Callable[[], FlatThemePalette],
             size_px: int = 160,
             parent=None,
         ):
@@ -3834,7 +4011,7 @@ if HAS_QT:
 
     class CategoryCardWidget(QtWidgets.QFrame):
         """
-        Flat Category Row Card (`01 // 分類資料夾`):
+        Flat Category Row Card:
         Uses a horizontal layout (`QHBoxLayout`) with the original 1:1 square `cover.jpg` (`68x68`)
         on the left and non-overlapping vertical text & flat Mint/Pink tags on the right.
         """
@@ -3891,11 +4068,11 @@ if HAS_QT:
             badge_row.setContentsMargins(0, 0, 0, 0)
             badge_row.setSpacing(6)
 
-            cnt_tag = QtWidgets.QLabel(f"{len(cat_info.entries)} 動作")
+            cnt_tag = QtWidgets.QLabel(_tr("col1.card_count_fmt", "{count} poses", count=len(cat_info.entries)))
             cnt_tag.setObjectName("MintTag")
             badge_row.addWidget(cnt_tag, 0)
 
-            src_tag = QtWidgets.QLabel("cover.jpg" if cat_info.has_custom_cover else "1:1 正方圖")
+            src_tag = QtWidgets.QLabel(_tr("col1.card_cover_custom", "cover.jpg") if cat_info.has_custom_cover else _tr("col1.card_cover_square", "1:1 Square"))
             src_tag.setObjectName("PinkTag" if cat_info.has_custom_cover else "SecondaryText")
             badge_row.addWidget(src_tag, 0)
             badge_row.addStretch(1)
@@ -3910,7 +4087,7 @@ if HAS_QT:
 
     class PoseCardWidget(QtWidgets.QFrame):
         """
-        Flat 3D Pose Gallery Card (`02 // 3D 動作畫廊`):
+        Flat 3D Pose Gallery Card:
         Uses a vertical layout (`QVBoxLayout`) with the 3D VRM pose image at top and clean
         non-overlapping title/category rows below.
         """
@@ -3958,7 +4135,7 @@ if HAS_QT:
             if pixmap is not None:
                 self.img_lbl.setPixmap(pixmap)
             else:
-                self.img_lbl.setText("⏳ 3D 預覽排隊中…")
+                self.img_lbl.setText(_tr("col2.card_queued", "⏳ 3D Preview Queued…"))
                 self.img_lbl.setObjectName("MutedText")
             col.addWidget(self.img_lbl, 0)
 
@@ -4007,7 +4184,7 @@ if HAS_QT:
 
     class MinitoPoseTweakWindow(QtWidgets.QDialog):
         """
-        Flat PyQt Pose Fine-Tuning Studio Dialog (`🎛️ 即時姿勢微調工作台 · CHUNITHM Uni 主題`):
+        Flat PyQt Pose Fine-Tuning Studio Dialog:
         Provides a 2D XY Head Direction Gimbal Pad, 3-Tab sliders for Head/Wrists/Elbows/Torso/Root,
         Live 3D VRM Preview, Wrist Mirroring, and `.anim` Export with zero overlapping fonts!
         """
@@ -4016,7 +4193,7 @@ if HAS_QT:
             super().__init__(app.win)
             self.app = app
             self.engine = app.engine
-            self.setWindowTitle("UNI // 即時姿勢微調工作台 · 頭部方向 / 手腕角度 / 全身關節")
+            self.setWindowTitle(_tr("studio.window_title", "Minito_OSCPOSE // Live Pose Fine-Tuning Studio"))
             self.resize(1040, 720)
             self.setMinimumSize(900, 620)
 
@@ -4032,8 +4209,8 @@ if HAS_QT:
         def is_alive(self) -> bool:
             return not self.isHidden()
 
-        def apply_palette(self, p: UniFlatPalette) -> None:
-            self.setStyleSheet(build_uni_flat_stylesheet(p))
+        def apply_palette(self, p: FlatThemePalette) -> None:
+            self.setStyleSheet(build_flat_stylesheet(p))
 
         def _build_ui(self) -> None:
             root = QtWidgets.QVBoxLayout(self)
@@ -4046,15 +4223,15 @@ if HAS_QT:
             hdr_row.setContentsMargins(14, 10, 14, 10)
             hdr_row.setSpacing(10)
 
-            badge = QtWidgets.QLabel("UNI // FINE-TUNE")
-            badge.setObjectName("UniBrandBadge")
+            badge = QtWidgets.QLabel(_tr("studio.badge", "MINITO // FINE-TUNE"))
+            badge.setObjectName("BrandBadge")
             hdr_row.addWidget(badge, 0)
 
-            title = QtWidgets.QLabel("即時姿勢微調工作台 — 針對使用中姿勢調整頭部視線方向、手腕角度與全身關節")
+            title = QtWidgets.QLabel(_tr("studio.header_title", "Live Pose Fine-Tuning Studio — Adjust Head Gaze, Wrist Angles & Full-Body Joints"))
             title.setStyleSheet("font-weight: bold; font-size: 14px;")
             hdr_row.addWidget(title, 1)
 
-            self.status_tag = QtWidgets.QLabel("✦ 已微調 0 軸")
+            self.status_tag = QtWidgets.QLabel(_tr("studio.status_tag_fmt", "✦ Tweaked {count} axes (Live OSC Sync)", count=0))
             self.status_tag.setObjectName("MintTag")
             hdr_row.addWidget(self.status_tag, 0)
 
@@ -4070,7 +4247,7 @@ if HAS_QT:
             left_col.setContentsMargins(14, 12, 14, 12)
             left_col.setSpacing(8)
 
-            prv_lbl = QtWidgets.QLabel("01 // 3D VRM 即時微調預覽")
+            prv_lbl = QtWidgets.QLabel(_tr("studio.preview_title", "01 // 3D VRM Live Tweak Preview"))
             prv_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
             left_col.addWidget(prv_lbl)
 
@@ -4085,11 +4262,11 @@ if HAS_QT:
             left_col.addWidget(self.preview_img_lbl)
 
             pad_hdr = QtWidgets.QHBoxLayout()
-            pad_title = QtWidgets.QLabel("02 // 頭部方向 2D 十字觸控板")
+            pad_title = QtWidgets.QLabel(_tr("studio.gimbal_title", "02 // Head Direction 2D XY Gimbal Pad"))
             pad_title.setStyleSheet("font-weight: bold; font-size: 13px;")
             pad_hdr.addWidget(pad_title, 1)
 
-            btn_head_zero = QtWidgets.QPushButton("回正")
+            btn_head_zero = QtWidgets.QPushButton(_tr("studio.btn_center", "Center"))
             btn_head_zero.clicked.connect(self._reset_head_only)
             pad_hdr.addWidget(btn_head_zero, 0)
             left_col.addLayout(pad_hdr)
@@ -4106,12 +4283,12 @@ if HAS_QT:
             pad_wrap.addStretch(1)
             left_col.addLayout(pad_wrap)
 
-            self.chk_coupled_neck = QtWidgets.QCheckBox("🔗 頭頸自然聯動 (頸部 45% 跟隨)")
+            self.chk_coupled_neck = QtWidgets.QCheckBox(_tr("tweak.chk_neck_coupled", "🔗 Coupled Neck Follow (45% Auto Follow)"))
             self.chk_coupled_neck.setChecked(self.engine.coupled_head_neck)
             self.chk_coupled_neck.toggled.connect(self._on_coupled_neck_toggled)
             left_col.addWidget(self.chk_coupled_neck)
 
-            self.chk_keep_switch = QtWidgets.QCheckBox("📌 切換動作時保留微調設定")
+            self.chk_keep_switch = QtWidgets.QCheckBox(_tr("studio.chk_keep_switch", "📌 Keep Tweak Offsets When Switching Poses"))
             self.chk_keep_switch.setChecked(self.engine.keep_offsets_on_pose_switch)
             self.chk_keep_switch.toggled.connect(self._on_keep_switch_toggled)
             left_col.addWidget(self.chk_keep_switch)
@@ -4128,32 +4305,32 @@ if HAS_QT:
             act_row = QtWidgets.QHBoxLayout()
             act_row.setSpacing(6)
 
-            btn_rst_head = QtWidgets.QPushButton("👤 頭部歸零")
+            btn_rst_head = QtWidgets.QPushButton(_tr("tweak.btn_head_reset", "Reset Head"))
             btn_rst_head.clicked.connect(self._reset_head_only)
             act_row.addWidget(btn_rst_head)
 
-            btn_rst_wrist = QtWidgets.QPushButton("✋ 手腕歸零")
+            btn_rst_wrist = QtWidgets.QPushButton(_tr("tweak.btn_wrist_reset", "Reset Wrists"))
             btn_rst_wrist.clicked.connect(self._reset_wrists_only)
             act_row.addWidget(btn_rst_wrist)
 
-            btn_mir_l2r = QtWidgets.QPushButton("🪞 右手複製左手")
+            btn_mir_l2r = QtWidgets.QPushButton(_tr("tweak.btn_wrist_mirror_l2r", "🪞 Copy L -> R"))
             btn_mir_l2r.setObjectName("BtnMintSoft")
             btn_mir_l2r.clicked.connect(lambda: self._mirror_wrists("left"))
             act_row.addWidget(btn_mir_l2r)
 
-            btn_mir_r2l = QtWidgets.QPushButton("🪞 左手複製右手")
+            btn_mir_r2l = QtWidgets.QPushButton(_tr("tweak.btn_wrist_mirror_r2l", "🪞 Copy R -> L"))
             btn_mir_r2l.setObjectName("BtnMintSoft")
             btn_mir_r2l.clicked.connect(lambda: self._mirror_wrists("right"))
             act_row.addWidget(btn_mir_r2l)
 
             act_row.addStretch(1)
 
-            btn_save_anim = QtWidgets.QPushButton("💾 另存微調後 .anim")
+            btn_save_anim = QtWidgets.QPushButton(_tr("tweak.btn_save_anim", "💾 Export Tweaked .anim"))
             btn_save_anim.setObjectName("BtnMint")
             btn_save_anim.clicked.connect(self._save_tweaked_pose_as_anim)
             act_row.addWidget(btn_save_anim)
 
-            btn_rst_all = QtWidgets.QPushButton("🔄 全部歸零")
+            btn_rst_all = QtWidgets.QPushButton(_tr("tweak.btn_reset_all", "🔄 Reset All Tweaks"))
             btn_rst_all.setObjectName("BtnPink")
             btn_rst_all.clicked.connect(self._reset_all_offsets)
             act_row.addWidget(btn_rst_all)
@@ -4167,7 +4344,7 @@ if HAS_QT:
                 else QtCore.Qt.Horizontal
             )
 
-            for tab_title, rows_spec in TWEAK_TAB_SPECS:
+            for tab_title, rows_spec in get_localized_tweak_tab_specs():
                 scroll = QtWidgets.QScrollArea()
                 scroll.setWidgetResizable(True)
                 container = QtWidgets.QWidget()
@@ -4239,7 +4416,7 @@ if HAS_QT:
                 self.chk_coupled_neck.setChecked(self.engine.coupled_head_neck)
                 self.chk_keep_switch.setChecked(self.engine.keep_offsets_on_pose_switch)
                 cnt = self.engine.get_active_offset_count()
-                self.status_tag.setText(f"✦ 已微調 {cnt} 軸 (即時 OSC 同步)")
+                self.status_tag.setText(_tr("studio.status_tag_fmt", "✦ Tweaked {count} axes (Live OSC Sync)", count=cnt))
                 self.gimbal_pad.update()
                 self._refresh_3d_preview()
             finally:
@@ -4252,7 +4429,7 @@ if HAS_QT:
             if ch_id in self._slider_map:
                 self._slider_map[ch_id][1].setText(self._fmt_offset(ch_id, clamped, deg_scale))
             cnt = self.engine.get_active_offset_count()
-            self.status_tag.setText(f"✦ 已微調 {cnt} 軸 (即時 OSC 同步)")
+            self.status_tag.setText(_tr("studio.status_tag_fmt", "✦ Tweaked {count} axes (Live OSC Sync)", count=cnt))
             if ch_id in (CH_HEAD_TURN, CH_HEAD_NOD, CH_HEAD_TILT):
                 self.gimbal_pad.update()
             self._refresh_3d_preview()
@@ -4326,10 +4503,10 @@ if HAS_QT:
 
 
 # ==============================================================================
-# 11. PYQT MAIN WINDOW (`MinitoOSCPoseApp`) — FLAT "CHUNITHM UNI" DESIGN
+# 11. PYQT MAIN WINDOW (`MinitoOSCPoseApp`) — FLAT DESIGN & LIVE I18N
 #     - Zero Overlapping Fonts: 100% Qt Layouts (`QVBoxLayout`, `QHBoxLayout`, `QSplitter`)
 #     - Flat Design: Solid panels, 1px borders, flat tags & flat sliders
-#     - CHUNITHM Uni Palette: White or Black base + Mint Green (#00E5A3) & Rose Pink (#FF4D8D)
+#     - Dual-Tone Palette: White or Black base + Mint Green (#00E5A3) & Rose Pink (#FF4D8D)
 # ==============================================================================
 
 class MinitoOSCPoseApp:
@@ -4338,11 +4515,13 @@ class MinitoOSCPoseApp:
         self.osc_client = MinitoOSCClient("127.0.0.1", 9000)
         self.engine = TDMStreamEngine(self.osc_client)
         self.cover_engine = CoverThumbnailEngine(thumb_width=68, thumb_height=68)
-        self.pose_gallery_mode: str = "grid"  # "grid" (2-col 180x136) or "mega" (1-col 256x184)
+        self.pose_gallery_mode: str = "grid"  # "grid" (multi-col 180x136) or "mega" (256x184)
 
-        self.theme_mode: str = "dark"
-        self.is_dark_mode: bool = True
-        self.palette: UniFlatPalette = UNI_DARK_PALETTE
+        cfg = load_user_config()
+        saved_theme = str(cfg.get("theme", "dark")).strip().lower()
+        self.is_dark_mode: bool = (saved_theme != "light")
+        self.theme_mode: str = "dark" if self.is_dark_mode else "light"
+        self.palette: FlatThemePalette = DARK_THEME_PALETTE if self.is_dark_mode else LIGHT_THEME_PALETTE
 
         self.avaterpose_root = get_avaterpose_root_dir()
         self.categories_map: Dict[str, List[PoseFileEntry]] = {}
@@ -4386,7 +4565,7 @@ class MinitoOSCPoseApp:
             return
 
         self.win = QtWidgets.QMainWindow()
-        self.win.setWindowTitle("UNI // Minito_OSCPOSE · VRChat 93-Channel Pose & Fine-Tuning System (PyQt Flat Edition)")
+        self.win.setWindowTitle(_tr("app.window_title", "Minito_OSCPOSE · VRChat 93-Channel Pose Streaming & Fine-Tuning System"))
         self.win.resize(1340, 880)
         icon_path = resolve_application_icon_path()
         if icon_path and hasattr(QtGui, "QIcon") and hasattr(self.win, "setWindowIcon"):
@@ -4410,19 +4589,35 @@ class MinitoOSCPoseApp:
         self._ui_timer.timeout.connect(self._on_ui_timer_tick)
         self._ui_timer.start(25)
 
-    def toggle_uni_theme(self) -> None:
+    def toggle_theme(self) -> None:
         self.is_dark_mode = not self.is_dark_mode
-        self.palette = UNI_DARK_PALETTE if self.is_dark_mode else UNI_LIGHT_PALETTE
+        self.theme_mode = "dark" if self.is_dark_mode else "light"
+        self.palette = DARK_THEME_PALETTE if self.is_dark_mode else LIGHT_THEME_PALETTE
+        save_user_config({"theme": self.theme_mode})
         self.cover_engine.clear_cache()
         self._live_stage_sig = None
         self._apply_theme_palette()
+
+    # Backwards-compatible alias
+
+    def set_language(self, lang_code: str) -> None:
+        GLOBAL_I18N.set_language(lang_code, persist=True)
+        if HAS_QT and self.win is not None:
+            self.retranslate_ui()
+
+    def _on_lang_combo_changed(self, idx: int) -> None:
+        if not HAS_QT or not hasattr(self, "lang_combo") or self._suppress_ui_cb:
+            return
+        code = self.lang_combo.itemData(idx)
+        if code and str(code) != GLOBAL_I18N.lang_code:
+            self.set_language(str(code))
 
     def _apply_theme_palette(self) -> None:
         if not HAS_QT or self.win is None:
             return
         p = self.palette
-        self.win.setStyleSheet(build_uni_flat_stylesheet(p))
-        theme_txt = "🌙 主題: Uni 曜石黑 (點綴綠/粉)" if p.is_dark else "☀️ 主題: Uni 純淨白 (點綴綠/粉)"
+        self.win.setStyleSheet(build_flat_stylesheet(p))
+        theme_txt = _tr("nav.theme_dark", "🌙 Theme: Dark") if p.is_dark else _tr("nav.theme_light", "☀️ Theme: Light")
         self.btn_theme.setText(theme_txt)
         if hasattr(self, "inline_gimbal"):
             self.inline_gimbal.update()
@@ -4446,59 +4641,74 @@ class MinitoOSCPoseApp:
         nav_bar.setFixedHeight(52)
         nav_row = QtWidgets.QHBoxLayout(nav_bar)
         nav_row.setContentsMargins(14, 6, 14, 6)
-        nav_row.setSpacing(10)
+        nav_row.setSpacing(8)
 
-        brand_badge = QtWidgets.QLabel("UNI // OSCPOSE")
-        brand_badge.setObjectName("UniBrandBadge")
-        nav_row.addWidget(brand_badge, 0)
+        self.brand_badge_lbl = QtWidgets.QLabel(_tr("app.brand_badge", "MINITO // OSCPOSE"))
+        self.brand_badge_lbl.setObjectName("BrandBadge")
+        nav_row.addWidget(self.brand_badge_lbl, 0)
 
-        brand_sub = QtWidgets.QLabel("CHUNITHM Uni Flat UI · 93 通道動作串流與即時關節微調")
-        brand_sub.setStyleSheet("font-weight: bold; font-size: 13px;")
-        nav_row.addWidget(brand_sub, 0)
+        self.brand_sub_lbl = QtWidgets.QLabel(_tr("app.brand_subtitle", "93-Channel Pose Streaming & Real-Time Joint Fine-Tuning"))
+        self.brand_sub_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+        nav_row.addWidget(self.brand_sub_lbl, 0)
 
         nav_row.addStretch(1)
 
-        lbl_ip = QtWidgets.QLabel("OSC IP:")
-        lbl_ip.setObjectName("SecondaryText")
-        nav_row.addWidget(lbl_ip, 0)
+        self.lbl_ip = QtWidgets.QLabel(_tr("nav.osc_ip", "OSC IP:"))
+        self.lbl_ip.setObjectName("SecondaryText")
+        nav_row.addWidget(self.lbl_ip, 0)
 
         self.ip_edit = QtWidgets.QLineEdit("127.0.0.1")
-        self.ip_edit.setFixedWidth(104)
+        self.ip_edit.setFixedWidth(98)
         nav_row.addWidget(self.ip_edit, 0)
 
-        lbl_port = QtWidgets.QLabel("Port:")
-        lbl_port.setObjectName("SecondaryText")
-        nav_row.addWidget(lbl_port, 0)
+        self.lbl_port = QtWidgets.QLabel(_tr("nav.port", "Port:"))
+        self.lbl_port.setObjectName("SecondaryText")
+        nav_row.addWidget(self.lbl_port, 0)
 
         self.port_spin = QtWidgets.QSpinBox()
         self.port_spin.setRange(1, 65535)
         self.port_spin.setValue(9000)
-        self.port_spin.setFixedWidth(74)
+        self.port_spin.setFixedWidth(70)
         nav_row.addWidget(self.port_spin, 0)
 
-        btn_apply_osc = QtWidgets.QPushButton("套用連線")
-        btn_apply_osc.setObjectName("BtnMintSoft")
-        btn_apply_osc.clicked.connect(self._apply_connection)
-        nav_row.addWidget(btn_apply_osc, 0)
+        self.btn_apply_osc = QtWidgets.QPushButton(_tr("nav.apply_conn", "Apply Target"))
+        self.btn_apply_osc.setObjectName("BtnMintSoft")
+        self.btn_apply_osc.clicked.connect(self._apply_connection)
+        nav_row.addWidget(self.btn_apply_osc, 0)
 
-        self.chk_tdm = QtWidgets.QCheckBox("TDM 多工")
+        self.chk_tdm = QtWidgets.QCheckBox(_tr("nav.tdm_mode", "TDM Multiplex"))
         self.chk_tdm.setChecked(True)
         self.chk_tdm.toggled.connect(self._on_mode_change)
         nav_row.addWidget(self.chk_tdm, 0)
 
-        lbl_bus = QtWidgets.QLabel("匯流排:")
-        lbl_bus.setObjectName("SecondaryText")
-        nav_row.addWidget(lbl_bus, 0)
+        self.lbl_bus = QtWidgets.QLabel(_tr("nav.buses", "Buses:"))
+        self.lbl_bus.setObjectName("SecondaryText")
+        nav_row.addWidget(self.lbl_bus, 0)
 
         self.bus_spin = QtWidgets.QSpinBox()
         self.bus_spin.setRange(1, 4)
         self.bus_spin.setValue(2)
-        self.bus_spin.setFixedWidth(50)
+        self.bus_spin.setFixedWidth(48)
         self.bus_spin.valueChanged.connect(self._on_mode_change)
         nav_row.addWidget(self.bus_spin, 0)
 
-        self.btn_theme = QtWidgets.QPushButton("🌙 主題: Uni 曜石黑")
-        self.btn_theme.clicked.connect(self.toggle_uni_theme)
+        self.lbl_lang = QtWidgets.QLabel(_tr("nav.lang_label", "Lang:"))
+        self.lbl_lang.setObjectName("SecondaryText")
+        nav_row.addWidget(self.lbl_lang, 0)
+
+        self.lang_combo = QtWidgets.QComboBox()
+        self.lang_combo.setMinimumWidth(124)
+        for l_code, l_disp in GLOBAL_I18N.get_available_languages():
+            self.lang_combo.addItem(l_disp, l_code)
+        for c_i in range(self.lang_combo.count()):
+            if self.lang_combo.itemData(c_i) == GLOBAL_I18N.lang_code:
+                self.lang_combo.setCurrentIndex(c_i)
+                break
+        self.lang_combo.currentIndexChanged.connect(self._on_lang_combo_changed)
+        nav_row.addWidget(self.lang_combo, 0)
+
+        self.btn_theme = QtWidgets.QPushButton(_tr("nav.theme_dark", "🌙 Theme: Dark"))
+        self.btn_theme.clicked.connect(self.toggle_theme)
         nav_row.addWidget(self.btn_theme, 0)
 
         main_vbox.addWidget(nav_bar, 0)
@@ -4509,37 +4719,41 @@ class MinitoOSCPoseApp:
         stream_bar.setFixedHeight(54)
         s_row = QtWidgets.QHBoxLayout(stream_bar)
         s_row.setContentsMargins(14, 6, 14, 6)
-        s_row.setSpacing(10)
+        s_row.setSpacing(8)
 
-        active_tag = QtWidgets.QLabel("ACTIVE POSE")
-        active_tag.setObjectName("MintTag")
-        s_row.addWidget(active_tag, 0)
+        self.active_tag_lbl = QtWidgets.QLabel(_tr("stream.active_pose_tag", "ACTIVE POSE"))
+        self.active_tag_lbl.setObjectName("MintTag")
+        s_row.addWidget(self.active_tag_lbl, 0)
 
-        self.active_pose_lbl = QtWidgets.QLabel("BuiltIn_Wave_And_Fingers_Demo · 50/93 通道 · 內建範例")
+        self.active_pose_lbl = QtWidgets.QLabel("BuiltIn_Wave_And_Fingers_Demo · 50/93 ch")
         self.active_pose_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
         s_row.addWidget(self.active_pose_lbl, 1)
 
-        self.tweak_summary_tag = QtWidgets.QLabel("✦ 微調: 0 軸")
+        self.tweak_summary_tag = QtWidgets.QLabel(_tr("stream.tweak_tag_fmt", "✦ Tweaked: {count} axes", count=0))
         self.tweak_summary_tag.setObjectName("PinkTag")
         s_row.addWidget(self.tweak_summary_tag, 0)
 
-        self.btn_enable_stream = QtWidgets.QPushButton("▶ 啟用 OSC 串流 (OFF)")
+        self.btn_enable_stream = QtWidgets.QPushButton(_tr("stream.btn_enable_off", "▶ Enable OSC Stream (OFF)"))
         self.btn_enable_stream.setObjectName("BtnMint")
         self.btn_enable_stream.clicked.connect(self._toggle_stream_enable)
         s_row.addWidget(self.btn_enable_stream, 0)
 
-        self.btn_freeze_pose = QtWidgets.QPushButton("❄ 凍結姿勢 (APS 鎖定)")
+        self.btn_freeze_pose = QtWidgets.QPushButton(_tr("stream.btn_freeze_off", "❄ Freeze Pose (APS Lock)"))
         self.btn_freeze_pose.clicked.connect(self._toggle_pose_freeze)
         s_row.addWidget(self.btn_freeze_pose, 0)
 
-        btn_resend = QtWidgets.QPushButton("⚡ 重發全部")
-        btn_resend.clicked.connect(lambda: self.engine.force_resend_all())
-        s_row.addWidget(btn_resend, 0)
+        self.btn_mirror_pose = QtWidgets.QPushButton(_tr("stream.btn_mirror_off", "🪞 Mirror Pose: OFF"))
+        self.btn_mirror_pose.clicked.connect(self._toggle_pose_mirror)
+        s_row.addWidget(self.btn_mirror_pose, 0)
 
-        btn_open_studio = QtWidgets.QPushButton("🎛️ 展開微調工作台")
-        btn_open_studio.setObjectName("BtnPink")
-        btn_open_studio.clicked.connect(self._open_pose_tweak_window)
-        s_row.addWidget(btn_open_studio, 0)
+        self.btn_resend = QtWidgets.QPushButton(_tr("stream.btn_resend", "⚡ Resend All"))
+        self.btn_resend.clicked.connect(lambda: self.engine.force_resend_all())
+        s_row.addWidget(self.btn_resend, 0)
+
+        self.btn_open_studio = QtWidgets.QPushButton(_tr("stream.btn_open_studio", "🎛️ Fine-Tune Studio"))
+        self.btn_open_studio.setObjectName("BtnPink")
+        self.btn_open_studio.clicked.connect(self._open_pose_tweak_window)
+        s_row.addWidget(self.btn_open_studio, 0)
 
         main_vbox.addWidget(stream_bar, 0)
 
@@ -4552,32 +4766,32 @@ class MinitoOSCPoseApp:
         splitter = QtWidgets.QSplitter(horiz_ori)
         splitter.setChildrenCollapsible(False)
 
-        # COLUMN 1: CATEGORY FOLDERS WITH 1:1 SQUARE COVERS
+        # COLUMN 1: CATEGORY FOLDERS WITH 1:1 SQUARE COVERS (EMPTY FOLDERS HIDDEN!)
         col1_panel = QtWidgets.QFrame()
         col1_panel.setObjectName("FlatPanel")
-        col1_panel.setMinimumWidth(290)
+        col1_panel.setMinimumWidth(285)
         c1_vbox = QtWidgets.QVBoxLayout(col1_panel)
         c1_vbox.setContentsMargins(12, 12, 12, 12)
         c1_vbox.setSpacing(8)
 
         c1_hdr = QtWidgets.QHBoxLayout()
         c1_hdr.setSpacing(6)
-        c1_tag = QtWidgets.QLabel("01 // CATEGORIES")
-        c1_tag.setObjectName("PinkTag")
-        c1_hdr.addWidget(c1_tag, 0)
+        self.c1_tag_lbl = QtWidgets.QLabel(_tr("col1.tag", "01 // CATEGORIES"))
+        self.c1_tag_lbl.setObjectName("PinkTag")
+        c1_hdr.addWidget(self.c1_tag_lbl, 0)
 
-        c1_title = QtWidgets.QLabel("分類資料夾 (1:1 正方圖)")
-        c1_title.setStyleSheet("font-weight: bold; font-size: 13px;")
-        c1_hdr.addWidget(c1_title, 1)
+        self.c1_title_lbl = QtWidgets.QLabel(_tr("col1.title", "Category Folders (Non-Empty)"))
+        self.c1_title_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+        c1_hdr.addWidget(self.c1_title_lbl, 1)
 
-        btn_set_cover = QtWidgets.QPushButton("🖼️ 設封面")
-        btn_set_cover.clicked.connect(self._set_selected_category_cover)
-        c1_hdr.addWidget(btn_set_cover, 0)
+        self.btn_set_cover = QtWidgets.QPushButton(_tr("col1.btn_set_cover", "🖼️ Cover"))
+        self.btn_set_cover.clicked.connect(self._set_selected_category_cover)
+        c1_hdr.addWidget(self.btn_set_cover, 0)
 
-        btn_rescan = QtWidgets.QPushButton("🔄")
-        btn_rescan.setFixedWidth(34)
-        btn_rescan.clicked.connect(lambda: self._rescan_avaterpose_folder(keep_selection=True))
-        c1_hdr.addWidget(btn_rescan, 0)
+        self.btn_rescan = QtWidgets.QPushButton("🔄")
+        self.btn_rescan.setFixedWidth(34)
+        self.btn_rescan.clicked.connect(lambda: self._rescan_avaterpose_folder(keep_selection=True))
+        c1_hdr.addWidget(self.btn_rescan, 0)
         c1_vbox.addLayout(c1_hdr)
 
         self.dir_path_lbl = QtWidgets.QLabel(f"📂 {_elide_label_text(self.avaterpose_root, 36)}")
@@ -4587,19 +4801,19 @@ class MinitoOSCPoseApp:
         c1_search_row = QtWidgets.QHBoxLayout()
         c1_search_row.setSpacing(6)
         self.cat_search_edit = QtWidgets.QLineEdit()
-        self.cat_search_edit.setPlaceholderText("🔍 搜尋分類或動作...")
+        self.cat_search_edit.setPlaceholderText(_tr("col1.search_placeholder", "🔍 Search categories or poses..."))
         if hasattr(self.cat_search_edit, "setClearButtonEnabled"):
             self.cat_search_edit.setClearButtonEnabled(True)
         self.cat_search_edit.textChanged.connect(lambda _txt: self._filter_category_list())
         c1_search_row.addWidget(self.cat_search_edit, 1)
 
-        btn_choose_dir = QtWidgets.QPushButton("📁 選目錄")
-        btn_choose_dir.clicked.connect(self._choose_custom_avaterpose_folder)
-        c1_search_row.addWidget(btn_choose_dir, 0)
+        self.btn_choose_dir = QtWidgets.QPushButton(_tr("col1.btn_choose_dir", "📁 Folder"))
+        self.btn_choose_dir.clicked.connect(self._choose_custom_avaterpose_folder)
+        c1_search_row.addWidget(self.btn_choose_dir, 0)
 
-        btn_local_dir = QtWidgets.QPushButton("➕ 本地")
-        btn_local_dir.clicked.connect(self._create_local_avaterpose_folder_ui)
-        c1_search_row.addWidget(btn_local_dir, 0)
+        self.btn_local_dir = QtWidgets.QPushButton(_tr("col1.btn_local_dir", "➕ Local"))
+        self.btn_local_dir.clicked.connect(self._create_local_avaterpose_folder_ui)
+        c1_search_row.addWidget(self.btn_local_dir, 0)
         c1_vbox.addLayout(c1_search_row)
 
         self.cat_scroll = QtWidgets.QScrollArea()
@@ -4614,65 +4828,65 @@ class MinitoOSCPoseApp:
 
         splitter.addWidget(col1_panel)
 
-        # COLUMN 2: 3D POSE VISUAL GALLERY
+        # COLUMN 2: 3D POSE VISUAL GALLERY (RESPONSIVE MULTI-COLUMN GRID)
         col2_panel = QtWidgets.QFrame()
         col2_panel.setObjectName("FlatPanel")
-        col2_panel.setMinimumWidth(430)
+        col2_panel.setMinimumWidth(420)
         c2_vbox = QtWidgets.QVBoxLayout(col2_panel)
         c2_vbox.setContentsMargins(12, 12, 12, 12)
         c2_vbox.setSpacing(8)
 
         c2_hdr = QtWidgets.QHBoxLayout()
         c2_hdr.setSpacing(6)
-        c2_tag = QtWidgets.QLabel("02 // POSE GALLERY")
-        c2_tag.setObjectName("MintTag")
-        c2_hdr.addWidget(c2_tag, 0)
+        self.c2_tag_lbl = QtWidgets.QLabel(_tr("col2.tag", "02 // POSE GALLERY"))
+        self.c2_tag_lbl.setObjectName("MintTag")
+        c2_hdr.addWidget(self.c2_tag_lbl, 0)
 
-        c2_title = QtWidgets.QLabel("3D VRM 動作視覺畫廊")
-        c2_title.setStyleSheet("font-weight: bold; font-size: 13px;")
-        c2_hdr.addWidget(c2_title, 1)
+        self.c2_title_lbl = QtWidgets.QLabel(_tr("col2.title", "3D VRM Pose Visual Gallery"))
+        self.c2_title_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+        c2_hdr.addWidget(self.c2_title_lbl, 1)
 
-        btn_vrm_mgr = QtWidgets.QPushButton("🎨 縮圖器")
-        btn_vrm_mgr.clicked.connect(self._open_vrm_thumbnailer_window)
-        c2_hdr.addWidget(btn_vrm_mgr, 0)
+        self.btn_vrm_mgr = QtWidgets.QPushButton(_tr("col2.btn_vrm_mgr", "🎨 Thumbnailer"))
+        self.btn_vrm_mgr.clicked.connect(self._open_vrm_thumbnailer_window)
+        c2_hdr.addWidget(self.btn_vrm_mgr, 0)
 
-        btn_rebuild_cache = QtWidgets.QPushButton("⚡ 快取")
-        btn_rebuild_cache.clicked.connect(self._rebuild_cache_ui)
-        c2_hdr.addWidget(btn_rebuild_cache, 0)
+        self.btn_rebuild_cache = QtWidgets.QPushButton(_tr("col2.btn_rebuild_cache", "⚡ Cache"))
+        self.btn_rebuild_cache.clicked.connect(self._rebuild_cache_ui)
+        c2_hdr.addWidget(self.btn_rebuild_cache, 0)
 
-        btn_open_folder = QtWidgets.QPushButton("📂 目錄")
-        btn_open_folder.clicked.connect(self._open_avaterpose_folder)
-        c2_hdr.addWidget(btn_open_folder, 0)
+        self.btn_open_folder = QtWidgets.QPushButton(_tr("col2.btn_open_folder", "📂 Open Dir"))
+        self.btn_open_folder.clicked.connect(self._open_avaterpose_folder)
+        c2_hdr.addWidget(self.btn_open_folder, 0)
 
-        btn_browse_anim = QtWidgets.QPushButton("📄 .anim")
-        btn_browse_anim.setObjectName("BtnPinkSoft")
-        btn_browse_anim.clicked.connect(self._browse_anim_file)
-        c2_hdr.addWidget(btn_browse_anim, 0)
+        self.btn_browse_anim = QtWidgets.QPushButton(_tr("col2.btn_browse_anim", "📄 .anim"))
+        self.btn_browse_anim.setObjectName("BtnPinkSoft")
+        self.btn_browse_anim.clicked.connect(self._browse_anim_file)
+        c2_hdr.addWidget(self.btn_browse_anim, 0)
 
-        btn_demo = QtWidgets.QPushButton("✨ 範例")
-        btn_demo.clicked.connect(self._load_demo_anim)
-        c2_hdr.addWidget(btn_demo, 0)
+        self.btn_demo = QtWidgets.QPushButton(_tr("col2.btn_demo", "✨ Demo"))
+        self.btn_demo.clicked.connect(self._load_demo_anim)
+        c2_hdr.addWidget(self.btn_demo, 0)
         c2_vbox.addLayout(c2_hdr)
 
         c2_search_row = QtWidgets.QHBoxLayout()
         c2_search_row.setSpacing(8)
         self.pose_search_edit = QtWidgets.QLineEdit()
-        self.pose_search_edit.setPlaceholderText("🔍 搜尋當前分類動作名稱...")
+        self.pose_search_edit.setPlaceholderText(_tr("col2.search_placeholder", "🔍 Search poses in current category..."))
         if hasattr(self.pose_search_edit, "setClearButtonEnabled"):
             self.pose_search_edit.setClearButtonEnabled(True)
         self.pose_search_edit.textChanged.connect(lambda _txt: self._filter_anim_list())
         c2_search_row.addWidget(self.pose_search_edit, 1)
 
-        self.chk_auto_apply = QtWidgets.QCheckBox("點選套用")
+        self.chk_auto_apply = QtWidgets.QCheckBox(_tr("col2.chk_auto_apply", "Auto Apply"))
         self.chk_auto_apply.setChecked(True)
         c2_search_row.addWidget(self.chk_auto_apply, 0)
 
-        self.chk_rest_pose = QtWidgets.QCheckBox("自然站姿")
+        self.chk_rest_pose = QtWidgets.QCheckBox(_tr("col2.chk_rest_pose", "Natural Rest"))
         self.chk_rest_pose.setChecked(True)
         self.chk_rest_pose.toggled.connect(self._on_rest_fallback_toggle)
         c2_search_row.addWidget(self.chk_rest_pose, 0)
 
-        self.btn_gallery_mode = QtWidgets.QPushButton("🌟 巨圖模式")
+        self.btn_gallery_mode = QtWidgets.QPushButton(_tr("col2.btn_gallery_mega", "🌟 Mega View"))
         self.btn_gallery_mode.setObjectName("BtnMintSoft")
         self.btn_gallery_mode.clicked.connect(self._toggle_pose_gallery_mode)
         c2_search_row.addWidget(self.btn_gallery_mode, 0)
@@ -4691,7 +4905,7 @@ class MinitoOSCPoseApp:
         self.tqdm_progress_bar.setFixedHeight(14)
         prog_row.addWidget(self.tqdm_progress_bar, 0)
 
-        self.tqdm_status_lbl = QtWidgets.QLabel("🗄️ SQLite DB 就緒 · 🐢 低優先度分批預覽保護主功能")
+        self.tqdm_status_lbl = QtWidgets.QLabel(_tr("col2.db_ready_initial", "🗄️ SQLite DB Ready · 🐢 Low-priority batch thumbnailing active"))
         self.tqdm_status_lbl.setObjectName("SecondaryText")
         prog_row.addWidget(self.tqdm_status_lbl, 1)
         c2_vbox.addWidget(prog_box, 0)
@@ -4708,28 +4922,28 @@ class MinitoOSCPoseApp:
 
         splitter.addWidget(col2_panel)
 
-        # COLUMN 3: LIVE 3D STAGE + INLINE HEAD/WRIST FINE-TUNING & 93 CHANNELS
+        # COLUMN 3: LIVE 3D STAGE + PULL-UP COLLAPSIBLE BOTTOM DRAWER (ZERO HORIZONTAL TEXT CLIPPING!)
         col3_panel = QtWidgets.QFrame()
         col3_panel.setObjectName("FlatPanel")
-        col3_panel.setMinimumWidth(370)
+        col3_panel.setMinimumWidth(380)
         c3_vbox = QtWidgets.QVBoxLayout(col3_panel)
         c3_vbox.setContentsMargins(12, 12, 12, 12)
         c3_vbox.setSpacing(8)
 
         c3_hdr = QtWidgets.QHBoxLayout()
         c3_hdr.setSpacing(6)
-        c3_tag = QtWidgets.QLabel("03 // STAGE & TUNE")
-        c3_tag.setObjectName("PinkTag")
-        c3_hdr.addWidget(c3_tag, 0)
+        self.c3_tag_lbl = QtWidgets.QLabel(_tr("col3.tag", "03 // STAGE & TUNE"))
+        self.c3_tag_lbl.setObjectName("PinkTag")
+        c3_hdr.addWidget(self.c3_tag_lbl, 0)
 
-        c3_title = QtWidgets.QLabel("即時 3D 舞台 & 姿勢微調")
-        c3_title.setStyleSheet("font-weight: bold; font-size: 13px;")
-        c3_hdr.addWidget(c3_title, 1)
+        self.c3_title_lbl = QtWidgets.QLabel(_tr("col3.title", "Real-Time 3D Stage & Fine-Tune"))
+        self.c3_title_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+        c3_hdr.addWidget(self.c3_title_lbl, 1)
 
-        btn_pop_tweak = QtWidgets.QPushButton("🎛️ 獨立微調窗")
-        btn_pop_tweak.setObjectName("BtnPinkSoft")
-        btn_pop_tweak.clicked.connect(self._open_pose_tweak_window)
-        c3_hdr.addWidget(btn_pop_tweak, 0)
+        self.btn_pop_tweak = QtWidgets.QPushButton(_tr("col3.btn_pop_tweak", "🎛️ Studio Window"))
+        self.btn_pop_tweak.setObjectName("BtnPinkSoft")
+        self.btn_pop_tweak.clicked.connect(self._open_pose_tweak_window)
+        c3_hdr.addWidget(self.btn_pop_tweak, 0)
         c3_vbox.addLayout(c3_hdr)
 
         self.c3_vbox = c3_vbox
@@ -4737,53 +4951,53 @@ class MinitoOSCPoseApp:
         self.stage_box.setObjectName("SubtleBox")
         stage_vbox = QtWidgets.QVBoxLayout(self.stage_box)
         stage_vbox.setContentsMargins(8, 6, 8, 6)
-        stage_vbox.setSpacing(4)
+        stage_vbox.setSpacing(5)
 
+        # Row 1 of Stage Header: Only Title + FPS Badge so text NEVER gets compressed horizontally!
         stage_top = QtWidgets.QHBoxLayout()
-        stage_top.setSpacing(6)
-        self.stage_title_lbl = QtWidgets.QLabel("💃 實時 3D 姿勢舞台 (拖曳旋轉 / 滾輪縮放)")
+        stage_top.setSpacing(8)
+        self.stage_title_lbl = QtWidgets.QLabel(_tr("stage.title_default", "💃 Real-Time 3D Stage (Drag Orbit / Wheel Zoom)"))
+        self.stage_title_lbl.setMinimumWidth(140)
         self.stage_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
         stage_top.addWidget(self.stage_title_lbl, 1)
 
-        self.rt_fps_badge = QtWidgets.QLabel("⚡ 336×340 · -- FPS")
+        self.rt_fps_badge = QtWidgets.QLabel("⚡ 356×440 · -- FPS")
         self.rt_fps_badge.setObjectName("MintTag")
         stage_top.addWidget(self.rt_fps_badge, 0)
-
-        btn_reset_cam = QtWidgets.QPushButton("視角重置")
-        btn_reset_cam.clicked.connect(self._reset_rt_camera)
-        stage_top.addWidget(btn_reset_cam, 0)
-
-        btn_stage_vrm = QtWidgets.QPushButton("🎨 換模型")
-        btn_stage_vrm.clicked.connect(self._open_vrm_thumbnailer_window)
-        stage_top.addWidget(btn_stage_vrm, 0)
         stage_vbox.addLayout(stage_top)
 
-        # Real-Time 3D Resolution & Mode Selector Bar
+        # Row 2 of Stage Header: Uncrowded controls with explicit minimum widths
         rt_ctrl_row = QtWidgets.QHBoxLayout()
         rt_ctrl_row.setSpacing(6)
 
-        self.chk_rt_enable = QtWidgets.QCheckBox("⚡ 實時 3D")
+        self.chk_rt_enable = QtWidgets.QCheckBox(_tr("stage.chk_rt_enable", "⚡ Live 3D"))
         self.chk_rt_enable.setChecked(True)
         self.chk_rt_enable.toggled.connect(self._on_rt_enable_toggled)
         rt_ctrl_row.addWidget(self.chk_rt_enable, 0)
 
-        self.chk_rt_mirror = QtWidgets.QCheckBox("🪞 鏡子同向")
+        self.chk_rt_mirror = QtWidgets.QCheckBox(_tr("stage.chk_rt_mirror_cam", "🪞 Mirror Cam"))
         self.chk_rt_mirror.setChecked(False)
         self.chk_rt_mirror.toggled.connect(self._on_rt_mirror_toggled)
         rt_ctrl_row.addWidget(self.chk_rt_mirror, 0)
 
         self.rt_res_combo = QtWidgets.QComboBox()
-        self.rt_res_combo.addItem("🌟 原生清晰 1:1 (完整網格·推薦)", "native")
-        self.rt_res_combo.addItem("💎 超清 SSAA 1.25x (極致抗鋸齒)", "ultra_crisp")
-        self.rt_res_combo.addItem("🟢 平衡流暢 0.85x (高速完整網格)", "balanced")
-        self.rt_res_combo.addItem("⚡ 輕量高速 0.70x (低負載完整網格)", "fast")
+        self.rt_res_combo.setMinimumWidth(120)
+        self.rt_res_combo.addItem(_tr("stage.res_native", "🌟 1:1 Native Crisp"), "native")
+        self.rt_res_combo.addItem(_tr("stage.res_ultra", "💎 1.25x Ultra SSAA"), "ultra_crisp")
+        self.rt_res_combo.addItem(_tr("stage.res_balanced", "🟢 0.85x Balanced"), "balanced")
+        self.rt_res_combo.addItem(_tr("stage.res_fast", "⚡ 0.70x Fast"), "fast")
         self.rt_res_combo.currentIndexChanged.connect(self._on_rt_res_combo_changed)
         rt_ctrl_row.addWidget(self.rt_res_combo, 1)
 
-        self.chk_rt_auto_down = QtWidgets.QCheckBox("自動降級")
-        self.chk_rt_auto_down.setChecked(False)
-        self.chk_rt_auto_down.toggled.connect(lambda c: setattr(self, "rt_auto_downgrade", bool(c)))
-        rt_ctrl_row.addWidget(self.chk_rt_auto_down, 0)
+        self.btn_reset_cam = QtWidgets.QPushButton(_tr("stage.btn_reset_cam", "Reset View"))
+        self.btn_reset_cam.setMinimumWidth(68)
+        self.btn_reset_cam.clicked.connect(self._reset_rt_camera)
+        rt_ctrl_row.addWidget(self.btn_reset_cam, 0)
+
+        self.btn_stage_vrm = QtWidgets.QPushButton(_tr("stage.btn_change_vrm", "🎨 VRM Model"))
+        self.btn_stage_vrm.setMinimumWidth(72)
+        self.btn_stage_vrm.clicked.connect(self._open_vrm_thumbnailer_window)
+        rt_ctrl_row.addWidget(self.btn_stage_vrm, 0)
         stage_vbox.addLayout(rt_ctrl_row)
 
         self.live_stage_lbl = RealtimeStageLabelWidget(
@@ -4791,7 +5005,7 @@ class MinitoOSCPoseApp:
             on_reset_camera=self._reset_rt_camera,
             on_stage_resized=self._on_live_stage_resized,
         )
-        self.live_stage_lbl.setText("⏳ 正在渲染 3D VRM 舞台…")
+        self.live_stage_lbl.setText(_tr("stage.loading_text", "⏳ Rendering 3D VRM Stage…"))
         align_c = (
             QtCore.Qt.AlignmentFlag.AlignCenter
             if hasattr(QtCore.Qt, "AlignmentFlag")
@@ -4801,7 +5015,6 @@ class MinitoOSCPoseApp:
         self.live_stage_lbl.setMinimumSize(260, 180)
         stage_vbox.addWidget(self.live_stage_lbl, 1)
 
-        # Vertical Splitter inside Column 3 so user can ALSO drag to resize the 3D Stage vs Bottom Drawer!
         vert_ori = (
             QtCore.Qt.Orientation.Vertical
             if hasattr(QtCore.Qt, "Orientation")
@@ -4817,7 +5030,7 @@ class MinitoOSCPoseApp:
         drawer_vbox.setContentsMargins(0, 0, 0, 0)
         drawer_vbox.setSpacing(6)
 
-        # PULL-UP COLLAPSIBLE BOTTOM DRAWER HANDLE BAR (`點擊或向上拉展開詳情 / 收起放大 3D 舞台`)
+        # PULL-UP COLLAPSIBLE BOTTOM DRAWER HANDLE BAR
         self.drawer_handle_bar = PullUpDrawerHandleBar(
             on_pull_up=lambda: self._set_col3_drawer_state(expanded=True),
             on_push_down=lambda: self._set_col3_drawer_state(expanded=False),
@@ -4827,17 +5040,17 @@ class MinitoOSCPoseApp:
         drawer_hdr_row.setContentsMargins(8, 6, 8, 6)
         drawer_hdr_row.setSpacing(6)
 
-        self.btn_drawer_tweak = QtWidgets.QPushButton("▲ 展開：🎛️ 頭部 & 手腕微調")
+        self.btn_drawer_tweak = QtWidgets.QPushButton(_tr("drawer.expand_tweak", "▲ Expand: 🎛️ Head & Wrist Tune"))
         self.btn_drawer_tweak.setObjectName("BtnPinkSoft")
         self.btn_drawer_tweak.clicked.connect(lambda: self._on_drawer_tab_button_clicked(0))
         drawer_hdr_row.addWidget(self.btn_drawer_tweak, 1)
 
-        self.btn_drawer_channels = QtWidgets.QPushButton("▲ 展開：📊 93 通道列表")
+        self.btn_drawer_channels = QtWidgets.QPushButton(_tr("drawer.expand_channels", "▲ Expand: 📊 93 Channels"))
         self.btn_drawer_channels.setObjectName("BtnMintSoft")
         self.btn_drawer_channels.clicked.connect(lambda: self._on_drawer_tab_button_clicked(1))
         drawer_hdr_row.addWidget(self.btn_drawer_channels, 1)
 
-        self.btn_drawer_toggle = QtWidgets.QPushButton("▲ 向上拉開詳情")
+        self.btn_drawer_toggle = QtWidgets.QPushButton(_tr("drawer.btn_pull_up", "▲ Pull Up Details"))
         self.btn_drawer_toggle.clicked.connect(lambda: self._set_col3_drawer_state(expanded=not self.col3_drawer_expanded))
         drawer_hdr_row.addWidget(self.btn_drawer_toggle, 0)
 
@@ -4878,24 +5091,25 @@ class MinitoOSCPoseApp:
         head_sliders_col = QtWidgets.QVBoxLayout()
         head_sliders_col.setSpacing(4)
         h_hdr = QtWidgets.QHBoxLayout()
-        h_lbl = QtWidgets.QLabel("👤 頭部方向微調 (拖曳十字或拉桿)")
-        h_lbl.setMinimumHeight(24)
-        h_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
-        h_hdr.addWidget(h_lbl, 1)
-        btn_h_rst = QtWidgets.QPushButton("頭部歸零")
-        btn_h_rst.setMinimumHeight(24)
-        btn_h_rst.clicked.connect(self._reset_head_inline)
-        h_hdr.addWidget(btn_h_rst, 0)
+        self.h_tweak_lbl = QtWidgets.QLabel(_tr("tweak.head_title", "👤 Head Direction (Drag Crosshair or Sliders)"))
+        self.h_tweak_lbl.setMinimumHeight(24)
+        self.h_tweak_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
+        h_hdr.addWidget(self.h_tweak_lbl, 1)
+        self.btn_h_rst = QtWidgets.QPushButton(_tr("tweak.btn_head_reset", "Reset Head"))
+        self.btn_h_rst.setMinimumHeight(24)
+        self.btn_h_rst.clicked.connect(self._reset_head_inline)
+        h_hdr.addWidget(self.btn_h_rst, 0)
         head_sliders_col.addLayout(h_hdr)
 
-        for cid, short_lbl, dsc in (
-            (CH_HEAD_TURN, "左右轉頭 (Turn)", 45.0),
-            (CH_HEAD_NOD, "上下俯仰 (Nod)", 40.0),
-            (CH_HEAD_TILT, "左右歪頭 (Tilt)", 40.0),
+        self._inline_tweak_row_labels: Dict[int, QtWidgets.QLabel] = {}
+        for cid, tr_key, fallback_en, dsc in (
+            (CH_HEAD_TURN, "tweak.head_turn", "Head Turn L/R", 45.0),
+            (CH_HEAD_NOD, "tweak.head_nod", "Head Nod D/U", 40.0),
+            (CH_HEAD_TILT, "tweak.head_tilt", "Head Tilt L/R", 40.0),
         ):
-            head_sliders_col.addWidget(self._create_inline_tweak_slider_row(cid, short_lbl, dsc))
+            head_sliders_col.addWidget(self._create_inline_tweak_slider_row(cid, _tr(tr_key, fallback_en), dsc))
 
-        self.chk_inline_neck = QtWidgets.QCheckBox("🔗 頭頸自然聯動 (頸部 45% 自動跟隨)")
+        self.chk_inline_neck = QtWidgets.QCheckBox(_tr("tweak.chk_neck_coupled", "🔗 Coupled Neck Follow (45% Auto Follow)"))
         self.chk_inline_neck.setMinimumHeight(22)
         self.chk_inline_neck.setChecked(True)
         self.chk_inline_neck.toggled.connect(self._on_inline_neck_coupled)
@@ -4913,53 +5127,53 @@ class MinitoOSCPoseApp:
 
         w_hdr = QtWidgets.QHBoxLayout()
         w_hdr.setSpacing(4)
-        w_title = QtWidgets.QLabel("✋ 左右手腕角度微調 (彎曲 / 偏擺 / 翻腕)")
-        w_title.setMinimumHeight(24)
-        w_title.setStyleSheet("font-weight: bold; font-size: 12px;")
-        w_hdr.addWidget(w_title, 1)
+        self.w_tweak_title_lbl = QtWidgets.QLabel(_tr("tweak.wrist_title", "✋ Left & Right Wrist Angles (Flex / Deviate / Twist)"))
+        self.w_tweak_title_lbl.setMinimumHeight(24)
+        self.w_tweak_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
+        w_hdr.addWidget(self.w_tweak_title_lbl, 1)
 
-        btn_w_mir = QtWidgets.QPushButton("🪞 右手同左手")
-        btn_w_mir.setMinimumHeight(24)
-        btn_w_mir.clicked.connect(lambda: self._mirror_wrists_inline("left"))
-        w_hdr.addWidget(btn_w_mir, 0)
+        self.btn_w_mir = QtWidgets.QPushButton(_tr("tweak.btn_wrist_mirror_l2r", "🪞 Copy L -> R"))
+        self.btn_w_mir.setMinimumHeight(24)
+        self.btn_w_mir.clicked.connect(lambda: self._mirror_wrists_inline("left"))
+        w_hdr.addWidget(self.btn_w_mir, 0)
 
-        btn_w_rst = QtWidgets.QPushButton("手腕歸零")
-        btn_w_rst.setMinimumHeight(24)
-        btn_w_rst.clicked.connect(self._reset_wrists_inline)
-        w_hdr.addWidget(btn_w_rst, 0)
+        self.btn_w_rst = QtWidgets.QPushButton(_tr("tweak.btn_wrist_reset", "Reset Wrists"))
+        self.btn_w_rst.setMinimumHeight(24)
+        self.btn_w_rst.clicked.connect(self._reset_wrists_inline)
+        w_hdr.addWidget(self.btn_w_rst, 0)
         w_vbox.addLayout(w_hdr)
 
-        for cid, short_lbl, dsc in (
-            (CH_L_WRIST_DOWN_UP, "左手腕上下彎曲", 60.0),
-            (CH_L_WRIST_IN_OUT, "左手腕內外偏擺", 40.0),
-            (CH_L_FOREARM_TWIST, "左手腕/前臂翻轉", 90.0),
-            (CH_R_WRIST_DOWN_UP, "右手腕上下彎曲", 60.0),
-            (CH_R_WRIST_IN_OUT, "右手腕內外偏擺", 40.0),
-            (CH_R_FOREARM_TWIST, "右手腕/前臂翻轉", 90.0),
+        for cid, tr_key, fallback_en, dsc in (
+            (CH_L_WRIST_DOWN_UP, "tweak.l_wrist_du", "L Wrist Down-Up", 60.0),
+            (CH_L_WRIST_IN_OUT, "tweak.l_wrist_io", "L Wrist In-Out", 40.0),
+            (CH_L_FOREARM_TWIST, "tweak.l_forearm_tw", "L Forearm Twist", 90.0),
+            (CH_R_WRIST_DOWN_UP, "tweak.r_wrist_du", "R Wrist Down-Up", 60.0),
+            (CH_R_WRIST_IN_OUT, "tweak.r_wrist_io", "R Wrist In-Out", 40.0),
+            (CH_R_FOREARM_TWIST, "tweak.r_forearm_tw", "R Forearm Twist", 90.0),
         ):
-            w_vbox.addWidget(self._create_inline_tweak_slider_row(cid, short_lbl, dsc))
+            w_vbox.addWidget(self._create_inline_tweak_slider_row(cid, _tr(tr_key, fallback_en), dsc))
 
         tw_vbox.addWidget(wrist_box, 0)
 
         tw_bot = QtWidgets.QHBoxLayout()
         tw_bot.setSpacing(6)
-        btn_save_inline = QtWidgets.QPushButton("💾 另存微調後 .anim")
-        btn_save_inline.setMinimumHeight(28)
-        btn_save_inline.setObjectName("BtnMint")
-        btn_save_inline.clicked.connect(lambda: self._save_tweaked_pose_dialog(parent_win=self.win))
-        tw_bot.addWidget(btn_save_inline, 1)
+        self.btn_save_inline = QtWidgets.QPushButton(_tr("tweak.btn_save_anim", "💾 Export Tweaked .anim"))
+        self.btn_save_inline.setMinimumHeight(28)
+        self.btn_save_inline.setObjectName("BtnMint")
+        self.btn_save_inline.clicked.connect(lambda: self._save_tweaked_pose_dialog(parent_win=self.win))
+        tw_bot.addWidget(self.btn_save_inline, 1)
 
-        btn_rst_all_inline = QtWidgets.QPushButton("🔄 全部微調歸零")
-        btn_rst_all_inline.setMinimumHeight(28)
-        btn_rst_all_inline.setObjectName("BtnPink")
-        btn_rst_all_inline.clicked.connect(self._reset_all_inline)
-        tw_bot.addWidget(btn_rst_all_inline, 1)
+        self.btn_rst_all_inline = QtWidgets.QPushButton(_tr("tweak.btn_reset_all", "🔄 Reset All Tweaks"))
+        self.btn_rst_all_inline.setMinimumHeight(28)
+        self.btn_rst_all_inline.setObjectName("BtnPink")
+        self.btn_rst_all_inline.clicked.connect(self._reset_all_inline)
+        tw_bot.addWidget(self.btn_rst_all_inline, 1)
         tw_vbox.addLayout(tw_bot)
         tw_vbox.addStretch(1)
 
         self.tweak_scroll.setWidget(self.tweak_scroll_container)
         tweak_tab_outer.addWidget(self.tweak_scroll, 1)
-        self.col3_tabs.addTab(tweak_tab, "🎛️ 頭部 & 手腕微調")
+        self.col3_tabs.addTab(tweak_tab, _tr("drawer.tab_tweak", "🎛️ Head & Wrist Tune"))
 
         # TAB 2: 93-CHANNEL MONITOR & SINGLE-CHANNEL SLIDER
         ch_tab = QtWidgets.QWidget()
@@ -4974,7 +5188,7 @@ class MinitoOSCPoseApp:
         sel_row.setContentsMargins(8, 4, 8, 4)
         sel_row.setSpacing(6)
 
-        self.quick_ch_lbl = QtWidgets.QLabel("🎯 CH15 頭部左右轉")
+        self.quick_ch_lbl = QtWidgets.QLabel("🎯 CH15 Head Turn L/R")
         self.quick_ch_lbl.setFixedWidth(128)
         self.quick_ch_lbl.setStyleSheet("font-weight: bold; font-size: 11px;")
         sel_row.addWidget(self.quick_ch_lbl, 0)
@@ -4999,22 +5213,28 @@ class MinitoOSCPoseApp:
         flt_row = QtWidgets.QHBoxLayout()
         flt_row.setSpacing(4)
         self.group_buttons: Dict[str, QtWidgets.QPushButton] = {}
-        for g_key, g_label in (
-            ("ALL", "全部(93)"),
-            ("Root & Height", "根骨骼(4)"),
-            ("Torso & Head", "軀幹(15)"),
-            ("Legs", "雙腿(16)"),
-            ("Arms", "雙臂(18)"),
-            ("Fingers", "手指(40)"),
+        for g_key, tr_k, fallback_lbl in (
+            ("ALL", "channels.filter_all", "All(93)"),
+            ("Root & Height", "channels.filter_root", "Root(4)"),
+            ("Torso & Head", "channels.filter_torso", "Torso(15)"),
+            ("Legs", "channels.filter_legs", "Legs(16)"),
+            ("Arms", "channels.filter_arms", "Arms(18)"),
+            ("Fingers", "channels.filter_fingers", "Fingers(40)"),
         ):
-            b = QtWidgets.QPushButton(g_label)
+            b = QtWidgets.QPushButton(_tr(tr_k, fallback_lbl))
             b.clicked.connect(lambda _c=False, k=g_key: self._set_muscle_group_filter(k))
             flt_row.addWidget(b)
             self.group_buttons[g_key] = b
         ch_vbox.addLayout(flt_row)
 
         self.ch_table = QtWidgets.QTableWidget(0, 5)
-        self.ch_table.setHorizontalHeaderLabels(["CH", "部位", "Humanoid 通道名稱", "狀態", "數值"])
+        self.ch_table.setHorizontalHeaderLabels([
+            _tr("channels.col_ch", "CH"),
+            _tr("channels.col_group", "Group"),
+            _tr("channels.col_name", "Humanoid Channel Name"),
+            _tr("channels.col_status", "State"),
+            _tr("channels.col_value", "Value"),
+        ])
         self.ch_table.verticalHeader().setVisible(False)
         self.ch_table.setAlternatingRowColors(True)
         sel_behavior = (
@@ -5037,7 +5257,7 @@ class MinitoOSCPoseApp:
         self.ch_table.itemSelectionChanged.connect(self._on_table_row_selected)
         ch_vbox.addWidget(self.ch_table, 1)
 
-        self.col3_tabs.addTab(ch_tab, "📊 93 通道列表")
+        self.col3_tabs.addTab(ch_tab, _tr("drawer.tab_channels", "📊 93 Channels"))
         self.col3_tabs.currentChanged.connect(self._on_col3_tab_changed)
         drawer_vbox.addWidget(self.col3_tabs, 1)
         self.col3_vsplitter.addWidget(self.drawer_panel)
@@ -5047,9 +5267,9 @@ class MinitoOSCPoseApp:
         self._set_col3_drawer_state(expanded=False, refresh_stage=False)
 
         splitter.addWidget(col3_panel)
-        splitter.setStretchFactor(0, 26)
+        splitter.setStretchFactor(0, 24)
         splitter.setStretchFactor(1, 44)
-        splitter.setStretchFactor(2, 30)
+        splitter.setStretchFactor(2, 32)
         main_vbox.addWidget(splitter, 1)
 
         # 4. BOTTOM FLAT CONSOLE BAR (`BottomConsoleBar`)
@@ -5065,22 +5285,22 @@ class MinitoOSCPoseApp:
 
         t_row = QtWidgets.QHBoxLayout()
         t_row.setSpacing(8)
-        btn_play = QtWidgets.QPushButton("▶ 播放")
-        btn_play.setObjectName("BtnMint")
-        btn_play.clicked.connect(self._play)
-        t_row.addWidget(btn_play, 0)
+        self.btn_play = QtWidgets.QPushButton(_tr("bottom.btn_play", "▶ Play"))
+        self.btn_play.setObjectName("BtnMint")
+        self.btn_play.clicked.connect(self._play)
+        t_row.addWidget(self.btn_play, 0)
 
-        btn_pause = QtWidgets.QPushButton("⏸ 暫停")
-        btn_pause.clicked.connect(self._pause)
-        t_row.addWidget(btn_pause, 0)
+        self.btn_pause = QtWidgets.QPushButton(_tr("bottom.btn_pause", "⏸ Pause"))
+        self.btn_pause.clicked.connect(self._pause)
+        t_row.addWidget(self.btn_pause, 0)
 
-        btn_stop = QtWidgets.QPushButton("⏹ 重置")
-        btn_stop.clicked.connect(self._stop)
-        t_row.addWidget(btn_stop, 0)
+        self.btn_stop = QtWidgets.QPushButton(_tr("bottom.btn_stop", "⏹ Stop"))
+        self.btn_stop.clicked.connect(self._stop)
+        t_row.addWidget(self.btn_stop, 0)
 
-        lbl_tl = QtWidgets.QLabel("⏱️ 時間軸:")
-        lbl_tl.setObjectName("SecondaryText")
-        t_row.addWidget(lbl_tl, 0)
+        self.lbl_tl = QtWidgets.QLabel(_tr("bottom.lbl_timeline", "⏱️ Timeline:"))
+        self.lbl_tl.setObjectName("SecondaryText")
+        t_row.addWidget(self.lbl_tl, 0)
 
         self.timeline_slider = QtWidgets.QSlider(horiz_ori)
         self.timeline_slider.setRange(0, 300)
@@ -5093,7 +5313,7 @@ class MinitoOSCPoseApp:
         self.time_readout_lbl.setFixedWidth(96)
         t_row.addWidget(self.time_readout_lbl, 0)
 
-        self.chk_loop = QtWidgets.QCheckBox("循環")
+        self.chk_loop = QtWidgets.QCheckBox(_tr("bottom.chk_loop", "Loop"))
         self.chk_loop.setChecked(True)
         self.chk_loop.toggled.connect(lambda c: setattr(self.engine, "loop", bool(c)))
         t_row.addWidget(self.chk_loop, 0)
@@ -5101,9 +5321,9 @@ class MinitoOSCPoseApp:
 
         h_row = QtWidgets.QHBoxLayout()
         h_row.setSpacing(8)
-        lbl_ht = QtWidgets.QLabel("📏 角色高度微調 (Menu Height):")
-        lbl_ht.setObjectName("SecondaryText")
-        h_row.addWidget(lbl_ht, 0)
+        self.lbl_ht = QtWidgets.QLabel(_tr("bottom.lbl_height", "📏 Avatar Menu Height:"))
+        self.lbl_ht.setObjectName("SecondaryText")
+        h_row.addWidget(self.lbl_ht, 0)
 
         self.height_slider = QtWidgets.QSlider(horiz_ori)
         self.height_slider.setRange(0, 100)
@@ -5116,9 +5336,9 @@ class MinitoOSCPoseApp:
         self.height_readout_lbl.setFixedWidth(96)
         h_row.addWidget(self.height_readout_lbl, 0)
 
-        btn_rst_h = QtWidgets.QPushButton("重置 50%")
-        btn_rst_h.clicked.connect(self._reset_height)
-        h_row.addWidget(btn_rst_h, 0)
+        self.btn_rst_h = QtWidgets.QPushButton(_tr("bottom.btn_reset_height", "Reset 50%"))
+        self.btn_rst_h.clicked.connect(self._reset_height)
+        h_row.addWidget(self.btn_rst_h, 0)
         bot_left.addLayout(h_row)
 
         bot_row.addLayout(bot_left, 3)
@@ -5131,16 +5351,17 @@ class MinitoOSCPoseApp:
         root_grid.setVerticalSpacing(4)
 
         self.root_val_labels: Dict[int, QtWidgets.QLabel] = {}
+        self.root_key_labels: Dict[int, QtWidgets.QLabel] = {}
         root_specs = [
-            (0, 0, CHANNEL_ROOT_PITCH, "CH90 俯仰 (Pitch)"),
-            (0, 1, CHANNEL_ROOT_ROLL, "CH91 側傾 (Roll)"),
-            (1, 0, CHANNEL_ROOT_YAW, "CH92 朝向 (Yaw)"),
-            (1, 1, CHANNEL_ROOT_HEIGHT, "CH93 高度 (Height)"),
+            (0, 0, CHANNEL_ROOT_PITCH, "bottom.root_pitch", "CH90 Root Pitch"),
+            (0, 1, CHANNEL_ROOT_ROLL, "bottom.root_roll", "CH91 Root Roll"),
+            (1, 0, CHANNEL_ROOT_YAW, "bottom.root_yaw", "CH92 Root Yaw"),
+            (1, 1, CHANNEL_ROOT_HEIGHT, "bottom.root_height", "CH93 Root Height"),
         ]
-        for r_idx, c_idx, cid, r_title in root_specs:
+        for r_idx, c_idx, cid, tr_k, fb_title in root_specs:
             cell = QtWidgets.QHBoxLayout()
             cell.setSpacing(6)
-            k_lbl = QtWidgets.QLabel(r_title)
+            k_lbl = QtWidgets.QLabel(_tr(tr_k, fb_title))
             k_lbl.setObjectName("SecondaryText")
             v_lbl = QtWidgets.QLabel("+0°" if cid != CHANNEL_ROOT_HEIGHT else "+0.00m")
             v_lbl.setObjectName("MintTag" if cid == CHANNEL_ROOT_HEIGHT else "PinkTag")
@@ -5148,6 +5369,7 @@ class MinitoOSCPoseApp:
             cell.addWidget(k_lbl, 1)
             cell.addWidget(v_lbl, 0)
             root_grid.addLayout(cell, r_idx, c_idx)
+            self.root_key_labels[cid] = k_lbl
             self.root_val_labels[cid] = v_lbl
 
         bot_row.addWidget(root_box, 2)
@@ -5190,6 +5412,8 @@ class MinitoOSCPoseApp:
         slider.valueChanged.connect(
             lambda v, cid=ch_id, dsc=deg_scale: self._on_inline_slider_moved(cid, v / 100.0, dsc)
         )
+        if hasattr(self, "_inline_tweak_row_labels"):
+            self._inline_tweak_row_labels[ch_id] = lbl
         self._inline_tweak_sliders[ch_id] = (slider, val_lbl, deg_scale)
         return row_w
 
@@ -5257,7 +5481,7 @@ class MinitoOSCPoseApp:
         if sync_inline:
             self._sync_inline_tweak_sliders()
         cnt = self.engine.get_active_offset_count()
-        self.tweak_summary_tag.setText(f"✦ 微調: {cnt} 軸")
+        self.tweak_summary_tag.setText(_tr("stream.tweak_tag_fmt", "✦ Tweaked: {count} axes", count=cnt))
         self._select_quick_tweak_channel(self.selected_tweak_ch_id)
         self._refresh_channel_table()
         self._refresh_live_pose_stage()
@@ -5286,7 +5510,7 @@ class MinitoOSCPoseApp:
 
         dst_path, _ = QtWidgets.QFileDialog.getSaveFileName(
             parent_win or self.win,
-            "另存微調後的姿勢為 Unity .anim 動作檔",
+            _tr("dialog.save_anim_title", "Save Tweaked Pose as Unity .anim File"),
             os.path.join(initial_dir, default_fname),
             "Unity Animation (*.anim);;All Files (*.*)",
         )
@@ -5298,11 +5522,11 @@ class MinitoOSCPoseApp:
             self._rescan_avaterpose_folder(keep_selection=True, force_refresh_cache=True)
             QtWidgets.QMessageBox.information(
                 parent_win or self.win,
-                "另存微調姿勢成功",
-                f"已將套用頭部/手腕微調後的姿勢儲存為：\n\n{saved}\n\n並已自動加入動作庫畫廊！",
+                _tr("dialog.save_anim_ok_title", "Tweaked Pose Saved"),
+                _tr("dialog.save_anim_ok_msg", "Saved tweaked pose to:\n\n{path}\n\nand added it to the Pose Gallery!", path=saved),
             )
         except Exception as exc:
-            QtWidgets.QMessageBox.critical(parent_win or self.win, "儲存失敗", f"無法儲存 .anim 檔案：\n{exc}")
+            QtWidgets.QMessageBox.critical(parent_win or self.win, _tr("dialog.save_anim_err_title", "Save Failed"), str(exc))
 
     def _clear_layout(self, layout) -> None:
         if not HAS_QT or layout is None:
@@ -5519,23 +5743,23 @@ class MinitoOSCPoseApp:
         cur_tab = self.col3_tabs.currentIndex() if hasattr(self, "col3_tabs") else 0
         if self.col3_drawer_expanded:
             if cur_tab == 0:
-                self.btn_drawer_tweak.setText("▼ 🎛️ 頭部 & 手腕微調 (點擊收起)")
+                self.btn_drawer_tweak.setText(_tr("drawer.collapse_tweak", "▼ 🎛️ Head & Wrist Tune (Collapse)"))
                 self.btn_drawer_tweak.setObjectName("BtnPink")
-                self.btn_drawer_channels.setText("📊 93 通道列表")
+                self.btn_drawer_channels.setText(_tr("drawer.tab_channels", "📊 93 Channels"))
                 self.btn_drawer_channels.setObjectName("")
             else:
-                self.btn_drawer_tweak.setText("🎛️ 頭部 & 手腕微調")
+                self.btn_drawer_tweak.setText(_tr("drawer.tab_tweak", "🎛️ Head & Wrist Tune"))
                 self.btn_drawer_tweak.setObjectName("")
-                self.btn_drawer_channels.setText("▼ 📊 93 通道列表 (點擊收起)")
+                self.btn_drawer_channels.setText(_tr("drawer.collapse_channels", "▼ 📊 93 Channels (Collapse)"))
                 self.btn_drawer_channels.setObjectName("BtnMint")
-            self.btn_drawer_toggle.setText("▼ 收起詳情 (放大預覽)")
+            self.btn_drawer_toggle.setText(_tr("drawer.btn_push_down", "▼ Collapse (Maximize 3D)"))
             self.btn_drawer_toggle.setObjectName("BtnPinkSoft")
         else:
-            self.btn_drawer_tweak.setText("▲ 展開：🎛️ 頭部 & 手腕微調")
+            self.btn_drawer_tweak.setText(_tr("drawer.expand_tweak", "▲ Expand: 🎛️ Head & Wrist Tune"))
             self.btn_drawer_tweak.setObjectName("BtnPinkSoft")
-            self.btn_drawer_channels.setText("▲ 展開：📊 93 通道列表")
+            self.btn_drawer_channels.setText(_tr("drawer.expand_channels", "▲ Expand: 📊 93 Channels"))
             self.btn_drawer_channels.setObjectName("BtnMintSoft")
-            self.btn_drawer_toggle.setText("▲ 向上拉開詳情")
+            self.btn_drawer_toggle.setText(_tr("drawer.btn_pull_up", "▲ Pull Up Details"))
             self.btn_drawer_toggle.setObjectName("")
         _repolish_widget(self.btn_drawer_tweak)
         _repolish_widget(self.btn_drawer_channels)
@@ -5567,7 +5791,7 @@ class MinitoOSCPoseApp:
         self.rt_stage_enabled = bool(checked)
         self._live_stage_sig = None
         if not self.rt_stage_enabled and hasattr(self, "rt_fps_badge"):
-            self.rt_fps_badge.setText("🖼️ 靜態縮圖模式")
+            self.rt_fps_badge.setText(_tr("stage.static_mode_badge", "🖼️ Static Mode"))
         self._refresh_live_pose_stage(force=True)
 
     def _on_rt_res_combo_changed(self, idx: int) -> None:
@@ -5621,9 +5845,11 @@ class MinitoOSCPoseApp:
         if hasattr(self, "rt_fps_badge"):
             self.rt_fps_badge.setText(f"⚡ {rw}×{rh} · {self.rt_ema_fps:.0f} FPS ({elapsed_ms:.1f}ms)")
 
-        cam_tag = f"Yaw {yaw_deg:+.0f}°" if abs(yaw_deg) > 0.5 else "拖曳旋轉"
+        cam_tag = f"Yaw {yaw_deg:+.0f}°" if abs(yaw_deg) > 0.5 else _tr("stage.cam_drag_hint", "Drag Orbit")
+        mir_tag = _tr("stage.mirror_badge", " · 🪞Mirrored") if self.engine.pose_mirrored else ""
+        twk_tag = _tr("stage.tweak_badge_fmt", " · ✦{count}ch", count=off_cnt) if off_cnt > 0 else ""
         self.stage_title_lbl.setText(
-            f"💃 {_elide_label_text(pose_name, 14)} · {cam_tag}" + (f" · ✦{off_cnt}軸" if off_cnt > 0 else "")
+            _tr("stage.title_live_fmt", "💃 {name} · {cam}{mirror}{tweak}", name=_elide_label_text(pose_name, 14), cam=cam_tag, mirror=mir_tag, tweak=twk_tag)
         )
 
         pix = pose_thumb.pil_to_qpixmap(pil_im)
@@ -5670,7 +5896,7 @@ class MinitoOSCPoseApp:
             if target_entry is None and self.filtered_entries:
                 target_entry = self.filtered_entries[0]
             if target_entry is not None:
-                self.stage_title_lbl.setText(f"🖼️ 靜態縮圖: {_elide_label_text(target_entry.display_name, 18)}")
+                self.stage_title_lbl.setText(_tr("stage.title_static_fmt", "🖼️ Static Thumb: {name}", name=_elide_label_text(target_entry.display_name, 18)))
                 pix = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
                     target_entry.filepath, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=canon_w, height=canon_h
                 )
@@ -5707,9 +5933,11 @@ class MinitoOSCPoseApp:
 
         pose_name = self.engine.anim.name if self.engine.anim else "Pose"
         off_cnt = self.engine.get_active_offset_count()
-        cam_tag = f"Yaw {self.rt_cam_yaw_deg:+.0f}°" if abs(self.rt_cam_yaw_deg) > 0.5 else "拖曳旋轉"
+        cam_tag = f"Yaw {self.rt_cam_yaw_deg:+.0f}°" if abs(self.rt_cam_yaw_deg) > 0.5 else _tr("stage.cam_drag_hint", "Drag Orbit")
+        mir_tag = _tr("stage.mirror_badge", " · 🪞Mirrored") if self.engine.pose_mirrored else ""
+        twk_tag = _tr("stage.tweak_badge_fmt", " · ✦{count}ch", count=off_cnt) if off_cnt > 0 else ""
         self.stage_title_lbl.setText(
-            f"💃 {_elide_label_text(pose_name, 14)} · {cam_tag}" + (f" · ✦{off_cnt}軸" if off_cnt > 0 else "")
+            _tr("stage.title_live_fmt", "💃 {name} · {cam}{mirror}{tweak}", name=_elide_label_text(pose_name, 14), cam=cam_tag, mirror=mir_tag, tweak=twk_tag)
         )
 
         has_initial_pix = (
@@ -5787,8 +6015,8 @@ class MinitoOSCPoseApp:
     def _format_channel_status_label(self, ch_id: int, active_set: set) -> str:
         eff_off = self.engine.get_effective_channel_offset(ch_id)
         if abs(eff_off) > 1e-4:
-            return f"✦ 微調({eff_off:+.2f})"
-        return "● 曲線" if ch_id in active_set else "站姿基底"
+            return _tr("channels.status_tweaked_fmt", "✦ Tune({val:+.2f})", val=eff_off)
+        return _tr("channels.status_curve", "● Curve") if ch_id in active_set else _tr("channels.status_rest", "Rest Pose")
 
     def _refresh_channel_table(self, force: bool = False) -> None:
         if not HAS_QT or self.win is None or not self.engine.anim:
@@ -5900,7 +6128,7 @@ class MinitoOSCPoseApp:
                     self.engine.load_animation(parsed, force_resync=True)
                     if HAS_QT and self.win is not None and hasattr(self, "active_pose_lbl"):
                         self.active_pose_lbl.setText(
-                            f"{parsed.name} · {len(parsed.curves)}/93 通道 · {parsed.duration:.2f}s · {parsed.source_format}"
+                            _tr("stream.active_pose_fmt", "{name} · {count}/93 ch · {dur:.2f}s · {fmt}", name=parsed.name, count=len(parsed.curves), dur=parsed.duration, fmt=parsed.source_format)
                         )
             except Exception:
                 pass
@@ -5998,8 +6226,7 @@ class MinitoOSCPoseApp:
         if HAS_POSE_THUMBNAILER and pose_thumb is not None:
             st = pose_thumb.GLOBAL_POSE_DB.get_stats(self.avaterpose_root)
             self.tqdm_status_lbl.setText(
-                f"🗄️ SQLite DB ({os.path.basename(str(st['db_path']))}): "
-                f"{st['animations']} 動作 / {st['pose_thumbnails']} 縮圖 · ✅ 就緒"
+                _tr("col2.db_ready_stats_fmt", "🗄️ SQLite DB ({db}): {anims} poses / {thumbs} thumbs · ✅ Ready", db=os.path.basename(str(st["db_path"])), anims=st["animations"], thumbs=st["pose_thumbnails"])
             )
 
     def _on_warmup_progress_ui(self) -> None:
@@ -6016,10 +6243,10 @@ class MinitoOSCPoseApp:
     def _toggle_pose_gallery_mode(self) -> None:
         if self.pose_gallery_mode == "grid":
             self.pose_gallery_mode = "mega"
-            self.btn_gallery_mode.setText("🖼️ 雙欄大圖")
+            self.btn_gallery_mode.setText(_tr("col2.btn_gallery_grid", "🖼️ Multi-Col"))
         else:
             self.pose_gallery_mode = "grid"
-            self.btn_gallery_mode.setText("🌟 巨圖模式")
+            self.btn_gallery_mode.setText(_tr("col2.btn_gallery_mega", "🌟 Mega View"))
         self._rebuild_pose_cards_ui()
 
     def _set_selected_category_cover(self) -> None:
@@ -6029,7 +6256,7 @@ class MinitoOSCPoseApp:
         os.makedirs(cat_info.folder_path, exist_ok=True)
         src_img, _ = QtWidgets.QFileDialog.getOpenFileName(
             self.win,
-            f"為分類「{cat_info.category_name}」選擇 1:1 封面圖片 (cover.jpg)",
+            _tr("dialog.choose_cover_title", "Choose 1:1 Square Cover Image (cover.jpg) for '{cat}'", cat=cat_info.category_name),
             cat_info.folder_path,
             "Image Files (*.jpg *.jpeg *.png *.webp *.bmp);;All Files (*.*)",
         )
@@ -6045,14 +6272,14 @@ class MinitoOSCPoseApp:
             self.cover_engine.clear_cache()
             self._rescan_avaterpose_folder(keep_selection=True)
         except Exception as exc:
-            QtWidgets.QMessageBox.critical(self.win, "設定封面失敗", f"無法儲存 cover.jpg:\n{exc}")
+            QtWidgets.QMessageBox.critical(self.win, _tr("dialog.choose_cover_err_title", "Cover Update Failed"), str(exc))
 
     def _choose_custom_avaterpose_folder(self) -> None:
         if not HAS_QT:
             return
         picked = QtWidgets.QFileDialog.getExistingDirectory(
             self.win,
-            "選擇動作庫資料夾 (AvaterPose)",
+            _tr("dialog.choose_dir_title", "Select Pose Library Folder (AvaterPose)"),
             self.avaterpose_root if os.path.isdir(self.avaterpose_root) else get_application_base_dir(),
         )
         if not picked:
@@ -6073,12 +6300,12 @@ class MinitoOSCPoseApp:
             if HAS_QT:
                 QtWidgets.QMessageBox.information(
                     self.win,
-                    "本地 AvaterPose 資料夾已就緒",
-                    f"已在本地目錄建立並切換至 AvaterPose 資料夾：\n\n{local_dir}",
+                    _tr("dialog.local_dir_ok_title", "Local AvaterPose Folder Ready"),
+                    _tr("dialog.local_dir_ok_msg", "Created and switched to local AvaterPose folder:\n\n{path}", path=local_dir),
                 )
         except Exception as exc:
             if HAS_QT:
-                QtWidgets.QMessageBox.critical(self.win, "建立失敗", str(exc))
+                QtWidgets.QMessageBox.critical(self.win, _tr("dialog.load_err_title", "Error"), str(exc))
 
     def _rebuild_cache_ui(self) -> None:
         GLOBAL_CACHE_MANAGER.clear_all_caches(self.avaterpose_root)
@@ -6127,7 +6354,7 @@ class MinitoOSCPoseApp:
             return
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self.win,
-            "選擇 Unity .anim 動作檔案",
+            _tr("dialog.choose_anim_title", "Select Unity .anim Pose File"),
             self.avaterpose_root,
             "Unity Animation / JSON (*.anim *.json);;All Files (*.*)",
         )
@@ -6142,7 +6369,7 @@ class MinitoOSCPoseApp:
         self.selected_pose_filepath = None
         self.engine.load_animation(demo, force_resync=True)
         if HAS_QT and self.win is not None:
-            self.active_pose_lbl.setText(f"{demo.name} · {len(demo.curves)}/93 通道 · {demo.source_format}")
+            self.active_pose_lbl.setText(_tr("stream.active_pose_demo_fmt", "{name} · {count}/93 ch · {fmt}", name=demo.name, count=len(demo.curves), fmt=demo.source_format))
         self._on_external_tweak_updated()
         self._rebuild_pose_cards_ui()
 
@@ -6151,13 +6378,13 @@ class MinitoOSCPoseApp:
             parsed = GLOBAL_CACHE_MANAGER.load_or_parse_anim(path, pose_root=self.avaterpose_root)
             if not parsed.curves:
                 if HAS_QT:
-                    QtWidgets.QMessageBox.warning(self.win, "未偵測到可用骨骼曲線", f"檔案: {os.path.basename(path)}")
+                    QtWidgets.QMessageBox.warning(self.win, _tr("dialog.no_curves_title", "No Valid Humanoid Curves Found"), os.path.basename(path))
                 return
             self.engine.is_playing = False
             self.engine.load_animation(parsed, force_resync=True)
             if HAS_QT and self.win is not None:
                 self.active_pose_lbl.setText(
-                    f"{parsed.name} · {len(parsed.curves)}/93 通道 · {parsed.duration:.2f}s · {parsed.source_format}"
+                    _tr("stream.active_pose_fmt", "{name} · {count}/93 ch · {dur:.2f}s · {fmt}", name=parsed.name, count=len(parsed.curves), dur=parsed.duration, fmt=parsed.source_format)
                 )
             if auto_trigger:
                 need_btn_sync = False
@@ -6176,7 +6403,7 @@ class MinitoOSCPoseApp:
             self._on_external_tweak_updated()
         except Exception as exc:
             if HAS_QT:
-                QtWidgets.QMessageBox.critical(self.win, "讀取失敗", str(exc))
+                QtWidgets.QMessageBox.critical(self.win, _tr("dialog.load_err_title", "Load Failed"), str(exc))
 
     def _apply_connection(self) -> None:
         if not HAS_QT:
@@ -6197,23 +6424,177 @@ class MinitoOSCPoseApp:
         self.engine.set_pose_frozen(not self.engine.pose_frozen)
         self._update_stream_buttons_ui()
 
+    def _toggle_pose_mirror(self) -> None:
+        self.engine.set_pose_mirrored(not self.engine.pose_mirrored, transmit_now=True)
+        self._update_stream_buttons_ui()
+        self._refresh_channel_table()
+        self._refresh_live_pose_stage(force=True)
+        self._refresh_root_telemetry()
+
     def _update_stream_buttons_ui(self) -> None:
         if not HAS_QT or self.win is None:
             return
         if self.engine.pose_enabled:
-            self.btn_enable_stream.setText("● OSC 串流運行中 (ON)")
+            self.btn_enable_stream.setText(_tr("stream.btn_enable_on", "● OSC Stream Active (ON)"))
             self.btn_enable_stream.setObjectName("BtnMint")
         else:
-            self.btn_enable_stream.setText("▶ 啟用 OSC 串流 (OFF)")
+            self.btn_enable_stream.setText(_tr("stream.btn_enable_off", "▶ Enable OSC Stream (OFF)"))
             self.btn_enable_stream.setObjectName("BtnPink")
         if self.engine.pose_frozen:
-            self.btn_freeze_pose.setText("❄ 已凍結 (可開 APS)")
+            self.btn_freeze_pose.setText(_tr("stream.btn_freeze_on", "❄ Frozen (APS Ready)"))
             self.btn_freeze_pose.setObjectName("BtnPinkSoft")
         else:
-            self.btn_freeze_pose.setText("❄ 凍結姿勢 (APS 鎖定)")
+            self.btn_freeze_pose.setText(_tr("stream.btn_freeze_off", "❄ Freeze Pose (APS Lock)"))
             self.btn_freeze_pose.setObjectName("")
+        if hasattr(self, "btn_mirror_pose"):
+            if self.engine.pose_mirrored:
+                self.btn_mirror_pose.setText(_tr("stream.btn_mirror_on", "🪞 Mirror Pose: ON"))
+                self.btn_mirror_pose.setObjectName("BtnMint")
+            else:
+                self.btn_mirror_pose.setText(_tr("stream.btn_mirror_off", "🪞 Mirror Pose: OFF"))
+                self.btn_mirror_pose.setObjectName("")
+            _repolish_widget(self.btn_mirror_pose)
         _repolish_widget(self.btn_enable_stream)
         _repolish_widget(self.btn_freeze_pose)
+
+    def retranslate_ui(self) -> None:
+        """Dynamically updates all UI strings in-place when switching between external language packs (`zh_TW` / `en_US`)."""
+        if not HAS_QT or self.win is None:
+            return
+        self.win.setWindowTitle(_tr("app.window_title", "Minito_OSCPOSE · VRChat 93-Channel Pose Streaming & Fine-Tuning System"))
+        self.brand_badge_lbl.setText(_tr("app.brand_badge", "MINITO // OSCPOSE"))
+        self.brand_sub_lbl.setText(_tr("app.brand_subtitle", "93-Channel Pose Streaming & Real-Time Joint Fine-Tuning"))
+        self.lbl_ip.setText(_tr("nav.osc_ip", "OSC IP:"))
+        self.lbl_port.setText(_tr("nav.port", "Port:"))
+        self.btn_apply_osc.setText(_tr("nav.apply_conn", "Apply Target"))
+        self.chk_tdm.setText(_tr("nav.tdm_mode", "TDM Multiplex"))
+        self.lbl_bus.setText(_tr("nav.buses", "Buses:"))
+        self.lbl_lang.setText(_tr("nav.lang_label", "Lang:"))
+        self.btn_theme.setText(_tr("nav.theme_dark", "🌙 Theme: Dark") if self.palette.is_dark else _tr("nav.theme_light", "☀️ Theme: Light"))
+
+        self.active_tag_lbl.setText(_tr("stream.active_pose_tag", "ACTIVE POSE"))
+        cnt = self.engine.get_active_offset_count()
+        self.tweak_summary_tag.setText(_tr("stream.tweak_tag_fmt", "✦ Tweaked: {count} axes", count=cnt))
+        self.btn_resend.setText(_tr("stream.btn_resend", "⚡ Resend All"))
+        self.btn_open_studio.setText(_tr("stream.btn_open_studio", "🎛️ Fine-Tune Studio"))
+        self._update_stream_buttons_ui()
+
+        self.c1_tag_lbl.setText(_tr("col1.tag", "01 // CATEGORIES"))
+        self.c1_title_lbl.setText(_tr("col1.title", "Category Folders (Non-Empty)"))
+        self.btn_set_cover.setText(_tr("col1.btn_set_cover", "🖼️ Cover"))
+        self.cat_search_edit.setPlaceholderText(_tr("col1.search_placeholder", "🔍 Search categories or poses..."))
+        self.btn_choose_dir.setText(_tr("col1.btn_choose_dir", "📁 Folder"))
+        self.btn_local_dir.setText(_tr("col1.btn_local_dir", "➕ Local"))
+
+        self.c2_tag_lbl.setText(_tr("col2.tag", "02 // POSE GALLERY"))
+        self.c2_title_lbl.setText(_tr("col2.title", "3D VRM Pose Visual Gallery"))
+        self.btn_vrm_mgr.setText(_tr("col2.btn_vrm_mgr", "🎨 Thumbnailer"))
+        self.btn_rebuild_cache.setText(_tr("col2.btn_rebuild_cache", "⚡ Cache"))
+        self.btn_open_folder.setText(_tr("col2.btn_open_folder", "📂 Open Dir"))
+        self.btn_browse_anim.setText(_tr("col2.btn_browse_anim", "📄 .anim"))
+        self.btn_demo.setText(_tr("col2.btn_demo", "✨ Demo"))
+        self.pose_search_edit.setPlaceholderText(_tr("col2.search_placeholder", "🔍 Search poses in current category..."))
+        self.chk_auto_apply.setText(_tr("col2.chk_auto_apply", "Auto Apply"))
+        self.chk_rest_pose.setText(_tr("col2.chk_rest_pose", "Natural Rest"))
+        self.btn_gallery_mode.setText(
+            _tr("col2.btn_gallery_grid", "🖼️ Multi-Col") if self.pose_gallery_mode == "mega" else _tr("col2.btn_gallery_mega", "🌟 Mega View")
+        )
+
+        self.c3_tag_lbl.setText(_tr("col3.tag", "03 // STAGE & TUNE"))
+        self.c3_title_lbl.setText(_tr("col3.title", "Real-Time 3D Stage & Fine-Tune"))
+        self.btn_pop_tweak.setText(_tr("col3.btn_pop_tweak", "🎛️ Studio Window"))
+        self.chk_rt_enable.setText(_tr("stage.chk_rt_enable", "⚡ Live 3D"))
+        self.chk_rt_mirror.setText(_tr("stage.chk_rt_mirror_cam", "🪞 Mirror Cam"))
+        self.btn_reset_cam.setText(_tr("stage.btn_reset_cam", "Reset View"))
+        self.btn_stage_vrm.setText(_tr("stage.btn_change_vrm", "🎨 VRM Model"))
+
+        self._suppress_ui_cb = True
+        try:
+            cur_res_idx = self.rt_res_combo.currentIndex()
+            self.rt_res_combo._items = [] if hasattr(self.rt_res_combo, "_items") else None
+            if hasattr(self.rt_res_combo, "setItemText"):
+                self.rt_res_combo.setItemText(0, _tr("stage.res_native", "🌟 1:1 Native Crisp"))
+                self.rt_res_combo.setItemText(1, _tr("stage.res_ultra", "💎 1.25x Ultra SSAA"))
+                self.rt_res_combo.setItemText(2, _tr("stage.res_balanced", "🟢 0.85x Balanced"))
+                self.rt_res_combo.setItemText(3, _tr("stage.res_fast", "⚡ 0.70x Fast"))
+            self.rt_res_combo.setCurrentIndex(max(0, cur_res_idx))
+        finally:
+            self._suppress_ui_cb = False
+
+        if hasattr(self.col3_tabs, "setTabText"):
+            self.col3_tabs.setTabText(0, _tr("drawer.tab_tweak", "🎛️ Head & Wrist Tune"))
+            self.col3_tabs.setTabText(1, _tr("drawer.tab_channels", "📊 93 Channels"))
+        self._update_drawer_buttons_ui()
+
+        self.h_tweak_lbl.setText(_tr("tweak.head_title", "👤 Head Direction (Drag Crosshair or Sliders)"))
+        self.btn_h_rst.setText(_tr("tweak.btn_head_reset", "Reset Head"))
+        self.chk_inline_neck.setText(_tr("tweak.chk_neck_coupled", "🔗 Coupled Neck Follow (45% Auto Follow)"))
+        self.w_tweak_title_lbl.setText(_tr("tweak.wrist_title", "✋ Left & Right Wrist Angles (Flex / Deviate / Twist)"))
+        self.btn_w_mir.setText(_tr("tweak.btn_wrist_mirror_l2r", "🪞 Copy L -> R"))
+        self.btn_w_rst.setText(_tr("tweak.btn_wrist_reset", "Reset Wrists"))
+        self.btn_save_inline.setText(_tr("tweak.btn_save_anim", "💾 Export Tweaked .anim"))
+        self.btn_rst_all_inline.setText(_tr("tweak.btn_reset_all", "🔄 Reset All Tweaks"))
+
+        slider_tr_map = {
+            CH_HEAD_TURN: ("tweak.head_turn", "Head Turn L/R"),
+            CH_HEAD_NOD: ("tweak.head_nod", "Head Nod D/U"),
+            CH_HEAD_TILT: ("tweak.head_tilt", "Head Tilt L/R"),
+            CH_L_WRIST_DOWN_UP: ("tweak.l_wrist_du", "L Wrist Down-Up"),
+            CH_L_WRIST_IN_OUT: ("tweak.l_wrist_io", "L Wrist In-Out"),
+            CH_L_FOREARM_TWIST: ("tweak.l_forearm_tw", "L Forearm Twist"),
+            CH_R_WRIST_DOWN_UP: ("tweak.r_wrist_du", "R Wrist Down-Up"),
+            CH_R_WRIST_IN_OUT: ("tweak.r_wrist_io", "R Wrist In-Out"),
+            CH_R_FOREARM_TWIST: ("tweak.r_forearm_tw", "R Forearm Twist"),
+        }
+        for cid, (tk, fb) in slider_tr_map.items():
+            if cid in self._inline_tweak_row_labels:
+                self._inline_tweak_row_labels[cid].setText(_tr(tk, fb))
+
+        grp_tr_map = {
+            "ALL": ("channels.filter_all", "All(93)"),
+            "Root & Height": ("channels.filter_root", "Root(4)"),
+            "Torso & Head": ("channels.filter_torso", "Torso(15)"),
+            "Legs": ("channels.filter_legs", "Legs(16)"),
+            "Arms": ("channels.filter_arms", "Arms(18)"),
+            "Fingers": ("channels.filter_fingers", "Fingers(40)"),
+        }
+        for gk, (tk, fb) in grp_tr_map.items():
+            if gk in self.group_buttons:
+                self.group_buttons[gk].setText(_tr(tk, fb))
+
+        self.ch_table.setHorizontalHeaderLabels([
+            _tr("channels.col_ch", "CH"),
+            _tr("channels.col_group", "Group"),
+            _tr("channels.col_name", "Humanoid Channel Name"),
+            _tr("channels.col_status", "State"),
+            _tr("channels.col_value", "Value"),
+        ])
+
+        self.btn_play.setText(_tr("bottom.btn_play", "▶ Play"))
+        self.btn_pause.setText(_tr("bottom.btn_pause", "⏸ Pause"))
+        self.btn_stop.setText(_tr("bottom.btn_stop", "⏹ Stop"))
+        self.lbl_tl.setText(_tr("bottom.lbl_timeline", "⏱️ Timeline:"))
+        self.chk_loop.setText(_tr("bottom.chk_loop", "Loop"))
+        self.lbl_ht.setText(_tr("bottom.lbl_height", "📏 Avatar Menu Height:"))
+        self.btn_rst_h.setText(_tr("bottom.btn_reset_height", "Reset 50%"))
+
+        root_tr_map = {
+            CHANNEL_ROOT_PITCH: ("bottom.root_pitch", "CH90 Root Pitch"),
+            CHANNEL_ROOT_ROLL: ("bottom.root_roll", "CH91 Root Roll"),
+            CHANNEL_ROOT_YAW: ("bottom.root_yaw", "CH92 Root Yaw"),
+            CHANNEL_ROOT_HEIGHT: ("bottom.root_height", "CH93 Root Height"),
+        }
+        for cid, (tk, fb) in root_tr_map.items():
+            if cid in self.root_key_labels:
+                self.root_key_labels[cid].setText(_tr(tk, fb))
+
+        if self.all_category_infos and self.all_category_infos[0].is_all_bucket:
+            self.all_category_infos[0].category_name = _tr("col1.all_poses", "All Poses")
+        self._rebuild_category_cards_ui()
+        self._rebuild_pose_cards_ui()
+        self._refresh_channel_table(force=True)
+        self._update_db_idle_status_ui()
+        self._refresh_live_pose_stage(force=True)
 
     def _on_rest_fallback_toggle(self, checked: bool) -> None:
         self.engine.use_natural_rest_fallback = bool(checked)
@@ -6290,7 +6671,7 @@ class MinitoOSCPoseApp:
         self._refresh_root_telemetry()
 
 
-def render_uni_flat_ui_preview_png(
+def render_flat_ui_preview_png(
     output_path: str,
     pose_root: Optional[str] = None,
     is_dark: bool = True,
@@ -6298,13 +6679,13 @@ def render_uni_flat_ui_preview_png(
     height: int = 860,
 ) -> Optional[str]:
     """
-    Renders a pixel-accurate visual verification snapshot of the PyQt Flat "CHUNITHM Uni" UI
+    Renders a pixel-accurate visual verification snapshot of the PyQt Flat UI
     (showing the non-overlapping 3-column flat layout, 1:1 square covers, 3D VRM pose cards,
-    and the Head/Wrist Fine-Tuning controls in either Uni Dark or Uni Light palette).
+    and the Head/Wrist Fine-Tuning controls in either Dark or Light palette).
     """
     if not HAS_PIL:
         return None
-    p = UNI_DARK_PALETTE if is_dark else UNI_LIGHT_PALETTE
+    p = DARK_THEME_PALETTE if is_dark else LIGHT_THEME_PALETTE
     root_dir = pose_root or get_avaterpose_root_dir()
     cats = scan_avaterpose_categories_with_covers(root_dir)
     cov_eng = CoverThumbnailEngine(thumb_width=64, thumb_height=64)
@@ -6325,10 +6706,10 @@ def render_uni_flat_ui_preview_png(
     # 1. Top Nav Bar
     draw.rounded_rectangle((14, 12, width - 14, 60), radius=8, fill=c_panel, outline=c_border, width=1)
     draw.rounded_rectangle((26, 23, 148, 49), radius=4, fill=c_pink)
-    draw.text((36, 29), "UNI // OSCPOSE", fill=(255, 255, 255))
-    draw.text((162, 29), "CHUNITHM Uni Flat UI  |  PyQt Non-Overlapping Layout", fill=c_pri)
+    draw.text((36, 29), "MINITO // OSCPOSE", fill=(255, 255, 255))
+    draw.text((162, 29), "Minito_OSCPOSE Flat UI  |  PyQt Non-Overlapping Layout", fill=c_pri)
     draw.rounded_rectangle((width - 240, 22, width - 26, 50), radius=6, fill=c_card, outline=c_mint, width=1)
-    draw.text((width - 224, 29), "Theme: Uni Black / White", fill=c_mint)
+    draw.text((width - 224, 29), "Theme: Dark / Light", fill=c_mint)
 
     # 2. Stream Control Bar
     draw.rounded_rectangle((14, 68, width - 14, 118), radius=8, fill=c_panel, outline=c_border, width=1)
@@ -6491,7 +6872,7 @@ def main() -> None:
     if not HAS_QT:
         print(
             "PyQt (PyQt6 / PyQt5 / PySide6) is not installed in this environment.\n"
-            "To launch the Flat CHUNITHM Uni GUI on your PC, install PyQt6:\n"
+            "To launch the Flat PyQt GUI on your PC, install PyQt6:\n"
             "    pip install PyQt6 Pillow tqdm numpy\n"
             "Running headless engine & database verification..."
         )

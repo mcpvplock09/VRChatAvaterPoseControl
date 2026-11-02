@@ -9,9 +9,9 @@ Placement:
   - Can be imported and called directly by `minito_oscpose_sender.py` (and bundled together by PyInstaller).
   - Can also be launched as a standalone GUI or CLI batch tool (`python minito_pose_thumbnailer.py`).
 
-Key Fixes for Watertight High-Poly VRM Rendering (e.g. ミルフィ Milfy):
+Key Fixes for Watertight High-Poly VRM Rendering (e.g. Standard VRM):
   1. Zero Triangle Skipping (`tri_stride = 1`): Renders 100% of the VRM mesh's triangles — never skips
-     every N-th triangle, completely eliminating the "shattered/holes in mesh" (`模型很破碎`) artifact!
+     every N-th triangle, completely eliminating the shattered/holes-in-mesh artifact!
   2. True Per-Pixel 64-Bit Z-Buffer (`_rasterize_triangles_watertight_zbuffer`): Interpolates per-pixel depth
      `z = w0*z0 + w1*z1 + w2*z2` across every triangle with watertight half-space edge coverage so adjacent
      triangles never have cracks and interior cavities never poke through the face.
@@ -134,9 +134,72 @@ def get_application_base_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
+
+class _ThumbnailerI18n:
+    """Loads external language packs from `<base_dir>/lang/<lang_code>.json` with pure English fallbacks."""
+
+    def __init__(self) -> None:
+        self.lang_code: str = "zh_TW"
+        self.strings: Dict[str, str] = {}
+        self.reload()
+
+    def reload(self, lang_code: Optional[str] = None) -> None:
+        base_dir = get_application_base_dir()
+        if lang_code is None:
+            cfg_path = os.path.join(base_dir, "minito_oscpose_config.json")
+            if os.path.isfile(cfg_path):
+                try:
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        cfg = json.load(f)
+                    if isinstance(cfg, dict) and cfg.get("language"):
+                        lang_code = str(cfg["language"]).strip()
+                except Exception:
+                    pass
+        if lang_code:
+            self.lang_code = lang_code
+
+        search_dirs = [os.path.join(base_dir, "lang")]
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            search_dirs.append(os.path.join(meipass, "lang"))
+
+        loaded: Dict[str, str] = {}
+        for ldir in search_dirs:
+            cand = os.path.join(ldir, f"{self.lang_code}.json")
+            if os.path.isfile(cand):
+                try:
+                    with open(cand, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, dict):
+                        loaded = {str(k): str(v) for k, v in data.items()}
+                        break
+                except Exception:
+                    pass
+        self.strings = loaded
+
+    def set_language(self, lang_code: str) -> None:
+        self.reload(lang_code)
+
+    def tr(self, key: str, default_en: str, **kwargs: object) -> str:
+        tmpl = self.strings.get(key, default_en)
+        if kwargs:
+            try:
+                return tmpl.format(**kwargs)
+            except Exception:
+                return default_en.format(**kwargs) if kwargs else default_en
+        return tmpl
+
+
+GLOBAL_THUMB_I18N = _ThumbnailerI18n()
+
+
+def _tr(key: str, default_en: str, **kwargs: object) -> str:
+    return GLOBAL_THUMB_I18N.tr(key, default_en, **kwargs)
+
+
 def get_fbx_model_dir(base_dir: Optional[str] = None, create_if_missing: bool = True) -> str:
     """
-    Returns `<local_dir>/fbx` where the user places their `.vrm` base model (e.g., ミルフィ Milfy.vrm).
+    Returns `<local_dir>/fbx` where the user places their `.vrm` base model (e.g., avatar.vrm).
     Also checks PyInstaller `_MEIPASS/fbx` if bundled with `--add-data`.
     """
     root = os.path.abspath(base_dir) if base_dir else get_application_base_dir()
@@ -168,7 +231,7 @@ def discover_vrm_model_path(
       1. `preferred_path` if explicitly provided and exists.
       2. Saved `"vrm_model_path"` in `minito_oscpose_config.json` if valid (unless a user VRM was newly added to `fbx/`).
       3. Any user `.vrm` / `.glb` file in `fbx/` — prioritizing filenames containing
-         `milfy` or `ミルフィ`, and always preferring user-supplied `.vrm` files over `Milfy_Standard_Proxy.vrm`.
+         `milfy`, and always preferring user-supplied `.vrm` files over `Milfy_Standard_Proxy.vrm`.
       4. If no `.vrm` file exists in `fbx/` yet and `auto_create_proxy=True`, generates
          `fbx/Milfy_Standard_Proxy.vrm`.
     """
@@ -216,7 +279,7 @@ def discover_vrm_model_path(
     if user_candidates:
         for cand in user_candidates:
             bn = os.path.basename(cand).lower()
-            if "milfy" in bn or "ミルフィ" in bn:
+            if "milfy" in bn:
                 return cand
         return user_candidates[0]
 
@@ -443,7 +506,7 @@ def trs_to_mat4(
 def build_milfy_proxy_vrm_file(output_path: str) -> str:
     """
     Generates a standards-compliant binary `.vrm` (VRM 0.x / GLB 2.0) model inside `fbx/`
-    modeled after ミルフィ (Milfy)'s stylized anime proportions (~1.38m height, 52 Humanoid bones,
+    modeled after stylized anime proportions (~1.38m height, 52 Humanoid bones,
     smoothly multi-joint-weighted continuous tubular limbs, anime head/eyes/hair, and MToon colors).
     """
     bone_specs: List[Tuple[str, Optional[str], Tuple[float, float, float]]] = [
@@ -874,7 +937,7 @@ def build_milfy_proxy_vrm_file(output_path: str) -> str:
                 "exporterVersion": "Minito_OSCPOSE_1.0",
                 "specVersion": "0.0",
                 "meta": {
-                    "title": "Milfy (ミルフィ) Standard Pose Proxy",
+                    "title": "Standard Pose Proxy",
                     "author": "Minito_OSCPOSE",
                     "version": "1.0",
                 },
@@ -940,7 +1003,7 @@ class VRMPrimitive:
 class VRMModel:
     """
     Loads any VRM 0.x (`.vrm`), VRM 1.0 (`.vrm`), or glTF 2.0 Binary (`.glb`) avatar file
-    (such as ミルフィ Milfy exported from Unity/Blender), extracts its Humanoid bone map,
+    (exported from Unity or Blender), extracts its Humanoid bone map,
     node hierarchy, bind-pose world rotations, inverse bind matrices, MToon/PBR textures,
     and skinned mesh primitives.
     """
@@ -2013,7 +2076,7 @@ def _rasterize_triangles_watertight_zbuffer(
 
 class RealtimeVRMStageEngine:
     """
-    Watertight High-Clarity Real-Time 3D VRM Stage Renderer (`實時 3D 舞台高清晰度完整網格渲染引擎`):
+    Watertight High-Clarity Real-Time 3D VRM Stage Renderer:
       - Renders 100% of all VRM triangles (`zero skipped triangles` — eliminates mesh shattering/holes!).
       - Uses the full 64-bit per-pixel interpolated Z-buffer (`z = w0*z0 + w1*z1 + w2*z2`) and full-resolution
         VRM textures with per-pixel alpha cutout (`_MainTex` alpha respected for eyelashes, eyebrows, hair strands).
@@ -2022,14 +2085,14 @@ class RealtimeVRMStageEngine:
     """
 
     RESOLUTION_PRESETS: Dict[str, Tuple[int, int, int, str]] = {
-        "ultra_crisp": (360, 226, 200000, "💎 超清抗鋸齒 360×226 (SSAA 極致清晰)"),
-        "high": (360, 226, 200000, "💎 超清抗鋸齒 360×226 (SSAA 極致清晰)"),
-        "native": (280, 176, 200000, "🟢 高清原生 280×176 (1:1 推薦預設)"),
-        "medium": (280, 176, 200000, "🟢 高清原生 280×176 (1:1 推薦預設)"),
-        "low": (240, 152, 200000, "🔵 清晰流暢 240×152 (高速響應)"),
-        "balanced": (240, 152, 200000, "🔵 清晰流暢 240×152 (高速響應)"),
-        "ultra_low": (196, 124, 200000, "⚡ 輕量高速 196×124 (低負載)"),
-        "fast": (196, 124, 200000, "⚡ 輕量高速 196×124 (低負載)"),
+        "ultra_crisp": (360, 226, 200000, "1.25x Ultra SSAA (360x226)"),
+        "high": (360, 226, 200000, "1.25x Ultra SSAA (360x226)"),
+        "native": (280, 176, 200000, "1:1 Native Crisp (280x176)"),
+        "medium": (280, 176, 200000, "1:1 Native Crisp (280x176)"),
+        "low": (240, 152, 200000, "0.85x Balanced (240x152)"),
+        "balanced": (240, 152, 200000, "0.85x Balanced (240x152)"),
+        "ultra_low": (196, 124, 200000, "0.70x Fast (196x124)"),
+        "fast": (196, 124, 200000, "0.70x Fast (196x124)"),
     }
 
     def __init__(self, renderer: "VRMPoseThumbnailRenderer"):
@@ -2100,7 +2163,7 @@ class RealtimeVRMStageEngine:
 class VRMPoseThumbnailRenderer:
     """
     Renders anti-aliased RGBA rounded pose preview thumbnails using the loaded `.vrm`
-    model (e.g., ミルフィ Milfy) deformed by the `.anim`'s 93 Humanoid channels!
+    model deformed by the `.anim`'s 93 Humanoid channels!
     """
 
     def __init__(self, vrm_path: Optional[str] = None, lazy_load: bool = False):
@@ -2155,8 +2218,8 @@ class VRMPoseThumbnailRenderer:
         if self.vrm_model:
             n_tris = sum(len(p.indices) for p in self.vrm_model.primitives)
             n_bones = len(self.vrm_model.human_bones)
-            return f"{self.vrm_model.filename} ({self.vrm_model.title} · {n_bones} 骨骼 · {n_tris} 三角面)"
-        return "內建 Milfy 標準素體"
+            return _tr("thumb_win.model_summary_fmt", "{filename} ({title} · {bones} bones · {tris} tris)", filename=self.vrm_model.filename, title=self.vrm_model.title, bones=n_bones, tris=n_tris)
+        return _tr("thumb_win.builtin_proxy", "Built-in Standard Proxy Avatar")
 
     @staticmethod
     def _make_rounded_alpha_mask(width: int, height: int, radius: int) -> "Image.Image":
@@ -2214,7 +2277,7 @@ class VRMPoseThumbnailRenderer:
         scale = supersample_override if supersample_override is not None else (2 if max(width, height) <= 110 else 1)
         sw, sh = max(32, width * scale), max(32, height * scale)
 
-        # Flat Design Canvas (CHUNITHM "Uni" Obsidian Black #12151E or Pure White #F8FAFC)
+        # Flat Design Canvas (Obsidian Black #12151E or Pure White #F8FAFC)
         flat_bg = (18, 21, 30, 255) if is_dark else (248, 250, 252, 255)
         canvas = Image.new("RGBA", (sw, sh), flat_bg)
         draw = ImageDraw.Draw(canvas)
@@ -2380,7 +2443,7 @@ class VRMPoseThumbnailRenderer:
         span_y = max(bind_h * 0.55, float(max_pt[1] - min_pt[1]))
         fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
 
-        # Draw Flat CHUNITHM Uni floor shadow & Mint/Pink ring beneath the character
+        # Draw Flat floor shadow & Mint/Pink ring beneath the character
         floor_screen_y = min(sh - 8, int(sh * 0.5 - (min_pt[1] - center[1]) * fit_scale))
         shadow_rx = int(max(16, min(sw * 0.36, span_x * fit_scale * 0.44)))
         shadow_ry = max(5, int(shadow_rx * 0.20))
@@ -2515,7 +2578,7 @@ class TqdmProgressBridge:
     def __init__(
         self,
         total: int,
-        desc: str = "處理中",
+        desc: str = "Processing",
         unit: str = "anim",
         gui_callback: Optional[Callable[[TqdmProgressSnapshot], None]] = None,
     ):
@@ -3264,7 +3327,7 @@ def batch_generate_thumbnails_for_directory(
 
     total = len(anim_files)
     generated = 0
-    tqdm_bridge = TqdmProgressBridge(total=max(1, total), desc="生成 3D 姿勢縮圖", unit="anim", gui_callback=tqdm_cb)
+    tqdm_bridge = TqdmProgressBridge(total=max(1, total), desc="Generating 3D Pose Thumbnails", unit="anim", gui_callback=tqdm_cb)
     try:
         for idx, fpath in enumerate(anim_files, start=1):
             if stop_event is not None and stop_event.is_set():
@@ -3307,8 +3370,8 @@ def batch_generate_thumbnails_for_directory(
 
 class MinitoThumbnailerWindow:
     """
-    Flat PyQt Dialog (`CHUNITHM Uni` Black/White + Mint Green & Rose Pink Theme) for managing
-    the `fbx/*.vrm` base model (e.g. ミルフィ Milfy), previewing high-res VRM pose renders,
+    Flat PyQt Dialog (Dark/Light + Mint Green & Rose Pink Theme) for managing
+    the `fbx/*.vrm` base model, previewing high-res VRM pose renders,
     inspecting SQLite database stats, and running `tqdm`-tracked low-priority batch thumbnail generation!
     """
 
@@ -3336,15 +3399,15 @@ class MinitoThumbnailerWindow:
 
         effective_parent = parent if parent is not None else master
         self.dialog = QtWidgets.QDialog(effective_parent)
-        self.dialog.setWindowTitle("UNI // VRM 3D 動作縮圖產生器 & SQLite 資料庫管理")
+        self.dialog.setWindowTitle(_tr("thumb_win.window_title", "Minito_OSCPOSE // VRM 3D Thumbnail Generator & SQLite Database Manager"))
         self.dialog.resize(920, 560)
         self.dialog.setMinimumSize(780, 480)
-        self._apply_uni_flat_stylesheet()
+        self._apply_flat_stylesheet()
         self._build_qt_ui()
         self._render_sample_preview()
         self.dialog.show()
 
-    def _apply_uni_flat_stylesheet(self) -> None:
+    def _apply_flat_stylesheet(self) -> None:
         if not HAS_QT or self.dialog is None:
             return
         if self.is_dark:
@@ -3443,11 +3506,11 @@ class MinitoThumbnailerWindow:
         hdr_layout.setContentsMargins(16, 12, 16, 12)
         hdr_layout.setSpacing(4)
 
-        title_lbl = QtWidgets.QLabel("UNI // VRM 3D 動作縮圖產生器 · 支援 ミルフィ (Milfy) + SQLite WAL 資料庫")
+        title_lbl = QtWidgets.QLabel(_tr("thumb_win.header_title", "Minito_OSCPOSE // VRM 3D Pose Thumbnailer · SQLite WAL Database"))
         title_lbl.setStyleSheet("font-size: 15px; font-weight: bold;")
         hdr_layout.addWidget(title_lbl)
 
-        self.vrm_status_lbl = QtWidgets.QLabel("📦 目前 VRM 模型: 載入中...")
+        self.vrm_status_lbl = QtWidgets.QLabel(_tr("thumb_win.vrm_status_fmt", "📦 Active VRM Model: {summary}", summary="..."))
         self.vrm_status_lbl.setObjectName("MutedLabel")
         hdr_layout.addWidget(self.vrm_status_lbl)
 
@@ -3468,33 +3531,33 @@ class MinitoThumbnailerWindow:
         left_layout.setContentsMargins(16, 14, 16, 14)
         left_layout.setSpacing(10)
 
-        sec1 = QtWidgets.QLabel("01 // VRM 基準素體設定 (自動掃描 fbx/ 目錄)")
+        sec1 = QtWidgets.QLabel(_tr("thumb_win.sec1_title", "01 // Base VRM Avatar Setup (Auto-scans fbx/ directory)"))
         sec1.setStyleSheet("font-weight: bold; font-size: 14px;")
         left_layout.addWidget(sec1)
 
         btn_row = QtWidgets.QHBoxLayout()
         btn_row.setSpacing(8)
-        btn_open_fbx = QtWidgets.QPushButton("📂 開啟 fbx 資料夾")
+        btn_open_fbx = QtWidgets.QPushButton(_tr("thumb_win.btn_open_fbx", "📂 Open fbx/ Folder"))
         btn_open_fbx.clicked.connect(self._open_fbx_folder)
-        btn_choose_vrm = QtWidgets.QPushButton("💃 選擇 .vrm 模型檔...")
+        btn_choose_vrm = QtWidgets.QPushButton(_tr("thumb_win.btn_choose_vrm", "💃 Select .vrm File..."))
         btn_choose_vrm.setObjectName("BtnPink")
         btn_choose_vrm.clicked.connect(self._choose_vrm_file)
-        btn_rescan = QtWidgets.QPushButton("🔄 重新掃描 fbx/")
+        btn_rescan = QtWidgets.QPushButton(_tr("thumb_win.btn_rescan_fbx", "🔄 Rescan fbx/"))
         btn_rescan.clicked.connect(self._rescan_fbx_vrm)
         btn_row.addWidget(btn_open_fbx)
         btn_row.addWidget(btn_choose_vrm)
         btn_row.addWidget(btn_rescan)
         left_layout.addLayout(btn_row)
 
-        sec2 = QtWidgets.QLabel("02 // 低優先度分批建立縮圖 & 寫入 SQLite 數據庫")
+        sec2 = QtWidgets.QLabel(_tr("thumb_win.sec2_title", "02 // Low-Priority Batch Thumbnail Generation & SQLite Cache"))
         sec2.setStyleSheet("font-weight: bold; font-size: 14px;")
         left_layout.addWidget(sec2)
 
-        self.chk_low_prio = QtWidgets.QCheckBox("🐢 低優先度分批生成 (優先保護 OSC 45Hz 串流與主視窗流暢度)")
+        self.chk_low_prio = QtWidgets.QCheckBox(_tr("thumb_win.chk_low_prio", "🐢 Low-Priority Batch Mode (Protects 45Hz OSC stream & UI smoothness)"))
         self.chk_low_prio.setChecked(True)
         left_layout.addWidget(self.chk_low_prio)
 
-        self.chk_sidecar = QtWidgets.QCheckBox("同時在每個 .anim 旁輸出 <動作名>.preview.png (340×256)")
+        self.chk_sidecar = QtWidgets.QCheckBox(_tr("thumb_win.chk_sidecar", "Also export <pose>.preview.png (340x256) next to each .anim file"))
         self.chk_sidecar.setChecked(False)
         left_layout.addWidget(self.chk_sidecar)
 
@@ -3503,7 +3566,7 @@ class MinitoThumbnailerWindow:
         self.progress_bar.setValue(0)
         left_layout.addWidget(self.progress_bar)
 
-        self.progress_lbl = QtWidgets.QLabel("📊 tqdm 進度條就緒：點擊下方按鈕即可在背景分批產生 3D 姿勢縮圖。")
+        self.progress_lbl = QtWidgets.QLabel(_tr("thumb_win.progress_ready", "📊 tqdm Progress Ready: Click Start below to batch-render 3D thumbnails in background."))
         self.progress_lbl.setWordWrap(True)
         self.progress_lbl.setObjectName("MutedLabel")
         left_layout.addWidget(self.progress_lbl)
@@ -3512,10 +3575,10 @@ class MinitoThumbnailerWindow:
 
         act_row = QtWidgets.QHBoxLayout()
         act_row.setSpacing(8)
-        self.btn_start = QtWidgets.QPushButton("⚡ 背景批次建立／更新全部縮圖")
+        self.btn_start = QtWidgets.QPushButton(_tr("thumb_win.btn_start", "⚡ Batch Generate / Update All Thumbnails"))
         self.btn_start.setObjectName("BtnMint")
         self.btn_start.clicked.connect(self._run_batch_generation)
-        self.btn_stop = QtWidgets.QPushButton("⏹ 停止")
+        self.btn_stop = QtWidgets.QPushButton(_tr("thumb_win.btn_stop", "⏹ Stop"))
         self.btn_stop.clicked.connect(self._stop_batch_generation)
         act_row.addWidget(self.btn_start, 1)
         act_row.addWidget(self.btn_stop, 0)
@@ -3531,11 +3594,11 @@ class MinitoThumbnailerWindow:
         right_layout.setContentsMargins(14, 14, 14, 14)
         right_layout.setSpacing(8)
 
-        prv_title = QtWidgets.QLabel("3D VRM 姿勢大圖預覽 (340×256)")
+        prv_title = QtWidgets.QLabel(_tr("thumb_win.preview_title", "3D VRM Pose Large Preview (340x256)"))
         prv_title.setStyleSheet("font-weight: bold;")
         right_layout.addWidget(prv_title)
 
-        self.preview_lbl = QtWidgets.QLabel("⏳ 正在渲染 3D 預覽…")
+        self.preview_lbl = QtWidgets.QLabel(_tr("stage.loading_text", "⏳ Rendering 3D VRM Stage…"))
         align_center = (
             QtCore.Qt.AlignmentFlag.AlignCenter
             if hasattr(QtCore.Qt, "AlignmentFlag")
@@ -3553,15 +3616,15 @@ class MinitoThumbnailerWindow:
         st = GLOBAL_POSE_DB.get_stats(self.pose_root)
         return (
             f"🗄️ SQLite DB ({os.path.basename(str(st['db_path']))}): "
-            f"{st['animations']} 動作 · {st['pose_thumbnails']} 縮圖 · "
-            f"{st['cover_thumbnails']} 分類封面 ({float(st['size_kb']):.1f} KB)"
+            f"{st['animations']} poses · {st['pose_thumbnails']} thumbs · "
+            f"{st['cover_thumbnails']} covers ({float(st['size_kb']):.1f} KB)"
         )
 
     def _render_sample_preview(self) -> None:
         if not HAS_QT or not HAS_PIL:
             return
         summary = GLOBAL_POSE_THUMB_SERVICE.renderer.get_model_summary()
-        self.vrm_status_lbl.setText(f"📦 目前 VRM 模型: {summary}")
+        self.vrm_status_lbl.setText(_tr("thumb_win.vrm_status_fmt", "📦 Active VRM Model: {summary}", summary=summary))
         sample_ch = {
             1: 0.05, 5: 0.10, 14: -0.18, 15: 0.12,
             16: 0.55, 19: 1.0, 24: 0.55, 27: 1.0,
@@ -3595,7 +3658,7 @@ class MinitoThumbnailerWindow:
         fbx_dir = get_fbx_model_dir(create_if_missing=True)
         picked, _ = QtWidgets.QFileDialog.getOpenFileName(
             self.dialog,
-            "選擇 VRM 基準模型 (例如 ミルフィ Milfy.vrm)",
+            _tr("thumb_win.btn_choose_vrm", "Select VRM Base Model (.vrm / .glb)"),
             fbx_dir,
             "VRM / glTF Binary Models (*.vrm *.glb);;All Files (*.*)",
         )
@@ -3612,7 +3675,7 @@ class MinitoThumbnailerWindow:
     def _stop_batch_generation(self) -> None:
         self._batch_stop_event.set()
         if HAS_QT:
-            self.progress_lbl.setText("⏹ 已要求停止背景縮圖生成（已生成的縮圖已保存至 SQLite DB）。")
+            self.progress_lbl.setText(_tr("thumb_win.status_stopped", "⏹ Background thumbnail generation stopped."))
 
     def _run_batch_generation(self) -> None:
         if self._batch_running:
@@ -3628,7 +3691,7 @@ class MinitoThumbnailerWindow:
         self._batch_running = True
         self._batch_stop_event.clear()
         self.progress_bar.setValue(0)
-        self.progress_lbl.setText("⏳ 正在背景執行緒分批生成 3D VRM 縮圖...")
+        self.progress_lbl.setText(_tr("thumb_win.status_running", "⏳ Generating 3D VRM thumbnails in background worker..."))
 
         export_sidecar = bool(self.chk_sidecar.isChecked())
         low_prio = bool(self.chk_low_prio.isChecked())
@@ -3657,7 +3720,7 @@ class MinitoThumbnailerWindow:
             return
         self.progress_bar.setValue(100)
         self.db_status_lbl.setText(self._format_db_status())
-        self.progress_lbl.setText("✅ 已完成全部 3D VRM 姿勢縮圖並寫入 SQLite 數據庫！")
+        self.progress_lbl.setText(_tr("thumb_win.status_done", "✅ All 3D VRM pose thumbnails generated and stored in SQLite database!"))
         if self.on_thumbnails_updated:
             self.on_thumbnails_updated()
 
