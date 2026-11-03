@@ -431,18 +431,24 @@ def _decompose_root_quat_to_yxz_deg(x: float, y: float, z: float, w: float) -> T
     if w < 0.0:
         x, y, z, w = -x, -y, -z, -w
 
-    sin_p = 2.0 * (w * x - y * z)
+    sin_p = max(-1.0, min(1.0, 2.0 * (w * x - y * z)))
 
     if abs(sin_p) < 0.9999:
-        pitch_x = math.asin(max(-1.0, min(1.0, sin_p)))
-        yaw_y = math.atan2(2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y))
-        roll_z = math.atan2(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z))
+        pitch_deg = math.degrees(math.asin(sin_p))
+        yaw_deg = math.degrees(math.atan2(2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y)))
+        roll_deg = math.degrees(math.atan2(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z)))
+        # Canonicalize to the anatomical branch where |roll_deg| <= 90 deg and pitch_deg spans [-180, +180]
+        # so prone/supine poses past +-90 deg never flip roll and yaw by +-180 deg!
+        if abs(roll_deg) > 90.0 and (abs(yaw_deg) > 120.0 or abs(pitch_deg) > 35.0):
+            pitch_deg = (180.0 - pitch_deg) if pitch_deg >= 0.0 else (-180.0 - pitch_deg)
+            yaw_deg = ((yaw_deg + 360.0) % 360.0) - 180.0
+            roll_deg = ((roll_deg + 360.0) % 360.0) - 180.0
     else:
-        pitch_x = math.copysign(math.pi / 2.0, sin_p)
-        roll_z = 0.0
-        yaw_y = math.atan2(2.0 * (w * y - x * z), 1.0 - 2.0 * (y * y + z * z))
+        pitch_deg = math.copysign(90.0, sin_p)
+        roll_deg = 0.0
+        yaw_deg = math.degrees(math.atan2(2.0 * (w * y - x * z), 1.0 - 2.0 * (y * y + z * z)))
 
-    return (math.degrees(pitch_x), math.degrees(yaw_y), math.degrees(roll_z))
+    return (pitch_deg, yaw_deg, roll_deg)
 
 
 def _norm_root_height_offset(root_t_y: float) -> float:
@@ -465,11 +471,14 @@ def _inject_root_quat_and_height_curves(
             keyframes=kfs_y,
         )
 
-    if all(k in raw_root_curves and raw_root_curves[k] for k in ("RootQ.x", "RootQ.y", "RootQ.z", "RootQ.w")):
-        cx = AnimCurve(channel_id=0, attribute="RootQ.x", keyframes=raw_root_curves["RootQ.x"])
-        cy = AnimCurve(channel_id=0, attribute="RootQ.y", keyframes=raw_root_curves["RootQ.y"])
-        cz = AnimCurve(channel_id=0, attribute="RootQ.z", keyframes=raw_root_curves["RootQ.z"])
-        cw = AnimCurve(channel_id=0, attribute="RootQ.w", keyframes=raw_root_curves["RootQ.w"])
+    if any(k in raw_root_curves and raw_root_curves[k] for k in ("RootQ.x", "RootQ.y", "RootQ.z", "RootQ.w")):
+        zero_kf = [Keyframe(time=0.0, value=0.0)]
+        one_kf = [Keyframe(time=0.0, value=1.0)]
+        cx = AnimCurve(channel_id=0, attribute="RootQ.x", keyframes=raw_root_curves.get("RootQ.x") or zero_kf)
+        cy = AnimCurve(channel_id=0, attribute="RootQ.y", keyframes=raw_root_curves.get("RootQ.y") or zero_kf)
+        cz = AnimCurve(channel_id=0, attribute="RootQ.z", keyframes=raw_root_curves.get("RootQ.z") or zero_kf)
+        has_explicit_w = bool(raw_root_curves.get("RootQ.w"))
+        cw = AnimCurve(channel_id=0, attribute="RootQ.w", keyframes=raw_root_curves.get("RootQ.w") or one_kf)
 
         all_times = sorted(
             {
@@ -489,7 +498,7 @@ def _inject_root_quat_and_height_curves(
             qx = cx.evaluate(t_val)
             qy = cy.evaluate(t_val)
             qz = cz.evaluate(t_val)
-            qw = cw.evaluate(t_val)
+            qw = cw.evaluate(t_val) if has_explicit_w else math.sqrt(max(0.0, 1.0 - (qx * qx + qy * qy + qz * qz)))
             pitch_deg, yaw_deg, roll_deg = _decompose_root_quat_to_yxz_deg(qx, qy, qz, qw)
             pitch_kfs.append(Keyframe(time=t_val, value=max(-1.0, min(1.0, pitch_deg / 180.0))))
             roll_kfs.append(Keyframe(time=t_val, value=max(-1.0, min(1.0, roll_deg / 180.0))))
@@ -533,11 +542,11 @@ def _wrap_deg(angle: float) -> float:
 
 
 BONE_TRANSFORM_TO_UNITY_MUSCLE: List[Tuple[re.Pattern, Dict[str, Tuple[int, float]]]] = [
-    (re.compile(r"^(j_bip_c_)?upper_?chest$"), {"x": (6, 25.0), "z": (7, 25.0), "y": (8, 25.0)}),
-    (re.compile(r"^(j_bip_c_)?chest$|^spine2$|^spine_02$"), {"x": (3, 35.0), "z": (4, 35.0), "y": (5, 35.0)}),
-    (re.compile(r"^(j_bip_c_)?spine$|^spine1$|^spine_01$"), {"x": (0, 35.0), "z": (1, 35.0), "y": (2, 35.0)}),
-    (re.compile(r"^(j_bip_c_)?neck$"), {"x": (9, 35.0), "z": (10, 35.0), "y": (11, 35.0)}),
-    (re.compile(r"^(j_bip_c_)?head$"), {"x": (12, 40.0), "z": (13, 40.0), "y": (14, 45.0)}),
+    (re.compile(r"^(j_bip_c_)?upper_?chest$"), {"x": (6, -20.0), "z": (7, -20.0), "y": (8, 20.0)}),
+    (re.compile(r"^(j_bip_c_)?chest$|^spine2$|^spine_02$"), {"x": (3, -40.0), "z": (4, -40.0), "y": (5, 40.0)}),
+    (re.compile(r"^(j_bip_c_)?spine$|^spine1$|^spine_01$"), {"x": (0, -40.0), "z": (1, -40.0), "y": (2, 40.0)}),
+    (re.compile(r"^(j_bip_c_)?neck$"), {"x": (9, -35.0), "z": (10, -35.0), "y": (11, 35.0)}),
+    (re.compile(r"^(j_bip_c_)?head$"), {"x": (12, -40.0), "z": (13, -40.0), "y": (14, 45.0)}),
 
     (re.compile(r"^(j_bip_l_)?(upper_?leg|thigh)[._]?l?$|^[l][._](upper_?leg|thigh)$"), {"x": (21, 70.0), "z": (22, 50.0), "y": (23, 50.0)}),
     (re.compile(r"^(j_bip_l_)?(lower_?leg|calf|shin|knee)[._]?l?$|^[l][._](lower_?leg|calf|shin|knee)$"), {"x": (24, 80.0), "y": (25, 45.0)}),
@@ -800,6 +809,28 @@ def _parse_muscle_clip_baked_data(
         6: "RootQ.w",
     }
 
+    # Detect whether this baked clip uses Unity's full 130-attribute HumanPose binding table
+    # (0..6 = RootT/Q, 7..34 = 4 IK Goals LeftFoot/RightFoot/LeftHand/RightHand T+Q, 35..129 = 95 Muscles)
+    # vs compact 102-attribute binding table (0..6 = RootT/Q, 7..101 = 95 Muscles).
+    anim_attr_ids = [
+        attr_id for (type_id, custom_type, attr_id, is_pptr) in raw_bindings
+        if type_id == 95 and custom_type == 8 and is_pptr == 0 and attr_id >= 7
+    ]
+    min_muscle_attr = min(anim_attr_ids) if anim_attr_ids else 35
+    max_muscle_attr = max(anim_attr_ids) if anim_attr_ids else 129
+    has_ik_goal_block = set(range(7, 35)).issubset(set(anim_attr_ids))
+    # In real Unity AnimationClips (typeID 95, customType 8), Humanoid muscles ALWAYS start at attribute 35 (35..129).
+    # Only synthetic compact test clips (with <28 bindings starting at 7 and no full 7..34 IK block and max<=101) use base 7.
+    is_legacy_compact_table = (
+        min_muscle_attr < 35
+        and max_muscle_attr <= 101
+        and len(anim_attr_ids) < 28
+        and not has_ik_goal_block
+    )
+    use_130_ik_table = not is_legacy_compact_table
+    muscle_attr_base = 35 if use_130_ik_table else 7
+    muscle_attr_max = 129 if use_130_ik_table else 101
+
     for type_id, custom_type, attr_id, is_pptr in raw_bindings:
         if is_pptr != 0:
             continue
@@ -809,8 +840,8 @@ def _parse_muscle_clip_baked_data(
         elif type_id == 95 and custom_type == 8:
             if attr_id in root_attr_map:
                 binding_targets.append(root_attr_map[attr_id])
-            elif 7 <= attr_id <= 101:
-                u_idx = attr_id - 7
+            elif muscle_attr_base <= attr_id <= muscle_attr_max:
+                u_idx = attr_id - muscle_attr_base
                 binding_targets.append(UNITY_IDX_TO_CHANNEL.get(u_idx))
             else:
                 binding_targets.append(None)
@@ -857,7 +888,9 @@ def _parse_muscle_clip_baked_data(
     total_curves = streamed_curve_count + dense_curve_count + len(constant_data)
     if not binding_targets and total_curves > 0:
         root_slots: List[Optional[object]] = [None, "RootT.y", None, "RootQ.x", "RootQ.y", "RootQ.z", "RootQ.w"]
-        if total_curves >= 102:
+        if total_curves >= 130:
+            binding_targets = root_slots + ([None] * 28) + [UNITY_IDX_TO_CHANNEL.get(i) for i in range(95)] + [None] * max(0, total_curves - 130)
+        elif total_curves >= 102:
             binding_targets = root_slots + [UNITY_IDX_TO_CHANNEL.get(i) for i in range(95)] + [None] * max(0, total_curves - 102)
         elif total_curves >= 95:
             binding_targets = [UNITY_IDX_TO_CHANNEL.get(i) for i in range(95)]
@@ -922,6 +955,7 @@ def _parse_muscle_clip_baked_data(
                 if count > 500 or idx + (count * 5) > n_words:
                     break
                 is_valid_time = (not math.isnan(frame_time)) and (frame_time <= 10000.0)
+                is_preroll_sentinel = (frame_time < -1000.0)
                 t_clamped = 0.0 if frame_time < 0.0 else frame_time
                 for _ in range(count):
                     c_index = words[idx]
@@ -936,15 +970,21 @@ def _parse_muscle_clip_baked_data(
                                     attribute=MUSCLE_TABLE[target - 1].human_name,
                                     keyframes=[],
                                 )
-                            curves_out[target].keyframes.append(
-                                Keyframe(time=t_clamped, value=val, in_slope=0.0, out_slope=0.0)
-                            )
+                            kf_list = curves_out[target].keyframes
+                            new_kf = Keyframe(time=t_clamped, value=val, in_slope=0.0, out_slope=0.0)
+                            if not is_preroll_sentinel and t_clamped == 0.0 and len(kf_list) == 1 and kf_list[0].time == 0.0:
+                                kf_list[0] = new_kf
+                            else:
+                                kf_list.append(new_kf)
                             if t_clamped > max_time:
                                 max_time = t_clamped
                         elif isinstance(target, str) and not math.isnan(val) and abs(val) <= 10.0:
-                            raw_root_curves.setdefault(target, []).append(
-                                Keyframe(time=t_clamped, value=val, in_slope=0.0, out_slope=0.0)
-                            )
+                            r_list = raw_root_curves.setdefault(target, [])
+                            new_rkf = Keyframe(time=t_clamped, value=val, in_slope=0.0, out_slope=0.0)
+                            if not is_preroll_sentinel and t_clamped == 0.0 and len(r_list) == 1 and r_list[0].time == 0.0:
+                                r_list[0] = new_rkf
+                            else:
+                                r_list.append(new_rkf)
 
     startx_block_m = re.search(r"m_StartX:\s*\n\s*t:\s*\{([^}]+)\}\s*\n\s*q:\s*\{([^}]+)\}", muscle_section, re.DOTALL)
     if startx_block_m:
@@ -1574,8 +1614,7 @@ def get_avaterpose_root_dir(custom_dir: Optional[str] = None) -> str:
     alt_path = os.path.join(base_dir, "AvatarPose")
 
     if os.path.isdir(primary_path):
-        if not _has_any_anim_files(primary_path):
-            _create_sample_avaterpose_library(primary_path)
+        _create_sample_avaterpose_library(primary_path)
         return primary_path
     if os.path.isdir(alt_path):
         if not _has_any_anim_files(alt_path):
@@ -1628,9 +1667,10 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "Right Lower Leg Stretch": 1.00,
                 "Left Arm Down-Up": -0.50,
                 "Left Forearm Stretch": 0.85,
-                "Right Arm Down-Up": 0.35,
-                "Right Arm Front-Back": 0.40,
-                "Right Forearm Stretch": -0.45,
+                "Right Arm Down-Up": -0.15,
+                "Right Arm Front-Back": 0.55,
+                "Right Arm Twist In-Out": 0.65,
+                "Right Forearm Stretch": -0.60,
                 "RightHand.Thumb.1 Stretched": -0.5,
                 "RightHand.Thumb.2 Stretched": -0.6,
                 "RightHand.Index.1 Stretched": 0.7,
@@ -1677,10 +1717,10 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "RootQ.w": 1.0,
                 "Spine Front-Back": -0.10,
                 "Chest Front-Back": 0.08,
-                "Left Upper Leg Front-Back": 0.95,
+                "Left Upper Leg Front-Back": -0.75,
                 "Left Upper Leg In-Out": 0.10,
                 "Left Lower Leg Stretch": -0.35,
-                "Right Upper Leg Front-Back": 0.95,
+                "Right Upper Leg Front-Back": -0.75,
                 "Right Upper Leg In-Out": 0.10,
                 "Right Lower Leg Stretch": -0.35,
                 "Left Arm Down-Up": -0.45,
@@ -1696,20 +1736,22 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "RootQ.y": 0.0,
                 "RootQ.z": 0.0,
                 "RootQ.w": 0.73728,
-                "Spine Front-Back": -0.45,
-                "Chest Front-Back": -0.40,
-                "Neck Nod Down-Up": -0.35,
-                "Head Nod Down-Up": -0.25,
-                "Left Upper Leg Front-Back": 0.45,
-                "Left Lower Leg Stretch": -0.25,
-                "Right Upper Leg Front-Back": 0.50,
-                "Right Lower Leg Stretch": 0.40,
-                "Left Arm Down-Up": 0.45,
-                "Left Arm Front-Back": 0.60,
-                "Left Forearm Stretch": -0.75,
-                "Right Arm Down-Up": 0.45,
-                "Right Arm Front-Back": 0.60,
-                "Right Forearm Stretch": -0.75,
+                "Spine Front-Back": 0.45,
+                "Chest Front-Back": 0.40,
+                "Neck Nod Down-Up": 0.35,
+                "Head Nod Down-Up": 0.25,
+                "Left Upper Leg Front-Back": 0.52,
+                "Left Lower Leg Stretch": -0.20,
+                "Right Upper Leg Front-Back": 0.55,
+                "Right Lower Leg Stretch": 0.35,
+                "Left Arm Down-Up": -0.25,
+                "Left Arm Front-Back": 0.65,
+                "Left Arm Twist In-Out": 0.55,
+                "Left Forearm Stretch": -0.70,
+                "Right Arm Down-Up": -0.25,
+                "Right Arm Front-Back": 0.65,
+                "Right Arm Twist In-Out": 0.55,
+                "Right Forearm Stretch": -0.70,
             },
             "Supine_Sleep.anim": {
                 "RootT.y": 0.15,
@@ -1765,7 +1807,16 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                     "    classID: 95",
                     "    script: {fileID: 0}",
                 ])
-            if not os.path.isfile(fpath):
+            need_write = not os.path.isfile(fpath)
+            if not need_write and filename in ("Prone_Cute_Kick.anim", "Cute_Peace_Pose.anim"):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as rf:
+                        cur_txt = rf.read()
+                        if "Arm Twist In-Out" not in cur_txt or "value: -0.45" in cur_txt:
+                            need_write = True
+                except OSError:
+                    pass
+            if need_write:
                 with open(fpath, "w", encoding="utf-8") as f:
                     f.write("\n".join(lines) + "\n")
 
@@ -1910,7 +1961,7 @@ def filter_categories_by_query(
 # ==============================================================================
 
 CACHE_DIR_NAME = ".minito_cache"
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 5
 
 
 class MinitoCacheManager:
@@ -2270,6 +2321,11 @@ class MinitoCacheManager:
                     for idx, fp in enumerate(thumb_Queue, start=1):
                         if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
                             return
+                        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                            while (time.monotonic() - getattr(pose_thumb, "GLOBAL_STAGE_LAST_ACTIVE_TS", 0.0)) < 0.35:
+                                if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
+                                    return
+                                time.sleep(0.08)
                         fname = os.path.basename(fp)
                         try:
                             parsed_anim = self.load_or_parse_anim(fp, pose_root=pose_root)
@@ -3133,7 +3189,7 @@ def build_flat_stylesheet(p: FlatThemePalette) -> str:
             font-weight: bold;
             font-size: 11px;
         }}
-        QLineEdit, QSpinBox {{
+        QLineEdit, QSpinBox, QDoubleSpinBox {{
             background-color: {p.input_bg};
             color: {p.text_primary};
             border: 1px solid {p.border};
@@ -3142,8 +3198,68 @@ def build_flat_stylesheet(p: FlatThemePalette) -> str:
             selection-background-color: {p.accent_pink};
             selection-color: #FFFFFF;
         }}
-        QLineEdit:focus, QSpinBox:focus {{
+        QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
             border: 1px solid {p.accent_green};
+        }}
+        QSpinBox::up-button, QSpinBox::down-button,
+        QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+            width: 0px;
+            height: 0px;
+            border: none;
+            background: transparent;
+        }}
+        QSpinBox::up-arrow, QSpinBox::down-arrow,
+        QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {{
+            width: 0px;
+            height: 0px;
+            image: none;
+            border: none;
+        }}
+        QComboBox {{
+            background-color: {p.input_bg};
+            color: {p.text_primary};
+            border: 1px solid {p.border};
+            border-radius: 5px;
+            padding: 4px 10px;
+            font-weight: bold;
+            font-size: 12px;
+            selection-background-color: {p.accent_green_soft};
+            selection-color: {p.accent_green};
+        }}
+        QComboBox:hover, QComboBox:focus, QComboBox:on {{
+            background-color: {p.card_hover_bg};
+            color: {p.text_primary};
+            border: 1px solid {p.accent_green};
+        }}
+        QComboBox::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: top right;
+            width: 20px;
+            border-left: 1px solid {p.border};
+            background-color: {p.card_bg};
+            border-top-right-radius: 5px;
+            border-bottom-right-radius: 5px;
+        }}
+        QComboBox QAbstractItemView {{
+            background-color: {p.card_bg};
+            color: {p.text_primary};
+            border: 1px solid {p.accent_green};
+            border-radius: 4px;
+            padding: 2px;
+            outline: 0;
+            selection-background-color: {p.accent_green_soft};
+            selection-color: {p.accent_green};
+        }}
+        QComboBox QAbstractItemView::item {{
+            background-color: {p.card_bg};
+            color: {p.text_primary};
+            padding: 5px 10px;
+            min-height: 22px;
+        }}
+        QComboBox QAbstractItemView::item:selected,
+        QComboBox QAbstractItemView::item:hover {{
+            background-color: {p.accent_green_soft};
+            color: {p.accent_green};
         }}
         QPushButton {{
             background-color: {p.card_bg};
@@ -3752,8 +3868,7 @@ class _AsyncStageRenderWorker:
                         }
                 except Exception:
                     pass
-                # Brief yield so Python GIL stays completely free for UI events
-                time.sleep(0.001)
+                # Zero sleep here so Windows 15.6ms timer ticks never cap the 3D Stage at 5-15 FPS!
 
 
 
@@ -4453,7 +4568,8 @@ if HAS_QT:
                     height=210,
                     is_dark=self.app.is_dark_mode,
                     corner_radius=8,
-                    max_triangles=6000,
+                    supersample_override=1,
+                    yield_sleep=False,
                 )
                 pix = pose_thumb.pil_to_qpixmap(pil_im)
                 if pix is not None:
@@ -4587,7 +4703,7 @@ class MinitoOSCPoseApp:
 
         self._ui_timer = QtCore.QTimer(self.win)
         self._ui_timer.timeout.connect(self._on_ui_timer_tick)
-        self._ui_timer.start(25)
+        self._ui_timer.start(16)
 
     def toggle_theme(self) -> None:
         self.is_dark_mode = not self.is_dark_mode
@@ -4612,11 +4728,69 @@ class MinitoOSCPoseApp:
         if code and str(code) != GLOBAL_I18N.lang_code:
             self.set_language(str(code))
 
+    def _style_combobox_for_theme(self, combo: "QtWidgets.QComboBox", p: FlatThemePalette) -> None:
+        if not HAS_QT or combo is None:
+            return
+        popup_qss = f"""
+            QAbstractItemView, QListView {{
+                background-color: {p.card_bg};
+                color: {p.text_primary};
+                border: 1px solid {p.accent_green};
+                selection-background-color: {p.accent_green_soft};
+                selection-color: {p.accent_green};
+                outline: 0;
+            }}
+            QAbstractItemView::item, QListView::item {{
+                background-color: {p.card_bg};
+                color: {p.text_primary};
+                padding: 5px 10px;
+                min-height: 22px;
+            }}
+            QAbstractItemView::item:selected, QAbstractItemView::item:hover,
+            QListView::item:selected, QListView::item:hover {{
+                background-color: {p.accent_green_soft};
+                color: {p.accent_green};
+            }}
+        """
+        try:
+            view = combo.view() if hasattr(combo, "view") else None
+            if view is not None:
+                if hasattr(view, "setStyleSheet"):
+                    view.setStyleSheet(popup_qss)
+                if hasattr(view, "window") and view.window() is not None and hasattr(view.window(), "setStyleSheet"):
+                    view.window().setStyleSheet(popup_qss)
+                if hasattr(QtGui, "QPalette") and hasattr(QtGui, "QColor") and hasattr(view, "setPalette"):
+                    pal = view.palette() if hasattr(view, "palette") else QtGui.QPalette()
+                    role_cls = getattr(QtGui.QPalette, "ColorRole", QtGui.QPalette)
+                    for r_name, col_hex in (
+                        ("Base", p.card_bg),
+                        ("Window", p.card_bg),
+                        ("Button", p.input_bg),
+                        ("Text", p.text_primary),
+                        ("WindowText", p.text_primary),
+                        ("ButtonText", p.text_primary),
+                        ("Highlight", p.accent_green_soft),
+                        ("HighlightedText", p.accent_green),
+                    ):
+                        r_val = getattr(role_cls, r_name, None)
+                        if r_val is not None:
+                            pal.setColor(r_val, QtGui.QColor(col_hex))
+                    view.setPalette(pal)
+                    if hasattr(combo, "setPalette"):
+                        combo.setPalette(pal)
+        except Exception:
+            pass
+        _repolish_widget(combo)
+
     def _apply_theme_palette(self) -> None:
         if not HAS_QT or self.win is None:
             return
         p = self.palette
         self.win.setStyleSheet(build_flat_stylesheet(p))
+        for combo_attr in ("lang_combo", "rt_res_combo"):
+            combo_w = getattr(self, combo_attr, None)
+            if combo_w is not None:
+                self._style_combobox_for_theme(combo_w, p)
         theme_txt = _tr("nav.theme_dark", "🌙 Theme: Dark") if p.is_dark else _tr("nav.theme_light", "☀️ Theme: Light")
         self.btn_theme.setText(theme_txt)
         if hasattr(self, "inline_gimbal"):
@@ -4665,10 +4839,18 @@ class MinitoOSCPoseApp:
         self.lbl_port.setObjectName("SecondaryText")
         nav_row.addWidget(self.lbl_port, 0)
 
+        no_spin_btns = (
+            QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons
+            if hasattr(QtWidgets, "QAbstractSpinBox") and hasattr(QtWidgets.QAbstractSpinBox, "ButtonSymbols")
+            else getattr(getattr(QtWidgets, "QAbstractSpinBox", object), "NoButtons", 2)
+        )
+
         self.port_spin = QtWidgets.QSpinBox()
+        if hasattr(self.port_spin, "setButtonSymbols"):
+            self.port_spin.setButtonSymbols(no_spin_btns)
         self.port_spin.setRange(1, 65535)
         self.port_spin.setValue(9000)
-        self.port_spin.setFixedWidth(70)
+        self.port_spin.setFixedWidth(64)
         nav_row.addWidget(self.port_spin, 0)
 
         self.btn_apply_osc = QtWidgets.QPushButton(_tr("nav.apply_conn", "Apply Target"))
@@ -4686,9 +4868,11 @@ class MinitoOSCPoseApp:
         nav_row.addWidget(self.lbl_bus, 0)
 
         self.bus_spin = QtWidgets.QSpinBox()
+        if hasattr(self.bus_spin, "setButtonSymbols"):
+            self.bus_spin.setButtonSymbols(no_spin_btns)
         self.bus_spin.setRange(1, 4)
         self.bus_spin.setValue(2)
-        self.bus_spin.setFixedWidth(48)
+        self.bus_spin.setFixedWidth(42)
         self.bus_spin.valueChanged.connect(self._on_mode_change)
         nav_row.addWidget(self.bus_spin, 0)
 
@@ -4846,26 +5030,9 @@ class MinitoOSCPoseApp:
         self.c2_title_lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
         c2_hdr.addWidget(self.c2_title_lbl, 1)
 
-        self.btn_vrm_mgr = QtWidgets.QPushButton(_tr("col2.btn_vrm_mgr", "🎨 Thumbnailer"))
+        self.btn_vrm_mgr = QtWidgets.QPushButton(_tr("col2.btn_vrm_mgr", "🎨 Thumbnailer & GPU"))
         self.btn_vrm_mgr.clicked.connect(self._open_vrm_thumbnailer_window)
         c2_hdr.addWidget(self.btn_vrm_mgr, 0)
-
-        self.btn_rebuild_cache = QtWidgets.QPushButton(_tr("col2.btn_rebuild_cache", "⚡ Cache"))
-        self.btn_rebuild_cache.clicked.connect(self._rebuild_cache_ui)
-        c2_hdr.addWidget(self.btn_rebuild_cache, 0)
-
-        self.btn_open_folder = QtWidgets.QPushButton(_tr("col2.btn_open_folder", "📂 Open Dir"))
-        self.btn_open_folder.clicked.connect(self._open_avaterpose_folder)
-        c2_hdr.addWidget(self.btn_open_folder, 0)
-
-        self.btn_browse_anim = QtWidgets.QPushButton(_tr("col2.btn_browse_anim", "📄 .anim"))
-        self.btn_browse_anim.setObjectName("BtnPinkSoft")
-        self.btn_browse_anim.clicked.connect(self._browse_anim_file)
-        c2_hdr.addWidget(self.btn_browse_anim, 0)
-
-        self.btn_demo = QtWidgets.QPushButton(_tr("col2.btn_demo", "✨ Demo"))
-        self.btn_demo.clicked.connect(self._load_demo_anim)
-        c2_hdr.addWidget(self.btn_demo, 0)
         c2_vbox.addLayout(c2_hdr)
 
         c2_search_row = QtWidgets.QHBoxLayout()
@@ -4974,6 +5141,12 @@ class MinitoOSCPoseApp:
         self.chk_rt_enable.setChecked(True)
         self.chk_rt_enable.toggled.connect(self._on_rt_enable_toggled)
         rt_ctrl_row.addWidget(self.chk_rt_enable, 0)
+
+        self.chk_rt_gpu = QtWidgets.QCheckBox(_tr("stage.chk_gpu_accel", "🚀 GPU Accel"))
+        gpu_init_on = bool(pose_thumb.GLOBAL_GPU_ACCEL.enabled) if (HAS_POSE_THUMBNAILER and pose_thumb is not None and hasattr(pose_thumb, "GLOBAL_GPU_ACCEL")) else True
+        self.chk_rt_gpu.setChecked(gpu_init_on)
+        self.chk_rt_gpu.toggled.connect(self._on_rt_gpu_toggled)
+        rt_ctrl_row.addWidget(self.chk_rt_gpu, 0)
 
         self.chk_rt_mirror = QtWidgets.QCheckBox(_tr("stage.chk_rt_mirror_cam", "🪞 Mirror Cam"))
         self.chk_rt_mirror.setChecked(False)
@@ -5782,6 +5955,13 @@ class MinitoOSCPoseApp:
             return (310, 210)
         return (356, 440)
 
+    def _on_rt_gpu_toggled(self, checked: bool) -> None:
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None and hasattr(pose_thumb, "GLOBAL_GPU_ACCEL"):
+            pose_thumb.GLOBAL_GPU_ACCEL.set_enabled(bool(checked), persist=True)
+        self._live_stage_sig = None
+        self._update_db_idle_status_ui()
+        self._refresh_live_pose_stage(force=True)
+
     def _on_rt_mirror_toggled(self, checked: bool) -> None:
         self.rt_mirror_view = bool(checked)
         self._live_stage_sig = None
@@ -5843,7 +6023,12 @@ class MinitoOSCPoseApp:
 
         rw, rh = pil_im.size
         if hasattr(self, "rt_fps_badge"):
-            self.rt_fps_badge.setText(f"⚡ {rw}×{rh} · {self.rt_ema_fps:.0f} FPS ({elapsed_ms:.1f}ms)")
+            gpu_tag = (
+                pose_thumb.GLOBAL_GPU_ACCEL.get_short_badge()
+                if (HAS_POSE_THUMBNAILER and pose_thumb is not None and hasattr(pose_thumb, "GLOBAL_GPU_ACCEL"))
+                else "3D"
+            )
+            self.rt_fps_badge.setText(f"🚀 {gpu_tag} · {rw}×{rh} · {self.rt_ema_fps:.0f} FPS ({elapsed_ms:.1f}ms)")
 
         cam_tag = f"Yaw {yaw_deg:+.0f}°" if abs(yaw_deg) > 0.5 else _tr("stage.cam_drag_hint", "Drag Orbit")
         mir_tag = _tr("stage.mirror_badge", " · 🪞Mirrored") if self.engine.pose_mirrored else ""
@@ -6170,8 +6355,14 @@ class MinitoOSCPoseApp:
         self._async_thumb_worker_active = True
 
         def _worker():
+            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                pose_thumb.lower_current_thread_priority()
             try:
                 while queue_list:
+                    # Pause background thumbnailing whenever the Real-Time 3D Stage is actively rendering!
+                    if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                        while (time.monotonic() - getattr(pose_thumb, "GLOBAL_STAGE_LAST_ACTIVE_TS", 0.0)) < 0.18:
+                            time.sleep(0.08)
                     fp, w, h, dark_flag = queue_list.pop(0)
                     try:
                         parsed = GLOBAL_CACHE_MANAGER.load_or_parse_anim(fp, pose_root=self.avaterpose_root)
@@ -6184,6 +6375,7 @@ class MinitoOSCPoseApp:
                             QtCore.QTimer.singleShot(0, self._on_warmup_progress_ui)
                     except Exception:
                         pass
+                    time.sleep(0.04)
             finally:
                 self._async_thumb_worker_active = False
 
@@ -6225,8 +6417,13 @@ class MinitoOSCPoseApp:
         self.tqdm_progress_bar.setValue(100)
         if HAS_POSE_THUMBNAILER and pose_thumb is not None:
             st = pose_thumb.GLOBAL_POSE_DB.get_stats(self.avaterpose_root)
+            gpu_str = (
+                pose_thumb.GLOBAL_GPU_ACCEL.get_short_badge()
+                if hasattr(pose_thumb, "GLOBAL_GPU_ACCEL")
+                else "Ready"
+            )
             self.tqdm_status_lbl.setText(
-                _tr("col2.db_ready_stats_fmt", "🗄️ SQLite DB ({db}): {anims} poses / {thumbs} thumbs · ✅ Ready", db=os.path.basename(str(st["db_path"])), anims=st["animations"], thumbs=st["pose_thumbnails"])
+                _tr("col2.db_ready_stats_fmt", "🗄️ SQLite DB ({db}): {anims} poses / {thumbs} thumbs · 🚀 {gpu}", db=os.path.basename(str(st["db_path"])), anims=st["animations"], thumbs=st["pose_thumbnails"], gpu=gpu_str)
             )
 
     def _on_warmup_progress_ui(self) -> None:
@@ -6488,11 +6685,7 @@ class MinitoOSCPoseApp:
 
         self.c2_tag_lbl.setText(_tr("col2.tag", "02 // POSE GALLERY"))
         self.c2_title_lbl.setText(_tr("col2.title", "3D VRM Pose Visual Gallery"))
-        self.btn_vrm_mgr.setText(_tr("col2.btn_vrm_mgr", "🎨 Thumbnailer"))
-        self.btn_rebuild_cache.setText(_tr("col2.btn_rebuild_cache", "⚡ Cache"))
-        self.btn_open_folder.setText(_tr("col2.btn_open_folder", "📂 Open Dir"))
-        self.btn_browse_anim.setText(_tr("col2.btn_browse_anim", "📄 .anim"))
-        self.btn_demo.setText(_tr("col2.btn_demo", "✨ Demo"))
+        self.btn_vrm_mgr.setText(_tr("col2.btn_vrm_mgr", "🎨 Thumbnailer & GPU"))
         self.pose_search_edit.setPlaceholderText(_tr("col2.search_placeholder", "🔍 Search poses in current category..."))
         self.chk_auto_apply.setText(_tr("col2.chk_auto_apply", "Auto Apply"))
         self.chk_rest_pose.setText(_tr("col2.chk_rest_pose", "Natural Rest"))
@@ -6504,6 +6697,8 @@ class MinitoOSCPoseApp:
         self.c3_title_lbl.setText(_tr("col3.title", "Real-Time 3D Stage & Fine-Tune"))
         self.btn_pop_tweak.setText(_tr("col3.btn_pop_tweak", "🎛️ Studio Window"))
         self.chk_rt_enable.setText(_tr("stage.chk_rt_enable", "⚡ Live 3D"))
+        if hasattr(self, "chk_rt_gpu"):
+            self.chk_rt_gpu.setText(_tr("stage.chk_gpu_accel", "🚀 GPU Accel"))
         self.chk_rt_mirror.setText(_tr("stage.chk_rt_mirror_cam", "🪞 Mirror Cam"))
         self.btn_reset_cam.setText(_tr("stage.btn_reset_cam", "Reset View"))
         self.btn_stage_vrm.setText(_tr("stage.btn_change_vrm", "🎨 VRM Model"))
