@@ -4380,25 +4380,37 @@ class MinitoThumbnailerWindow:
         if not HAS_QT or self.dialog is None:
             return
         if self.is_dark:
-            bg = "#0B0D13"
-            panel = "#12151E"
-            border = "#262B3D"
-            text_pri = "#F8FAFC"
-            text_sec = "#94A3B8"
-            mint = "#00E5A3"
-            mint_fg = "#06140F"
-            pink = "#FF4D8D"
-            btn_sec = "#1E2333"
+            # desktop-app-ui-standards-v2 Dark Mode Palette (60-30-10 Rule)
+            bg = "#18181B"
+            panel = "#27272A"
+            card = "#1F1F23"
+            hover = "#323238"
+            border = "#3F3F46"
+            text_pri = "#F4F4F5"
+            text_sec = "#A1A1AA"
+            mint = "#10B981"
+            mint_hover = "#059669"
+            mint_press = "#047857"
+            mint_fg = "#FFFFFF"
+            pink = "#EC4899"
+            pink_hover = "#DB2777"
+            pink_press = "#BE185D"
         else:
-            bg = "#F4F6FA"
+            # desktop-app-ui-standards-v2 Light Mode Palette (60-30-10 Rule)
+            bg = "#F8FAFC"
             panel = "#FFFFFF"
+            card = "#F8FAFC"
+            hover = "#F1F5F9"
             border = "#E2E8F0"
             text_pri = "#0F172A"
             text_sec = "#64748B"
-            mint = "#00C48C"
+            mint = "#10B981"
+            mint_hover = "#059669"
+            mint_press = "#047857"
             mint_fg = "#FFFFFF"
-            pink = "#F43F7A"
-            btn_sec = "#F1F5F9"
+            pink = "#EC4899"
+            pink_hover = "#DB2777"
+            pink_press = "#BE185D"
 
         self.dialog.setStyleSheet(f"""
             QDialog {{
@@ -4412,71 +4424,118 @@ class MinitoThumbnailerWindow:
                 border: 1px solid {border};
                 border-radius: 8px;
             }}
+            QFrame#StatusFooter {{
+                background-color: {panel};
+                border: 1px solid {border};
+                border-radius: 6px;
+            }}
             QLabel {{
                 color: {text_pri};
                 background: transparent;
+                font-size: 13px;
             }}
             QLabel#MutedLabel {{
                 color: {text_sec};
+                font-size: 12px;
             }}
             QLabel#MintBadge {{
                 color: {mint};
                 font-weight: bold;
+                font-size: 12px;
             }}
             QPushButton {{
-                background-color: {btn_sec};
+                background-color: {card};
                 color: {text_pri};
                 border: 1px solid {border};
                 border-radius: 6px;
-                padding: 7px 14px;
+                min-height: 34px;
+                padding: 5px 14px;
                 font-weight: bold;
+                font-size: 13px;
             }}
             QPushButton:hover {{
-                border-color: {mint};
+                background-color: {hover};
+                border: 1px solid {mint};
+            }}
+            QPushButton:pressed {{
+                background-color: {border};
+            }}
+            QPushButton:disabled {{
+                color: {text_sec};
+                border-color: {border};
             }}
             QPushButton#BtnMint {{
                 background-color: {mint};
                 color: {mint_fg};
-                border: none;
+                border: 1px solid {mint};
+            }}
+            QPushButton#BtnMint:hover {{
+                background-color: {mint_hover};
+                border-color: {mint_hover};
+            }}
+            QPushButton#BtnMint:pressed {{
+                background-color: {mint_press};
             }}
             QPushButton#BtnPink {{
                 background-color: {pink};
                 color: #FFFFFF;
-                border: none;
+                border: 1px solid {pink};
+            }}
+            QPushButton#BtnPink:hover {{
+                background-color: {pink_hover};
+                border-color: {pink_hover};
+            }}
+            QPushButton#BtnPink:pressed {{
+                background-color: {pink_press};
             }}
             QCheckBox {{
                 color: {text_pri};
                 spacing: 8px;
+                min-height: 28px;
+                font-size: 13px;
+                font-weight: bold;
+            }}
+            QCheckBox::indicator {{
+                width: 16px;
+                height: 16px;
+                border: 1px solid {border};
+                border-radius: 4px;
+                background-color: {card};
+            }}
+            QCheckBox::indicator:checked {{
+                background-color: {mint};
+                border-color: {mint};
             }}
             QProgressBar {{
-                background-color: {btn_sec};
+                background-color: {card};
                 border: 1px solid {border};
-                border-radius: 5px;
-                height: 16px;
+                border-radius: 6px;
+                min-height: 18px;
                 text-align: center;
                 color: {text_pri};
                 font-weight: bold;
+                font-size: 11px;
             }}
             QProgressBar::chunk {{
                 background-color: {mint};
-                border-radius: 4px;
+                border-radius: 5px;
             }}
         """)
 
     def _build_qt_ui(self) -> None:
         root_layout = QtWidgets.QVBoxLayout(self.dialog)
-        root_layout.setContentsMargins(18, 18, 18, 18)
+        root_layout.setContentsMargins(16, 16, 16, 16)
         root_layout.setSpacing(12)
 
-        # Header Card
+        # Header Card (Surface Elevation)
         hdr_card = QtWidgets.QFrame()
         hdr_card.setObjectName("FlatCard")
         hdr_layout = QtWidgets.QVBoxLayout(hdr_card)
         hdr_layout.setContentsMargins(16, 12, 16, 12)
-        hdr_layout.setSpacing(4)
+        hdr_layout.setSpacing(6)
 
-        title_lbl = QtWidgets.QLabel(_tr("thumb_win.header_title", "Minito_OSCPOSE // VRM 3D Pose Thumbnailer · SQLite WAL Database"))
-        title_lbl.setStyleSheet("font-size: 15px; font-weight: bold;")
+        title_lbl = QtWidgets.QLabel(_tr("thumb_win.header_title", "Minito_OSCPOSE // VRM 3D Pose Thumbnailer · GPU Accel & SQLite WAL Database"))
+        title_lbl.setStyleSheet("font-size: 16px; font-weight: bold;")
         hdr_layout.addWidget(title_lbl)
 
         self.vrm_status_lbl = QtWidgets.QLabel(_tr("thumb_win.vrm_status_fmt", "📦 Active VRM Model: {summary}", summary="..."))
@@ -4495,7 +4554,7 @@ class MinitoThumbnailerWindow:
 
         root_layout.addWidget(hdr_card)
 
-        # Body Horizontal Split
+        # Body Horizontal Split (8pt Grid)
         body_layout = QtWidgets.QHBoxLayout()
         body_layout.setSpacing(12)
 
@@ -4503,34 +4562,34 @@ class MinitoThumbnailerWindow:
         left_card = QtWidgets.QFrame()
         left_card.setObjectName("FlatCard")
         left_layout = QtWidgets.QVBoxLayout(left_card)
-        left_layout.setContentsMargins(16, 14, 16, 14)
-        left_layout.setSpacing(10)
+        left_layout.setContentsMargins(16, 16, 16, 16)
+        left_layout.setSpacing(12)
 
         sec1 = QtWidgets.QLabel(_tr("thumb_win.sec1_title", "01 // Base VRM Avatar Setup (Auto-scans fbx/ directory)"))
-        sec1.setStyleSheet("font-weight: bold; font-size: 14px;")
+        sec1.setStyleSheet("font-weight: bold; font-size: 15px;")
         left_layout.addWidget(sec1)
 
         btn_row = QtWidgets.QHBoxLayout()
         btn_row.setSpacing(8)
-        btn_open_fbx = QtWidgets.QPushButton(_tr("thumb_win.btn_open_fbx", "📂 Open fbx/ Folder"))
-        btn_open_fbx.clicked.connect(self._open_fbx_folder)
-        btn_choose_vrm = QtWidgets.QPushButton(_tr("thumb_win.btn_choose_vrm", "💃 Select .vrm File..."))
-        btn_choose_vrm.setObjectName("BtnPink")
-        btn_choose_vrm.clicked.connect(self._choose_vrm_file)
-        btn_rescan = QtWidgets.QPushButton(_tr("thumb_win.btn_rescan_fbx", "🔄 Rescan fbx/"))
-        btn_rescan.clicked.connect(self._rescan_fbx_vrm)
-        btn_row.addWidget(btn_open_fbx)
-        btn_row.addWidget(btn_choose_vrm)
-        btn_row.addWidget(btn_rescan)
+        self.btn_open_fbx = QtWidgets.QPushButton(_tr("thumb_win.btn_open_fbx", "📂 Open fbx/ Folder"))
+        self.btn_open_fbx.clicked.connect(self._open_fbx_folder)
+        self.btn_choose_vrm = QtWidgets.QPushButton(_tr("thumb_win.btn_choose_vrm", "💃 Select .vrm File..."))
+        self.btn_choose_vrm.setObjectName("BtnPink")
+        self.btn_choose_vrm.clicked.connect(self._choose_vrm_file)
+        self.btn_rescan = QtWidgets.QPushButton(_tr("thumb_win.btn_rescan_fbx", "🔄 Rescan fbx/"))
+        self.btn_rescan.clicked.connect(self._rescan_fbx_vrm)
+        btn_row.addWidget(self.btn_open_fbx)
+        btn_row.addWidget(self.btn_choose_vrm)
+        btn_row.addWidget(self.btn_rescan)
         left_layout.addLayout(btn_row)
 
-        sec2 = QtWidgets.QLabel(_tr("thumb_win.sec2_title", "02 // Low-Priority Batch Thumbnail Generation & SQLite Cache"))
-        sec2.setStyleSheet("font-weight: bold; font-size: 14px;")
+        sec2 = QtWidgets.QLabel(_tr("thumb_win.sec2_title", "02 // GPU-Accelerated Batch Thumbnail Generation & SQLite Cache"))
+        sec2.setStyleSheet("font-weight: bold; font-size: 15px;")
         left_layout.addWidget(sec2)
 
         self.chk_gpu_accel = QtWidgets.QCheckBox(_tr("thumb_win.chk_gpu_accel", "🚀 Enable GPU Hardware Acceleration (Accelerates Live 3D Stage & Batch Thumbnails)"))
         self.chk_gpu_accel.setChecked(GLOBAL_GPU_ACCEL.enabled)
-        self.chk_gpu_accel.toggled.connect(lambda c: GLOBAL_GPU_ACCEL.set_enabled(bool(c), persist=True))
+        self.chk_gpu_accel.toggled.connect(self._on_gpu_toggled)
         left_layout.addWidget(self.chk_gpu_accel)
 
         self.chk_low_prio = QtWidgets.QCheckBox(_tr("thumb_win.chk_low_prio", "🐢 Low-Priority Batch Mode (Protects 45Hz OSC stream & UI smoothness)"))
@@ -4569,13 +4628,13 @@ class MinitoThumbnailerWindow:
         # Right Preview Card
         right_card = QtWidgets.QFrame()
         right_card.setObjectName("FlatCard")
-        right_card.setFixedWidth(368)
+        right_card.setFixedWidth(372)
         right_layout = QtWidgets.QVBoxLayout(right_card)
-        right_layout.setContentsMargins(14, 14, 14, 14)
+        right_layout.setContentsMargins(16, 16, 16, 16)
         right_layout.setSpacing(8)
 
         prv_title = QtWidgets.QLabel(_tr("thumb_win.preview_title", "3D VRM Pose Large Preview (340x256)"))
-        prv_title.setStyleSheet("font-weight: bold;")
+        prv_title.setStyleSheet("font-weight: bold; font-size: 14px;")
         right_layout.addWidget(prv_title)
 
         self.preview_lbl = QtWidgets.QLabel(_tr("stage.loading_text", "⏳ Rendering 3D VRM Stage…"))
@@ -4591,6 +4650,40 @@ class MinitoThumbnailerWindow:
 
         body_layout.addWidget(right_card, 0)
         root_layout.addLayout(body_layout, 1)
+
+        # Persistent Status Bar Footer
+        status_bar = QtWidgets.QFrame()
+        status_bar.setObjectName("StatusFooter")
+        status_row = QtWidgets.QHBoxLayout(status_bar)
+        status_row.setContentsMargins(12, 6, 12, 6)
+        status_row.setSpacing(8)
+        self.status_dot_lbl = QtWidgets.QLabel("●")
+        self.status_dot_lbl.setStyleSheet("color: #10B981; font-size: 14px; font-weight: bold;")
+        status_row.addWidget(self.status_dot_lbl, 0)
+        self.status_msg_lbl = QtWidgets.QLabel(_tr("thumb_win.progress_ready", "Ready"))
+        self.status_msg_lbl.setObjectName("MutedLabel")
+        status_row.addWidget(self.status_msg_lbl, 1)
+        root_layout.addWidget(status_bar, 0)
+
+        # Apply PointingHandCursor to interactive controls
+        if hasattr(QtCore.Qt, "CursorShape") or hasattr(QtCore.Qt, "PointingHandCursor"):
+            cur_shape = QtCore.Qt.CursorShape.PointingHandCursor if hasattr(QtCore.Qt, "CursorShape") else QtCore.Qt.PointingHandCursor
+            for w in self.dialog.findChildren((QtWidgets.QPushButton, QtWidgets.QCheckBox)):
+                w.setCursor(cur_shape)
+
+    def _set_dialog_status(self, msg: str, color_hex: str = "#10B981") -> None:
+        if not HAS_QT or self.dialog is None:
+            return
+        stamp = time.strftime("%H:%M:%S")
+        if hasattr(self, "status_dot_lbl"):
+            self.status_dot_lbl.setStyleSheet(f"color: {color_hex}; font-size: 14px; font-weight: bold;")
+        if hasattr(self, "status_msg_lbl"):
+            self.status_msg_lbl.setText(f"[{stamp}] {msg}")
+
+    def _on_gpu_toggled(self, checked: bool) -> None:
+        GLOBAL_GPU_ACCEL.set_enabled(bool(checked), persist=True)
+        msg = _tr("status.gpu_on", "Enabled GPU hardware acceleration") if checked else _tr("status.gpu_off", "Switched to CPU vector rendering")
+        self._set_dialog_status(msg, "#10B981" if checked else "#EC4899")
 
     def _format_db_status(self) -> str:
         st = GLOBAL_POSE_DB.get_stats(self.pose_root)
@@ -4629,8 +4722,9 @@ class MinitoThumbnailerWindow:
             else:
                 import subprocess
                 subprocess.Popen(["xdg-open", fbx_dir])
-        except Exception:
-            pass
+            self._set_dialog_status(fbx_dir, "#10B981")
+        except Exception as exc:
+            self._set_dialog_status(str(exc), "#EF4444")
 
     def _choose_vrm_file(self) -> None:
         if not HAS_QT:
@@ -4646,16 +4740,20 @@ class MinitoThumbnailerWindow:
             return
         GLOBAL_POSE_THUMB_SERVICE.set_vrm_model_path(picked)
         self._render_sample_preview()
+        self._set_dialog_status(os.path.basename(picked), "#10B981")
 
     def _rescan_fbx_vrm(self) -> None:
         GLOBAL_POSE_THUMB_SERVICE.renderer.reload_vrm_model()
         GLOBAL_POSE_THUMB_SERVICE.clear_memory_cache()
         self._render_sample_preview()
+        self._set_dialog_status(GLOBAL_POSE_THUMB_SERVICE.renderer.get_model_summary(), "#10B981")
 
     def _stop_batch_generation(self) -> None:
         self._batch_stop_event.set()
         if HAS_QT:
-            self.progress_lbl.setText(_tr("thumb_win.status_stopped", "⏹ Background thumbnail generation stopped."))
+            msg = _tr("thumb_win.status_stopped", "⏹ Background thumbnail generation stopped.")
+            self.progress_lbl.setText(msg)
+            self._set_dialog_status(msg, "#EF4444")
 
     def _run_batch_generation(self) -> None:
         if self._batch_running:
@@ -4670,8 +4768,12 @@ class MinitoThumbnailerWindow:
 
         self._batch_running = True
         self._batch_stop_event.clear()
+        if hasattr(self, "btn_start"):
+            self.btn_start.setEnabled(False)
         self.progress_bar.setValue(0)
-        self.progress_lbl.setText(_tr("thumb_win.status_running", "⏳ Generating 3D VRM thumbnails in background worker..."))
+        msg = _tr("thumb_win.status_running", "⏳ Generating 3D VRM thumbnails in background worker...")
+        self.progress_lbl.setText(msg)
+        self._set_dialog_status(msg, "#EC4899")
 
         export_sidecar = bool(self.chk_sidecar.isChecked())
         low_prio = bool(self.chk_low_prio.isChecked())
@@ -4698,9 +4800,13 @@ class MinitoThumbnailerWindow:
     def _on_batch_done_ui(self) -> None:
         if not HAS_QT or self.dialog is None:
             return
+        if hasattr(self, "btn_start"):
+            self.btn_start.setEnabled(True)
         self.progress_bar.setValue(100)
         self.db_status_lbl.setText(self._format_db_status())
-        self.progress_lbl.setText(_tr("thumb_win.status_done", "✅ All 3D VRM pose thumbnails generated and stored in SQLite database!"))
+        msg = _tr("thumb_win.status_done", "✅ All 3D VRM pose thumbnails generated and stored in SQLite database!")
+        self.progress_lbl.setText(msg)
+        self._set_dialog_status(msg, "#10B981")
         if self.on_thumbnails_updated:
             self.on_thumbnails_updated()
 
