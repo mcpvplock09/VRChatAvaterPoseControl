@@ -3445,6 +3445,12 @@ class VRMPoseThumbnailRenderer:
             span_y = max(bind_h * 0.55, float(max_pt[1] - min_pt[1]))
             fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
 
+            try:
+                self._compute_joint_screen_dict_from_mats(
+                    vrm, global_mats, cam_rot, min_pt, max_pt, sw=sw, sh=sh, zoom=zoom, mirror_view=mirror_view
+                )
+            except Exception:
+                pass
             floor_screen_y = min(sh - 8, int(sh * 0.5 - (min_pt[1] - center[1]) * fit_scale))
             shadow_rx = int(max(16, min(sw * 0.36, span_x * fit_scale * 0.44)))
             shadow_ry = max(5, int(shadow_rx * 0.20))
@@ -3478,6 +3484,204 @@ class VRMPoseThumbnailRenderer:
 
         self._render_fallback_mannequin(draw, ch_values, sw, sh, is_dark)
         return canvas
+
+    MAJOR_GIZMO_BONE_KEYS: Tuple[str, ...] = (
+        "head",
+        "neck",
+        "chest",
+        "spine",
+        "hips",
+        "leftShoulder",
+        "rightShoulder",
+        "leftUpperArm",
+        "rightUpperArm",
+        "leftLowerArm",
+        "rightLowerArm",
+        "leftHand",
+        "rightHand",
+        "leftUpperLeg",
+        "rightUpperLeg",
+        "leftLowerLeg",
+        "rightLowerLeg",
+        "leftFoot",
+        "rightFoot",
+    )
+
+    SKELETON_BONE_LINKS: Tuple[Tuple[str, str], ...] = (
+        ("hips", "spine"),
+        ("spine", "chest"),
+        ("chest", "neck"),
+        ("neck", "head"),
+        ("chest", "leftUpperArm"),
+        ("leftUpperArm", "leftLowerArm"),
+        ("leftLowerArm", "leftHand"),
+        ("chest", "rightUpperArm"),
+        ("rightUpperArm", "rightLowerArm"),
+        ("rightLowerArm", "rightHand"),
+        ("hips", "leftUpperLeg"),
+        ("leftUpperLeg", "leftLowerLeg"),
+        ("leftLowerLeg", "leftFoot"),
+        ("hips", "rightUpperLeg"),
+        ("rightUpperLeg", "rightLowerLeg"),
+        ("rightLowerLeg", "rightFoot"),
+    )
+
+    def project_major_joints_to_screen(
+        self,
+        ch_values: Dict[int, float],
+        yaw_offset_deg: float = 0.0,
+        pitch_offset_deg: float = 0.0,
+        zoom: float = 1.0,
+        mirror_view: bool = False,
+    ) -> Dict[str, Dict[str, object]]:
+        """
+        Projects all major humanoid joints into normalized `[0.0, 1.0]` screen coordinates
+        `{"nx": float, "ny": float, "z": float, "axes": {"x": (ux,uy,uz), "y": (vx,vy,vz), "z": (wx,wy,wz)}}`
+        using the exact same camera rotation, bounding-box center, and fit_scale as `_render_vrm_skinned_mesh`.
+        """
+        vrm = self.ensure_vrm_loaded()
+        if vrm is None or not HAS_NUMPY or not vrm.primitives:
+            return self._fallback_projected_joints(mirror_view=mirror_view)
+
+        try:
+            overrides, hips_offset = map_93_channels_to_vrm_node_rotations(vrm, ch_values)
+            global_mats = vrm.compute_global_node_matrices(overrides, hips_pos_offset=hips_offset)
+
+            fz = vrm.forward_sign_z
+            base_yaw = (180.0 - 16.0) if fz < 0 else -16.0
+            yaw_rad = math.radians(base_yaw + yaw_offset_deg)
+            pitch_rad = math.radians(max(-65.0, min(65.0, 8.0 + pitch_offset_deg)))
+
+            cy, sy = math.cos(yaw_rad), math.sin(yaw_rad)
+            cp, sp = math.cos(pitch_rad), math.sin(pitch_rad)
+
+            rot_y = np.array([
+                [cy, 0.0, sy],
+                [0.0, 1.0, 0.0],
+                [-sy, 0.0, cy],
+            ], dtype=np.float32)
+            rot_x = np.array([
+                [1.0, 0.0, 0.0],
+                [0.0, cp, -sp],
+                [0.0, sp, cp],
+            ], dtype=np.float32)
+            cam_rot = rot_x @ rot_y
+
+            # Use cached bounding box or fast bone-based bounds if unified_cache is available
+            uc = getattr(vrm, "unified_cache", None)
+            if uc is not None and uc.get("n_tris", 0) > 0:
+                light_dir = np.array([0.32, 0.55, 0.77], dtype=np.float32)
+                cam_pos, _ = GLOBAL_GPU_ACCEL.skin_and_shade_unified_vrm(
+                    vrm, global_mats, cam_rot, light_dir
+                )
+                min_pt = cam_pos.min(axis=0)
+                max_pt = cam_pos.max(axis=0)
+            else:
+                pts = [cam_rot @ mat[:3, 3] for mat in global_mats.values()]
+                arr_pts = np.array(pts, dtype=np.float32)
+                min_pt = arr_pts.min(axis=0) - 0.15
+                max_pt = arr_pts.max(axis=0) + 0.15
+
+            return self._compute_joint_screen_dict_from_mats(
+                vrm, global_mats, cam_rot, min_pt, max_pt, zoom=zoom, mirror_view=mirror_view
+            )
+        except Exception:
+            return self._fallback_projected_joints(mirror_view=mirror_view)
+
+    def _compute_joint_screen_dict_from_mats(
+        self,
+        vrm: VRMModel,
+        global_mats: Dict[int, "np.ndarray"],
+        cam_rot: "np.ndarray",
+        min_pt: "np.ndarray",
+        max_pt: "np.ndarray",
+        sw: int = 340,
+        sh: int = 420,
+        zoom: float = 1.0,
+        mirror_view: bool = False,
+    ) -> Dict[str, Dict[str, object]]:
+        center = (min_pt + max_pt) * 0.5
+        bind_h = max(0.85, float(getattr(vrm, "bind_char_height", 1.38)))
+        span_x = max(bind_h * 0.30, float(max_pt[0] - min_pt[0]))
+        span_y = max(bind_h * 0.55, float(max_pt[1] - min_pt[1]))
+        fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
+        x_dir_sign = -1.0 if mirror_view else 1.0
+
+        hb = vrm.human_bones
+        out: Dict[str, Dict[str, object]] = {}
+        for j_key in self.MAJOR_GIZMO_BONE_KEYS:
+            node_idx = hb.get(j_key)
+            if node_idx is None and j_key == "chest":
+                node_idx = hb.get("upperChest")
+            if node_idx is None or node_idx not in global_mats:
+                continue
+            gmat = global_mats[node_idx]
+            p_world = gmat[:3, 3]
+            r_world = gmat[:3, :3]
+            p_cam = cam_rot @ p_world
+            r_cam = cam_rot @ r_world
+
+            sx = sw * 0.5 + float(p_cam[0] - center[0]) * fit_scale * x_dir_sign
+            sy = sh * 0.5 - float(p_cam[1] - center[1]) * fit_scale
+            nx = max(0.03, min(0.97, sx / float(max(1, sw))))
+            ny = max(0.03, min(0.97, sy / float(max(1, sh))))
+
+            def _norm_col(col_idx: int) -> Tuple[float, float, float]:
+                vx = float(r_cam[0, col_idx]) * x_dir_sign
+                vy = float(r_cam[1, col_idx])
+                vz = float(r_cam[2, col_idx])
+                ln = math.sqrt(vx * vx + vy * vy + vz * vz)
+                if ln < 1e-6:
+                    return (1.0, 0.0, 0.0) if col_idx == 0 else ((0.0, 1.0, 0.0) if col_idx == 1 else (0.0, 0.0, 1.0))
+                return (vx / ln, vy / ln, vz / ln)
+
+            out[j_key] = {
+                "nx": nx,
+                "ny": ny,
+                "z": float(p_cam[2]),
+                "axes": {
+                    "x": _norm_col(0),
+                    "y": _norm_col(1),
+                    "z": _norm_col(2),
+                },
+            }
+
+        self.last_projected_joints = out
+        return out
+
+    @staticmethod
+    def _fallback_projected_joints(mirror_view: bool = False) -> Dict[str, Dict[str, object]]:
+        s = -1.0 if mirror_view else 1.0
+        default_axes = {
+            "x": (1.0, 0.0, 0.0),
+            "y": (0.0, 1.0, 0.0),
+            "z": (0.0, 0.0, 1.0),
+        }
+        coords = {
+            "head": (0.50, 0.16),
+            "neck": (0.50, 0.23),
+            "chest": (0.50, 0.31),
+            "spine": (0.50, 0.40),
+            "hips": (0.50, 0.49),
+            "leftShoulder": (0.50 + 0.07 * s, 0.26),
+            "rightShoulder": (0.50 - 0.07 * s, 0.26),
+            "leftUpperArm": (0.50 + 0.12 * s, 0.28),
+            "rightUpperArm": (0.50 - 0.12 * s, 0.28),
+            "leftLowerArm": (0.50 + 0.18 * s, 0.38),
+            "rightLowerArm": (0.50 - 0.18 * s, 0.38),
+            "leftHand": (0.50 + 0.22 * s, 0.48),
+            "rightHand": (0.50 - 0.22 * s, 0.48),
+            "leftUpperLeg": (0.50 + 0.07 * s, 0.52),
+            "rightUpperLeg": (0.50 - 0.07 * s, 0.52),
+            "leftLowerLeg": (0.50 + 0.08 * s, 0.70),
+            "rightLowerLeg": (0.50 - 0.08 * s, 0.70),
+            "leftFoot": (0.50 + 0.08 * s, 0.87),
+            "rightFoot": (0.50 - 0.08 * s, 0.87),
+        }
+        return {
+            k: {"nx": cx, "ny": cy, "z": 0.0, "axes": dict(default_axes)}
+            for k, (cx, cy) in coords.items()
+        }
 
     def _render_fallback_mannequin(
         self,
@@ -4291,7 +4495,7 @@ def batch_generate_thumbnails_for_directory(
     for dirpath, dirnames, filenames in os.walk(pose_root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for fn in sorted(filenames):
-            if fn.lower().endswith((".anim", ".json")):
+            if fn.lower().endswith((".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh", ".dae")):
                 anim_files.append(os.path.join(dirpath, fn))
 
     total = len(anim_files)
