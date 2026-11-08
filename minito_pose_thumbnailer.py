@@ -3451,6 +3451,12 @@ class VRMPoseThumbnailRenderer:
                 )
             except Exception:
                 pass
+                                    try:
+                                   self._compute_joint_screen_dict_from_mats(
+                                       vrm, global_mats, cam_rot, min_pt, max_pt, sw=sw, sh=sh, zoom=zoom, mirror_view=mirror_view
+                                   )
+                                        except Exception:
+                                            pass              
             floor_screen_y = min(sh - 8, int(sh * 0.5 - (min_pt[1] - center[1]) * fit_scale))
             shadow_rx = int(max(16, min(sw * 0.36, span_x * fit_scale * 0.44)))
             shadow_ry = max(5, int(shadow_rx * 0.20))
@@ -3486,6 +3492,7 @@ class VRMPoseThumbnailRenderer:
         return canvas
 
     MAJOR_GIZMO_BONE_KEYS: Tuple[str, ...] = (
+        MAJOR_GIZMO_BONE_KEYS: Tuple[str, ...] = (
         "head",
         "neck",
         "chest",
@@ -3684,6 +3691,7 @@ class VRMPoseThumbnailRenderer:
         }
 
     def _render_fallback_mannequin(
+def _render_fallback_mannequin(
         self,
         draw: "ImageDraw.ImageDraw",
         ch_values: Dict[int, float],
@@ -4495,7 +4503,7 @@ def batch_generate_thumbnails_for_directory(
     for dirpath, dirnames, filenames in os.walk(pose_root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for fn in sorted(filenames):
-            if fn.lower().endswith((".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh", ".dae")):
+                        if fn.lower().endswith((".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh", ".dae")): 
                 anim_files.append(os.path.join(dirpath, fn))
 
     total = len(anim_files)
