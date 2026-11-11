@@ -1,6 +1,6 @@
-# Minito_OSCPOSE v1.0.0
+# Minito_OSCPOSE v3.1.0
 
-First packaged Windows release of Minito_OSCPOSE.
+Windows performance and rendering-correctness update.
 
 ## Highlights
 
@@ -15,7 +15,7 @@ First packaged Windows release of Minito_OSCPOSE.
 
 ## Windows Package
 
-- Download and extract `Minito_OSCPOSE_Portable_v1.0.0.zip`.
+- Download and extract `Minito_OSCPOSE_Portable_v3.1.0.zip`.
 - Run `Minito_OSCPOSE\Minito_OSCPOSE.exe`.
 - The portable package includes the built-in proxy VRM, language packs, and application icon.
 - User pose libraries are created in an `AvaterPose` folder beside the executable.
