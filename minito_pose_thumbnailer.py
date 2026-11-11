@@ -35,7 +35,29 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
+
+# Keep PyQt6's bundled Qt DLL directory alive before the first bindings import.
+_QT_FROZEN_DLL_HANDLES: List[object] = []
+if getattr(sys, "frozen", False):
+    _qt_dll_dirs: List[str] = []
+    _meipass = getattr(sys, "_MEIPASS", "")
+    if _meipass:
+        _qt_dll_dirs.append(os.path.join(_meipass, "PyQt6", "Qt6", "bin"))
+        _qt_dll_dirs.append(_meipass)
+    _exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    _qt_dll_dirs.append(os.path.join(_exe_dir, "_internal", "PyQt6", "Qt6", "bin"))
+    _qt_dll_dirs.append(os.path.join(_exe_dir, "_internal"))
+    _qt_dll_dirs.append(os.path.join(_exe_dir, "PyQt6", "Qt6", "bin"))
+    _qt_dll_dirs = list(dict.fromkeys(path for path in _qt_dll_dirs if os.path.isdir(path)))
+    if _qt_dll_dirs:
+        os.environ["PATH"] = os.pathsep.join(_qt_dll_dirs + [os.environ.get("PATH", "")])
+        if hasattr(os, "add_dll_directory"):
+            for _qt_dll_dir in _qt_dll_dirs:
+                try:
+                    _QT_FROZEN_DLL_HANDLES.append(os.add_dll_directory(_qt_dll_dir))
+                except OSError:
+                    pass
 
 try:
     from tqdm import tqdm as _tqdm_cls
@@ -78,6 +100,21 @@ except ImportError:
             QtGui = None  # type: ignore
             QtWidgets = None  # type: ignore
             HAS_QT = False
+
+QtOpenGL = None
+HAS_QT_OPENGL = False
+if HAS_QT:
+    try:
+        if QT_BINDING == "PyQt6":
+            from PyQt6 import QtOpenGL  # type: ignore
+        elif QT_BINDING == "PyQt5":
+            from PyQt5 import QtOpenGL  # type: ignore
+        else:
+            from PySide6 import QtOpenGL  # type: ignore
+        HAS_QT_OPENGL = True
+    except ImportError:
+        QtOpenGL = None
+        HAS_QT_OPENGL = False
 
 
 
@@ -386,18 +423,21 @@ class GPUAccelerator:
         global_mats: Dict[int, "np.ndarray"],
         cam_rot: "np.ndarray",
         light_dir: "np.ndarray",
-    ) -> Tuple["np.ndarray", "np.ndarray"]:
+        return_vertex_shade: bool = False,
+    ) -> Union[Tuple["np.ndarray", "np.ndarray"], Tuple["np.ndarray", "np.ndarray", "np.ndarray"]]:
         """
         Executes unified Bone-Bucketed Linear Blend Skinning + Camera Projection + MToon Half-Lambert
         Triangle Shading across the entire VRM avatar in a single pass (~2.5ms on 35,000 vertices!).
         Uses PyTorch CUDA/MPS when available and enabled, or Bone-Bucketed Contiguous BLAS `sgemm`.
-        Returns `(cam_pos, tri_shade)`.
+        Returns `(cam_pos, tri_shade)` or `(cam_pos, tri_shade, vertex_shade)`.
         """
         uc = getattr(vrm, "unified_cache", None)
         if uc is None:
             uc = vrm._build_unified_render_cache()
         if uc is None:
-            return np.zeros((0, 3), dtype=np.float32), np.zeros(0, dtype=np.float32)
+            empty_pos = np.zeros((0, 3), dtype=np.float32)
+            empty_shade = np.zeros(0, dtype=np.float32)
+            return (empty_pos, empty_shade, empty_shade) if return_vertex_shade else (empty_pos, empty_shade)
 
         slot_nodes = uc["slot_node_indices"]
         slot_ibms = uc["slot_ibms"]
@@ -439,6 +479,14 @@ class GPUAccelerator:
                     )
                     cam_pos_t = _TORCH_MOD.einsum("nij,nj->ni", m_blend, tcache["pos_h"])
                     cam_vn_t = _TORCH_MOD.einsum("nij,nj->ni", m_blend[:, :, :3], tcache["norm"])
+
+                    vert_len_t = _TORCH_MOD.linalg.norm(cam_vn_t, dim=1).clamp(min=1e-6)
+                    vert_sign_t = _TORCH_MOD.where(cam_vn_t[:, 2] < 0.0, -1.0, 1.0)
+                    vert_ndotl_t = _TORCH_MOD.sum(cam_vn_t * light_t[None, :], dim=1) * (vert_sign_t / vert_len_t)
+                    vert_hl_t = _TORCH_MOD.clamp(vert_ndotl_t * 0.5 + 0.5, 0.0, 1.0)
+                    vert_tr_t = _TORCH_MOD.clamp((vert_hl_t - 0.25) / 0.45, 0.0, 1.0)
+                    vert_shade_t = 0.83 + 0.20 * (vert_tr_t * vert_tr_t * (3.0 - 2.0 * vert_tr_t))
+
                     tri_vn_t = cam_vn_t[tcache["t0"]] + cam_vn_t[tcache["t1"]] + cam_vn_t[tcache["t2"]]
                     vn_len_t = _TORCH_MOD.linalg.norm(tri_vn_t, dim=1).clamp(min=1e-6)
                     sign_t = _TORCH_MOD.where(tri_vn_t[:, 2] < 0.0, -1.0, 1.0)
@@ -446,7 +494,11 @@ class GPUAccelerator:
                     hl_t = _TORCH_MOD.clamp(ndotl_t * 0.5 + 0.5, 0.0, 1.0)
                     tr_t = _TORCH_MOD.clamp((hl_t - 0.25) / 0.45, 0.0, 1.0)
                     shade_t = 0.83 + 0.20 * (tr_t * tr_t * (3.0 - 2.0 * tr_t))
-                    return cam_pos_t.cpu().numpy(), shade_t.cpu().numpy()
+                    cam_pos_np = cam_pos_t.cpu().numpy()
+                    tri_shade_np = shade_t.cpu().numpy()
+                    if return_vertex_shade:
+                        return cam_pos_np, tri_shade_np, vert_shade_t.cpu().numpy()
+                    return cam_pos_np, tri_shade_np
             except Exception:
                 pass
 
@@ -511,7 +563,295 @@ class GPUAccelerator:
 
         t0_i, t1_i, t2_i = uc["tri_t0"], uc["tri_t1"], uc["tri_t2"]
         tri_shade = ((v_shade[t0_i] + v_shade[t1_i] + v_shade[t2_i]) * np.float32(0.33333334)).astype(np.float32)
+        if return_vertex_shade:
+            return cam_pos, tri_shade, v_shade.astype(np.float32, copy=False)
         return cam_pos, tri_shade
+
+
+class OffscreenOpenGLVMRasterizer:
+    """
+    Hardware triangle rasterizer for the live stage and preview thumbnails.
+
+    The synchronous CPU rasterizer remains the compatibility fallback. When Qt is
+    available, each render thread keeps its own offscreen OpenGL 2.1 compatibility
+    context and depth FBO. Skinned positions and per-vertex MToon colors are uploaded
+    as client arrays and rasterized by the GPU in two calls per frame.
+    """
+
+    GL_COLOR_BUFFER_BIT = 0x00004000
+    GL_DEPTH_BUFFER_BIT = 0x00000100
+    GL_DEPTH_TEST = 0x0B71
+    GL_LEQUAL = 0x0203
+    GL_CULL_FACE = 0x0B44
+    GL_BLEND = 0x0BE2
+    GL_DITHER = 0x0BD0
+    GL_TEXTURE_2D = 0x0DE1
+    GL_TRIANGLES = 0x0004
+    GL_FLOAT = 0x1406
+    GL_UNSIGNED_INT = 0x1405
+    GL_VERTEX_ARRAY = 0x8074
+    GL_COLOR_ARRAY = 0x8076
+    GL_PROJECTION = 0x1701
+    GL_MODELVIEW = 0x1700
+
+    def __init__(self) -> None:
+        self._tls = threading.local()
+
+    @staticmethod
+    def is_supported() -> bool:
+        return bool(
+            HAS_QT
+            and HAS_QT_OPENGL
+            and QtOpenGL is not None
+            and hasattr(QtGui, "QOffscreenSurface")
+            and hasattr(QtGui, "QOpenGLContext")
+            and hasattr(QtOpenGL, "QOpenGLFunctions_2_1")
+            and hasattr(QtOpenGL, "QOpenGLFramebufferObject")
+        )
+
+    def warm_up_current_thread(self) -> bool:
+        """Create the thread-local offscreen context before the first visible frame."""
+        return self._get_context_state() is not None
+
+    @staticmethod
+    def _nested_enum(owner: object, enum_name: str, value_name: str, fallback: object = None) -> object:
+        nested = getattr(owner, enum_name, None)
+        if nested is not None:
+            value = getattr(nested, value_name, None)
+            if value is not None:
+                return value
+        return fallback if fallback is not None else getattr(owner, value_name)
+
+    def _get_context_state(self) -> Optional[Dict[str, object]]:
+        if not self.is_supported():
+            return None
+        state = getattr(self._tls, "state", None)
+        if state is not None:
+            retry_at = float(state.get("retry_at", 0.0))
+            return None if retry_at > time.monotonic() else state
+        retry_at = float(getattr(self._tls, "retry_at", 0.0))
+        if retry_at > time.monotonic():
+            return None
+
+        try:
+            app = QtWidgets.QApplication.instance() if QtWidgets is not None else None
+            if app is None and hasattr(QtGui, "QGuiApplication"):
+                app = QtGui.QGuiApplication.instance()
+            if app is None:
+                self._tls.retry_at = time.monotonic() + 1.0
+                return None
+
+            fmt = QtGui.QSurfaceFormat()
+            renderable_enum = getattr(QtGui.QSurfaceFormat, "RenderableType", QtGui.QSurfaceFormat)
+            opengl_renderable = getattr(renderable_enum, "OpenGL", None)
+            if opengl_renderable is not None:
+                fmt.setRenderableType(opengl_renderable)
+            fmt.setVersion(2, 1)
+            profile_enum = getattr(QtGui.QSurfaceFormat, "OpenGLContextProfile", QtGui.QSurfaceFormat)
+            compatibility = getattr(profile_enum, "CompatibilityProfile", None)
+            if compatibility is not None:
+                fmt.setProfile(compatibility)
+            fmt.setSwapInterval(0)
+            fmt.setSamples(4)
+
+            surface = QtGui.QOffscreenSurface()
+            surface.setFormat(fmt)
+            surface.create()
+            if not surface.isValid():
+                self._tls.retry_at = time.monotonic() + 2.0
+                return None
+
+            context = QtGui.QOpenGLContext()
+            context.setFormat(fmt)
+            if not context.create() or not context.isValid() or not context.makeCurrent(surface):
+                self._tls.retry_at = time.monotonic() + 2.0
+                return None
+
+            functions = QtOpenGL.QOpenGLFunctions_2_1()
+            if not functions.initializeOpenGLFunctions():
+                context.doneCurrent()
+                self._tls.retry_at = time.monotonic() + 2.0
+                return None
+
+            state = {
+                "surface": surface,
+                "context": context,
+                "functions": functions,
+                "fbo": None,
+                "width": 0,
+                "height": 0,
+                "samples": 4,
+                "color_buffer": None,
+                "retry_at": 0.0,
+            }
+            self._tls.state = state
+            return state
+        except Exception:
+            self._tls.retry_at = time.monotonic() + 2.0
+            return None
+
+    @staticmethod
+    def _new_framebuffer(width: int, height: int, samples: int):
+        fbo_format = QtOpenGL.QOpenGLFramebufferObjectFormat()
+        attachment_enum = getattr(
+            QtOpenGL.QOpenGLFramebufferObject,
+            "Attachment",
+            QtOpenGL.QOpenGLFramebufferObject,
+        )
+        depth_attachment = getattr(attachment_enum, "Depth", None)
+        if depth_attachment is None:
+            depth_attachment = getattr(QtOpenGL.QOpenGLFramebufferObject, "DepthAttachment", None)
+        if depth_attachment is not None:
+            fbo_format.setAttachment(depth_attachment)
+        fbo_format.setSamples(max(0, int(samples)))
+        return QtOpenGL.QOpenGLFramebufferObject(int(width), int(height), fbo_format)
+
+    def _ensure_framebuffer(self, state: Dict[str, object], width: int, height: int) -> Optional[object]:
+        current = state.get("fbo")
+        if current is not None and int(state.get("width", 0)) == width and int(state.get("height", 0)) == height:
+            return current
+        samples = int(state.get("samples", 4))
+        fbo = self._new_framebuffer(width, height, samples)
+        if not fbo.isValid() and samples > 0:
+            samples = 0
+            fbo = self._new_framebuffer(width, height, samples)
+        if not fbo.isValid():
+            return None
+        state["fbo"] = fbo
+        state["width"] = width
+        state["height"] = height
+        state["samples"] = samples
+        return fbo
+
+    @staticmethod
+    def _qimage_raw_rgba_premultiplied(image: object) -> Optional[Tuple["np.ndarray", bool]]:
+        format_enum = getattr(QtGui.QImage, "Format", QtGui.QImage)
+        rgba_premul = getattr(format_enum, "Format_RGBA8888_Premultiplied", None)
+        if rgba_premul is None:
+            rgba_premul = getattr(format_enum, "Format_RGBA8888_Premultiplied", None)
+        argb_premul = getattr(format_enum, "Format_ARGB32_Premultiplied", None)
+        target_format = rgba_premul if rgba_premul is not None else argb_premul
+        if target_format is None:
+            return None
+        converted = image.convertToFormat(target_format)
+        width = int(converted.width())
+        height = int(converted.height())
+        raw_ptr = converted.bits()
+        byte_count = int(converted.sizeInBytes())
+        try:
+            if hasattr(raw_ptr, "setsize"):
+                raw_ptr.setsize(byte_count)
+            raw = bytes(raw_ptr)
+        except (TypeError, ValueError):
+            raw = raw_ptr.tobytes()
+        stride = int(converted.bytesPerLine())
+        pixels = np.frombuffer(raw, dtype=np.uint8, count=stride * height).reshape((height, stride // 4, 4))
+        pixels = pixels[:, :width].copy()
+        return pixels, bool(rgba_premul is not None)
+
+    @staticmethod
+    def _composite_premultiplied(pixels: "np.ndarray", bg_rgba: "np.ndarray") -> "np.ndarray":
+        alpha = pixels[:, :, 3].astype(np.float32) * np.float32(1.0 / 255.0)
+        inv_alpha = np.float32(1.0) - alpha
+        out = bg_rgba.copy()
+        for channel in range(3):
+            out[:, :, channel] = np.clip(
+                pixels[:, :, channel].astype(np.float32)
+                + bg_rgba[:, :, channel].astype(np.float32) * inv_alpha,
+                0.0,
+                255.0,
+            ).astype(np.uint8)
+        out[:, :, 3] = 255
+        return out
+
+    def render_unified_vrm(
+        self,
+        uc: Dict[str, object],
+        cam_pos: "np.ndarray",
+        vertex_shade: "np.ndarray",
+        center: "np.ndarray",
+        fit_scale: float,
+        width: int,
+        height: int,
+        bg_rgba: "np.ndarray",
+        mirror_view: bool = False,
+    ) -> Optional["np.ndarray"]:
+        """Rasterize an already skinned unified VRM mesh; returns a composited RGBA array."""
+        if not HAS_NUMPY or uc.get("vertex_rgb_unit") is None:
+            return None
+        state = self._get_context_state()
+        if state is None:
+            return None
+        try:
+            fbo = self._ensure_framebuffer(state, width, height)
+            if fbo is None:
+                state["retry_at"] = time.monotonic() + 2.0
+                return None
+
+            positions = np.ascontiguousarray(cam_pos, dtype=np.float32).copy()
+            if positions.ndim != 2 or positions.shape[1] != 3 or len(positions) == 0:
+                return None
+            color_buffer = state.get("color_buffer")
+            vertex_colors = uc["vertex_rgb_unit"]
+            if (
+                not isinstance(color_buffer, np.ndarray)
+                or color_buffer.shape != vertex_colors.shape
+                or color_buffer.dtype != np.float32
+            ):
+                color_buffer = np.empty_like(vertex_colors, dtype=np.float32)
+                state["color_buffer"] = color_buffer
+            np.multiply(vertex_colors, vertex_shade[:, None], out=color_buffer)
+            np.clip(color_buffer, 0.0, 1.0, out=color_buffer)
+
+            x_dir_sign = -1.0 if mirror_view else 1.0
+            positions[:, 0] = np.float32(width * 0.5) + (positions[:, 0] - center[0]) * np.float32(fit_scale * x_dir_sign)
+            positions[:, 1] = np.float32(height * 0.5) - (positions[:, 1] - center[1]) * np.float32(fit_scale)
+            z_min = float(positions[:, 2].min())
+            z_span = max(1e-5, float(positions[:, 2].max()) - z_min)
+            positions[:, 2] = (positions[:, 2] - np.float32(z_min)) * np.float32(1.0 / z_span)
+
+            functions = state["functions"]
+            indices = uc.get("tri_indices_flat")
+            if indices is None:
+                return None
+            fbo.bind()
+            functions.glViewport(0, 0, int(width), int(height))
+            functions.glClearColor(0.0, 0.0, 0.0, 0.0)
+            functions.glEnable(self.GL_DEPTH_TEST)
+            functions.glDepthFunc(self.GL_LEQUAL)
+            functions.glDisable(self.GL_CULL_FACE)
+            functions.glDisable(self.GL_BLEND)
+            functions.glDisable(self.GL_DITHER)
+            functions.glDisable(self.GL_TEXTURE_2D)
+            functions.glClear(self.GL_COLOR_BUFFER_BIT | self.GL_DEPTH_BUFFER_BIT)
+            functions.glEnableClientState(self.GL_VERTEX_ARRAY)
+            functions.glEnableClientState(self.GL_COLOR_ARRAY)
+            functions.glVertexPointer(3, self.GL_FLOAT, 0, int(positions.ctypes.data))
+            functions.glColorPointer(3, self.GL_FLOAT, 0, int(color_buffer.ctypes.data))
+            functions.glMatrixMode(self.GL_PROJECTION)
+            functions.glLoadIdentity()
+            functions.glOrtho(0.0, float(width), float(height), 0.0, -1.0, 1.0)
+            functions.glMatrixMode(self.GL_MODELVIEW)
+            functions.glLoadIdentity()
+            functions.glDrawElements(self.GL_TRIANGLES, int(len(indices)), self.GL_UNSIGNED_INT, indices)
+            functions.glDisableClientState(self.GL_VERTEX_ARRAY)
+            functions.glDisableClientState(self.GL_COLOR_ARRAY)
+            image = fbo.toImage()
+            fbo.release()
+
+            decoded = self._qimage_raw_rgba_premultiplied(image)
+            if decoded is None:
+                return None
+            pixels, rgba_order = decoded
+            if not rgba_order:
+                pixels[:, :, :3] = pixels[:, :, :3][:, :, ::-1]
+            return self._composite_premultiplied(pixels, bg_rgba)
+        except Exception:
+            state["retry_at"] = time.monotonic() + 2.0
+            return None
+
+
+GLOBAL_OFFSCREEN_GL_RASTERIZER = OffscreenOpenGLVMRasterizer()
 
 
 
@@ -2282,6 +2622,21 @@ class VRMModel:
         u_tri_ds = np.ascontiguousarray(np.concatenate(tri_double_sided_list, axis=0), dtype=bool)
         has_any_z_bias = bool(np.any(u_tri_z_bias != 0.0))
 
+        # Per-vertex colors let the hardware path use indexed triangles instead of
+        # duplicating a 3D position for every triangle corner on every frame.
+        flat_tri_indices = u_tris.reshape(-1)
+        vertex_incidence = np.bincount(flat_tri_indices, minlength=len(u_pos)).astype(np.float32)
+        vertex_rgb = np.empty((len(u_pos), 3), dtype=np.float32)
+        repeated_tri_rgb = np.repeat(u_tri_rgb_f32, 3, axis=0)
+        for channel in range(3):
+            color_sum = np.bincount(
+                flat_tri_indices,
+                weights=repeated_tri_rgb[:, channel],
+                minlength=len(u_pos),
+            ).astype(np.float32)
+            vertex_rgb[:, channel] = color_sum / np.maximum(vertex_incidence, np.float32(1.0))
+        vertex_rgb *= np.float32(1.0 / 255.0)
+
         # Classify vertices into Tier 0 (rigid 1-bone: w1 < 1e-3), Tier 1 (2-bone: w2 < 1e-3), Tier 2 (3-4 bone)
         tier = np.where(u_w1 < 1e-3, 0, np.where(u_w2 < 1e-3, 1, 2)).astype(np.int32)
         sort_key = tier.astype(np.int64) * 100000000 + u_j0.astype(np.int64) * 10000 + u_j1.astype(np.int64)
@@ -2302,6 +2657,7 @@ class VRMModel:
         u_w2_s = np.ascontiguousarray(u_w2[order][:, None], dtype=np.float32)
         u_w3_s = np.ascontiguousarray(u_w3[order][:, None], dtype=np.float32)
         u_tris_s = np.ascontiguousarray(inv_order[u_tris], dtype=np.int32)
+        u_vertex_rgb_s = np.ascontiguousarray(vertex_rgb[order], dtype=np.float32)
 
         tier_s = tier[order]
         t0_end = int(np.searchsorted(tier_s, 1))
@@ -2348,6 +2704,8 @@ class VRMModel:
             "tri_t0": np.ascontiguousarray(u_tris_s[:, 0]),
             "tri_t1": np.ascontiguousarray(u_tris_s[:, 1]),
             "tri_t2": np.ascontiguousarray(u_tris_s[:, 2]),
+            "tri_indices_flat": np.ascontiguousarray(u_tris_s.reshape(-1), dtype=np.uint32),
+            "vertex_rgb_unit": u_vertex_rgb_s,
             "tri_rgb_f32": u_tri_rgb_f32,
             "tri_z_bias": u_tri_z_bias,
             "has_any_z_bias": has_any_z_bias,
@@ -2559,16 +2917,13 @@ def map_93_channels_to_vrm_node_rotations(
     _set_vertical_bone("neck", _ch(10) * 30.0 * pitch_sign, -_ch(12) * 32.0 * rh, _ch(11) * 28.0 * lx)
     _set_vertical_bone("head", _ch(13) * 38.0 * pitch_sign, -_ch(15) * 42.0 * rh, _ch(14) * 32.0 * lx)
 
-    # 3. Left & Right Legs (Channels 16..31) — Vertical -Y bones
+    # 3. Left & Right Legs (Channels 16..31) — Calibrated 1:1 against Unity HumanTrait GetPostRotation * GetLimitSign
     l_raw_hip = _ch(16, 0.55)
     r_raw_hip = _ch(24, 0.55)
     l_raw_knee = _ch(19, 1.0)
     r_raw_knee = _ch(27, 1.0)
-    is_upright_torso = abs(raw_ch90) < 0.25 and abs(_ch(91, 0.0)) < 0.25
-    l_legacy_sit = is_upright_torso and (l_raw_hip >= 0.85) and (l_raw_knee <= 0.25)
-    r_legacy_sit = is_upright_torso and (r_raw_hip >= 0.85) and (r_raw_knee <= 0.25)
 
-    l_hip_fb = _map_hip_front_back_deg(l_raw_hip, is_legacy_positive_sit=l_legacy_sit) * (-fz)
+    l_hip_fb = _map_hip_front_back_deg(l_raw_hip, is_legacy_positive_sit=False) * (-fz)
     l_hip_io = _ch(17, 0.0) * 42.0 * lx
     l_hip_tw = _ch(18, 0.0) * 45.0 * rh
     if "leftUpperLeg" in hb:
@@ -2578,10 +2933,12 @@ def map_93_channels_to_vrm_node_rotations(
     l_knee_bend = max(0.0, min(1.0, (1.0 - l_raw_knee) * 0.5)) * 132.0 * fz
     l_knee_tw = _ch(20, 0.0) * 35.0 * rh
     _set_vertical_bone("leftLowerLeg", l_knee_bend, l_knee_tw, 0.0)
-    _set_vertical_bone("leftFoot", _ch(21, 0.0) * 42.0 * (-fz), _ch(22, 0.0) * 24.0 * rh, 0.0)
-    _set_vertical_bone("leftToes", _ch(23, 0.0) * 32.0 * (-fz), 0.0, 0.0)
+    # Unity Foot Up-Down (CH21/CH29): -1 = Up (dorsiflexion), +1 = Down (plantarflexion) -> * fz
+    # Unity Foot Twist In-Out (CH22/CH30): -1 = In, +1 = Out -> roll_z * lx (Left) / -lx (Right) + yaw_y * rh
+    _set_vertical_bone("leftFoot", _ch(21, 0.0) * 42.0 * fz, _ch(22, 0.0) * 14.0 * rh, _ch(22, 0.0) * 24.0 * lx)
+    _set_vertical_bone("leftToes", _ch(23, 0.0) * 32.0 * fz, 0.0, 0.0)
 
-    r_hip_fb = _map_hip_front_back_deg(r_raw_hip, is_legacy_positive_sit=r_legacy_sit) * (-fz)
+    r_hip_fb = _map_hip_front_back_deg(r_raw_hip, is_legacy_positive_sit=False) * (-fz)
     r_hip_io = -_ch(25, 0.0) * 42.0 * lx
     r_hip_tw = -_ch(26, 0.0) * 45.0 * rh
     if "rightUpperLeg" in hb:
@@ -2591,13 +2948,15 @@ def map_93_channels_to_vrm_node_rotations(
     r_knee_bend = max(0.0, min(1.0, (1.0 - r_raw_knee) * 0.5)) * 132.0 * fz
     r_knee_tw = -_ch(28, 0.0) * 35.0 * rh
     _set_vertical_bone("rightLowerLeg", r_knee_bend, r_knee_tw, 0.0)
-    _set_vertical_bone("rightFoot", _ch(29, 0.0) * 42.0 * (-fz), -_ch(30, 0.0) * 24.0 * rh, 0.0)
-    _set_vertical_bone("rightToes", _ch(31, 0.0) * 32.0 * (-fz), 0.0, 0.0)
+    _set_vertical_bone("rightFoot", _ch(29, 0.0) * 42.0 * fz, -_ch(30, 0.0) * 14.0 * rh, -_ch(30, 0.0) * 24.0 * lx)
+    _set_vertical_bone("rightToes", _ch(31, 0.0) * 32.0 * fz, 0.0, 0.0)
 
-    # 4. Left & Right Arms (Channels 32..49) — 3-Stage Mutually-Orthogonal Mecanim Shoulder Solver
-    _set_arm_bone("leftShoulder", 0.0, _ch(33, 0.0) * 18.0 * (-rh), _ch(32, 0.0) * 18.0 * lx)
+    # 4. Left & Right Arms (Channels 32..49) — Calibrated 1:1 against Unity HumanTrait GetPostRotation * GetLimitSign
+    # Unity Shoulder/Arm Front-Back (CH33/35 Left, CH42/44 Right): -1.0 = Front, +1.0 = Back
+    # Unity Hand In-Out (CH40 Left, CH49 Right): -1.0 = In (radial/thumb), +1.0 = Out (ulnar/pinky)
+    _set_arm_bone("leftShoulder", 0.0, _ch(33, 0.0) * 18.0 * rh, _ch(32, 0.0) * 18.0 * lx)
     l_du_deg = _map_arm_down_up_deg(_ch(34, -0.50))
-    l_fb_deg = _ch(35, 0.0) * 90.0
+    l_fb_deg = -_ch(35, 0.0) * 90.0
     l_elbow_01 = max(0.0, min(1.0, (1.0 - _ch(37, 0.90)) * 0.5))
     l_tw_deg = _ch(36, 0.0) * 85.0 * (-fz)
     if "leftUpperArm" in hb:
@@ -2608,11 +2967,11 @@ def map_93_channels_to_vrm_node_rotations(
     l_elbow_bend = l_elbow_01 * 136.0 * (-rh)
     l_elbow_tw = _ch(38, 0.0) * 78.0 * (-fz)
     _set_arm_bone("leftLowerArm", l_elbow_tw, l_elbow_bend, 0.0)
-    _set_arm_bone("leftHand", 0.0, _ch(40, 0.0) * 38.0 * (-rh), _ch(39, 0.0) * 52.0 * lx)
+    _set_arm_bone("leftHand", 0.0, _ch(40, 0.0) * 38.0 * rh, _ch(39, 0.0) * 52.0 * lx)
 
-    _set_arm_bone("rightShoulder", 0.0, _ch(42, 0.0) * 18.0 * rh, -_ch(41, 0.0) * 18.0 * lx)
+    _set_arm_bone("rightShoulder", 0.0, -_ch(42, 0.0) * 18.0 * rh, -_ch(41, 0.0) * 18.0 * lx)
     r_du_deg = _map_arm_down_up_deg(_ch(43, -0.50))
-    r_fb_deg = _ch(44, 0.0) * 90.0
+    r_fb_deg = -_ch(44, 0.0) * 90.0
     r_elbow_01 = max(0.0, min(1.0, (1.0 - _ch(46, 0.90)) * 0.5))
     r_tw_deg = _ch(45, 0.0) * 85.0 * (-fz)
     if "rightUpperArm" in hb:
@@ -2623,9 +2982,9 @@ def map_93_channels_to_vrm_node_rotations(
     r_elbow_bend = r_elbow_01 * 136.0 * rh
     r_elbow_tw = _ch(47, 0.0) * 78.0 * (-fz)
     _set_arm_bone("rightLowerArm", r_elbow_tw, r_elbow_bend, 0.0)
-    _set_arm_bone("rightHand", 0.0, _ch(49, 0.0) * 38.0 * rh, -_ch(48, 0.0) * 52.0 * lx)
+    _set_arm_bone("rightHand", 0.0, -_ch(49, 0.0) * 38.0 * rh, -_ch(48, 0.0) * 52.0 * lx)
 
-    # 5. Left & Right Hand Fingers (Channels 50..89)
+    # 5. Left & Right Hand Fingers (Channels 50..89) — Calibrated 1:1 with Unity HumanTrait Finger Stretch/Spread
     finger_names = ["Thumb", "Index", "Middle", "Ring", "Little"]
     ch_cursor = 50
     for side_cap, side_sign in (("left", 1.0), ("right", -1.0)):
@@ -2654,7 +3013,9 @@ def map_93_channels_to_vrm_node_rotations(
                 curl1 = -(0.65 - s1) * 48.0 * side_sign * lx
                 curl2 = -(0.65 - s2) * 52.0 * side_sign * lx
                 curl3 = -(0.65 - s3) * 48.0 * side_sign * lx
-                spread_deg = sp * 20.0 * side_sign * (-rh)
+                # In Unity HumanTrait, Index & Middle spread toward Thumb (+Y on Left), Ring & Little spread toward Pinky (-Y on Left)
+                f_sp_sign = 1.0 if f_name in ("Index", "Middle") else -1.0
+                spread_deg = sp * 20.0 * side_sign * f_sp_sign * (-rh)
                 _set_arm_bone(f"{side_cap}{f_name}Proximal", 0.0, spread_deg, curl1)
                 _set_arm_bone(f"{side_cap}{f_name}Intermediate", 0.0, 0.0, curl2)
                 _set_arm_bone(f"{side_cap}{f_name}Distal", 0.0, 0.0, curl3)
@@ -2719,6 +3080,67 @@ _GX7, _GY7, _GM7 = _make_blas_grid(7)
 _GX12, _GY12, _GM12 = _make_blas_grid(12)
 _GX20, _GY20, _GM20 = _make_blas_grid(20)
 _GX32, _GY32, _GM32 = _make_blas_grid(32)
+
+
+def _seal_single_pixel_raster_holes(z_col_buf: "np.ndarray") -> None:
+    """
+    Close one-pixel gaps left by the legacy CPU micro-triangle splat fallback.
+    The hardware path does not need this repair; it rasterizes every triangle
+    with continuous OpenGL coverage.
+    """
+    if not HAS_NUMPY or z_col_buf.size == 0:
+        return
+    hit = z_col_buf > 0
+    if not np.any(hit):
+        return
+
+    height, width = z_col_buf.shape
+    dilated = hit.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            src_y0, src_y1 = max(0, -dy), min(height, height - dy)
+            src_x0, src_x1 = max(0, -dx), min(width, width - dx)
+            dst_y0, dst_y1 = max(0, dy), min(height, height + dy)
+            dst_x0, dst_x1 = max(0, dx), min(width, width + dx)
+            if src_y1 <= src_y0 or src_x1 <= src_x0:
+                continue
+            dilated[dst_y0:dst_y1, dst_x0:dst_x1] |= hit[src_y0:src_y1, src_x0:src_x1]
+
+    eroded = dilated.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            src_y0, src_y1 = max(0, -dy), min(height, height - dy)
+            src_x0, src_x1 = max(0, -dx), min(width, width - dx)
+            dst_y0, dst_y1 = max(0, dy), min(height, height + dy)
+            dst_x0, dst_x1 = max(0, dx), min(width, width + dx)
+            if src_y1 <= src_y0 or src_x1 <= src_x0:
+                continue
+            eroded[dst_y0:dst_y1, dst_x0:dst_x1] &= dilated[src_y0:src_y1, src_x0:src_x1]
+
+    fill_mask = eroded & ~hit
+    if not np.any(fill_mask):
+        return
+    nearest_packed = np.zeros_like(z_col_buf)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            src_y0, src_y1 = max(0, -dy), min(height, height - dy)
+            src_x0, src_x1 = max(0, -dx), min(width, width - dx)
+            dst_y0, dst_y1 = max(0, dy), min(height, height + dy)
+            dst_x0, dst_x1 = max(0, dx), min(width, width + dx)
+            if src_y1 <= src_y0 or src_x1 <= src_x0:
+                continue
+            np.maximum(
+                nearest_packed[dst_y0:dst_y1, dst_x0:dst_x1],
+                z_col_buf[src_y0:src_y1, src_x0:src_x1],
+                out=nearest_packed[dst_y0:dst_y1, dst_x0:dst_x1],
+            )
+    z_col_buf[fill_mask] = nearest_packed[fill_mask]
 
 
 def _rasterize_unified_vrm_watertight(
@@ -2920,6 +3342,7 @@ def _rasterize_unified_vrm_watertight(
                 hit_x = int(min_xf[idx]) + mx
                 np.maximum.at(z_flat, hit_y * width + hit_x, (zq << 24) | packed_rgb_c[idx])
 
+    _seal_single_pixel_raster_holes(z_col_buf)
     out_img = bg_rgba.copy()
     hit_mask = z_col_buf > 0
     out_img[hit_mask, 0] = ((z_col_buf[hit_mask] >> 16) & 0xFF).astype(np.uint8)
@@ -3152,6 +3575,7 @@ def _rasterize_triangles_watertight_zbuffer(
     if not finalize_image:
         return bg_rgba
 
+    _seal_single_pixel_raster_holes(z_col_buf)
     out_img = bg_rgba.copy()
     hit_mask = z_col_buf > 0
     out_img[hit_mask, 0] = ((z_col_buf[hit_mask] >> 16) & 0xFF).astype(np.uint8)
@@ -3240,6 +3664,7 @@ class RealtimeVRMStageEngine:
             supersample_override=1,
             yield_sleep=False,
             mirror_view=mirror_view,
+            stabilize_stage_camera=True,
         )
         if (rw, rh) != (out_w, out_h):
             pil_rgba = pil_rgba.resize((out_w, out_h), Image.Resampling.BILINEAR)
@@ -3260,6 +3685,8 @@ class VRMPoseThumbnailRenderer:
         self.vrm_model: Optional[VRMModel] = None
         self._rt_engine: Optional[RealtimeVRMStageEngine] = None
         self._mask_overlay_cache: Dict[Tuple[int, int, int, bool, int], Tuple["Image.Image", "Image.Image"]] = {}
+        self._stage_world_anchor: Optional[Dict[str, object]] = None
+        self._gizmo_drag_locked: bool = False
         self._load_error: Optional[str] = None
         self._loaded_once: bool = False
         if not lazy_load:
@@ -3284,6 +3711,7 @@ class VRMPoseThumbnailRenderer:
             self.vrm_path = discover_vrm_model_path(preferred_path=vrm_path, auto_create_proxy=True)
             self.vrm_model = None
             self._rt_engine = None
+            self._stage_world_anchor = None
             if self.vrm_path and os.path.isfile(self.vrm_path):
                 try:
                     self.vrm_model = VRMModel(self.vrm_path)
@@ -3339,6 +3767,60 @@ class VRMPoseThumbnailRenderer:
         self._mask_overlay_cache[key] = (mask, overlay_small)
         return mask, overlay_small
 
+    def set_gizmo_drag_lock(self, locked: bool) -> None:
+        self._gizmo_drag_locked = bool(locked)
+
+    def reset_stage_camera_anchor(self) -> None:
+        self._stage_world_anchor = None
+
+    def _resolve_stage_camera_framing(
+        self,
+        vrm: VRMModel,
+        cam_rot: "np.ndarray",
+        raw_min_pt: Optional["np.ndarray"],
+        raw_max_pt: Optional["np.ndarray"],
+        stabilize_stage_camera: bool,
+    ) -> Tuple["np.ndarray", float, float, float]:
+        """
+        Returns `(center_cam, span_x, span_y, floor_cam_y)`.
+        When `stabilize_stage_camera=True` (Interactive 3D Stage & Gizmo Studio):
+          - Anchors the stage camera to a fixed 3D World-Space Pivot `world_center_ref` and
+            constant reference span `(anchor_span_x, anchor_span_y)` for the active pose!
+          - Prevents outstretched hands/feet during Gizmo rotation or slider fine-tuning from
+            shifting the character body or auto-zooming the camera (`0.000000 px` pivot drift!).
+        """
+        bind_h = max(0.85, float(getattr(vrm, "bind_char_height", 1.38)))
+        if not stabilize_stage_camera:
+            if raw_min_pt is None or raw_max_pt is None:
+                raise ValueError("Camera bounds are required for thumbnail framing")
+            center = (raw_min_pt + raw_max_pt) * 0.5
+            span_x = max(bind_h * 0.30, float(raw_max_pt[0] - raw_min_pt[0]))
+            span_y = max(bind_h * 0.55, float(raw_max_pt[1] - raw_min_pt[1]))
+            return center, span_x, span_y, float(raw_min_pt[1])
+
+        anc = self._stage_world_anchor
+        if anc is None or anc.get("vrm_id") != id(vrm):
+            if raw_min_pt is None or raw_max_pt is None:
+                raise ValueError("Camera bounds are required to initialize the stage anchor")
+            raw_center_cam = (raw_min_pt + raw_max_pt) * 0.5
+            world_center_ref = cam_rot.T @ raw_center_cam
+            raw_floor_cam = np.array([raw_center_cam[0], float(raw_min_pt[1]), raw_center_cam[2]], dtype=np.float32)
+            world_floor_ref = cam_rot.T @ raw_floor_cam
+            span_x = max(bind_h * 0.68, float(raw_max_pt[0] - raw_min_pt[0]) * 1.12)
+            span_y = max(bind_h * 1.06, float(raw_max_pt[1] - raw_min_pt[1]) * 1.10)
+            anc = {
+                "vrm_id": id(vrm),
+                "world_center_ref": world_center_ref,
+                "world_floor_ref": world_floor_ref,
+                "span_x": span_x,
+                "span_y": span_y,
+            }
+            self._stage_world_anchor = anc
+
+        center_cam = cam_rot @ anc["world_center_ref"]
+        floor_cam = cam_rot @ anc["world_floor_ref"]
+        return center_cam, float(anc["span_x"]), float(anc["span_y"]), float(floor_cam[1])
+
     def render_pose_pil_image(
         self,
         ch_values: Dict[int, float],
@@ -3353,6 +3835,7 @@ class VRMPoseThumbnailRenderer:
         supersample_override: Optional[int] = None,
         yield_sleep: Optional[bool] = None,
         mirror_view: bool = False,
+        stabilize_stage_camera: bool = False,
     ) -> "Image.Image":
         if not HAS_PIL:
             raise RuntimeError("Pillow (PIL) is required to render pose thumbnails.")
@@ -3381,6 +3864,7 @@ class VRMPoseThumbnailRenderer:
                 zoom=zoom,
                 yield_sleep=do_yield,
                 mirror_view=mirror_view,
+                stabilize_stage_camera=stabilize_stage_camera,
             )
         else:
             self._render_fallback_mannequin(draw, ch_values, sw, sh, is_dark)
@@ -3404,6 +3888,7 @@ class VRMPoseThumbnailRenderer:
         zoom: float = 1.0,
         yield_sleep: bool = False,
         mirror_view: bool = False,
+        stabilize_stage_camera: bool = False,
     ) -> "Image.Image":
         overrides, hips_offset = map_93_channels_to_vrm_node_rotations(vrm, ch_values)
         global_mats = vrm.compute_global_node_matrices(overrides, hips_pos_offset=hips_offset)
@@ -3434,24 +3919,48 @@ class VRMPoseThumbnailRenderer:
             uc = vrm._build_unified_render_cache()
 
         if uc is not None and uc.get("n_tris", 0) > 0:
-            cam_pos, tri_shade = GLOBAL_GPU_ACCEL.skin_and_shade_unified_vrm(
-                vrm, global_mats, cam_rot, light_dir
+            cam_pos, tri_shade, vertex_shade = GLOBAL_GPU_ACCEL.skin_and_shade_unified_vrm(
+                vrm,
+                global_mats,
+                cam_rot,
+                light_dir,
+                return_vertex_shade=True,
             )
-            min_pt = cam_pos.min(axis=0)
-            max_pt = cam_pos.max(axis=0)
-            center = (min_pt + max_pt) * 0.5
-            bind_h = max(0.85, float(getattr(vrm, "bind_char_height", 1.38)))
-            span_x = max(bind_h * 0.30, float(max_pt[0] - min_pt[0]))
-            span_y = max(bind_h * 0.55, float(max_pt[1] - min_pt[1]))
+            anchor_ready = bool(
+                stabilize_stage_camera
+                and self._stage_world_anchor is not None
+                and self._stage_world_anchor.get("vrm_id") == id(vrm)
+            )
+            if anchor_ready:
+                raw_min_pt = None
+                raw_max_pt = None
+            else:
+                raw_min_pt = cam_pos.min(axis=0)
+                raw_max_pt = cam_pos.max(axis=0)
+            center, span_x, span_y, floor_cam_y = self._resolve_stage_camera_framing(
+                vrm, cam_rot, raw_min_pt, raw_max_pt, stabilize_stage_camera
+            )
             fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
 
-            try:
-                self._compute_joint_screen_dict_from_mats(
-                    vrm, global_mats, cam_rot, min_pt, max_pt, sw=sw, sh=sh, zoom=zoom, mirror_view=mirror_view
-                )
-            except Exception:
-                pass
-            floor_screen_y = min(sh - 8, int(sh * 0.5 - (min_pt[1] - center[1]) * fit_scale))
+            if stabilize_stage_camera:
+                try:
+                    self._compute_joint_screen_dict_from_mats(
+                        vrm,
+                        global_mats,
+                        cam_rot,
+                        raw_min_pt,
+                        raw_max_pt,
+                        sw=sw,
+                        sh=sh,
+                        zoom=zoom,
+                        mirror_view=mirror_view,
+                        ch_values=ch_values,
+                        overrides=overrides,
+                        stabilize_stage_camera=True,
+                    )
+                except Exception:
+                    pass
+            floor_screen_y = min(sh - 8, int(sh * 0.5 - (floor_cam_y - center[1]) * fit_scale))
             shadow_rx = int(max(16, min(sw * 0.36, span_x * fit_scale * 0.44)))
             shadow_ry = max(5, int(shadow_rx * 0.20))
             shadow_col = (10, 12, 18, 150) if is_dark else (226, 232, 240, 180)
@@ -3472,6 +3981,21 @@ class VRMPoseThumbnailRenderer:
             )
 
             bg_rgba = np.asarray(canvas, dtype=np.uint8)
+            if GLOBAL_GPU_ACCEL.enabled and stabilize_stage_camera:
+                hardware_image = GLOBAL_OFFSCREEN_GL_RASTERIZER.render_unified_vrm(
+                    uc,
+                    cam_pos,
+                    vertex_shade,
+                    center,
+                    fit_scale,
+                    sw,
+                    sh,
+                    bg_rgba,
+                    mirror_view=mirror_view,
+                )
+                if hardware_image is not None:
+                    return Image.fromarray(hardware_image, mode="RGBA")
+
             x_dir_sign = -1.0 if mirror_view else 1.0
             scr_x = np.float32(sw * 0.5) + (cam_pos[:, 0] - np.float32(center[0])) * np.float32(fit_scale * x_dir_sign)
             scr_y = np.float32(sh * 0.5) - (cam_pos[:, 1] - np.float32(center[1])) * np.float32(fit_scale)
@@ -3507,6 +4031,39 @@ class VRMPoseThumbnailRenderer:
         "rightFoot",
     )
 
+    GIZMO_JOINT_CHANNEL_MAP: Dict[str, Dict[str, Tuple[int, str]]] = {
+        "head": {"x": (13, "head"), "y": (15, "head"), "z": (14, "head")},
+        "neck": {"x": (10, "neck"), "y": (12, "neck"), "z": (11, "neck")},
+        "chest": {"x": (4, "chest"), "y": (6, "chest"), "z": (5, "chest")},
+        "spine": {"x": (1, "spine"), "y": (3, "spine"), "z": (2, "spine")},
+        "hips": {"x": (90, "hips"), "y": (92, "hips"), "z": (91, "hips")},
+        "leftShoulder": {"x": (32, "leftShoulder"), "y": (33, "leftShoulder"), "z": (34, "leftUpperArm")},
+        "rightShoulder": {"x": (41, "rightShoulder"), "y": (42, "rightShoulder"), "z": (43, "rightUpperArm")},
+        "leftUpperArm": {"x": (34, "leftUpperArm"), "y": (35, "leftUpperArm"), "z": (36, "leftUpperArm")},
+        "rightUpperArm": {"x": (43, "rightUpperArm"), "y": (44, "rightUpperArm"), "z": (45, "rightUpperArm")},
+        "leftLowerArm": {"x": (37, "leftLowerArm"), "y": (38, "leftLowerArm"), "z": (32, "leftShoulder")},
+        "rightLowerArm": {"x": (46, "rightLowerArm"), "y": (47, "rightLowerArm"), "z": (41, "rightShoulder")},
+        "leftHand": {"x": (39, "leftHand"), "y": (38, "leftLowerArm"), "z": (40, "leftHand")},
+        "rightHand": {"x": (48, "rightHand"), "y": (47, "rightLowerArm"), "z": (49, "rightHand")},
+        "leftUpperLeg": {"x": (16, "leftUpperLeg"), "y": (18, "leftUpperLeg"), "z": (17, "leftUpperLeg")},
+        "rightUpperLeg": {"x": (24, "rightUpperLeg"), "y": (26, "rightUpperLeg"), "z": (25, "rightUpperLeg")},
+        "leftLowerLeg": {"x": (19, "leftLowerLeg"), "y": (20, "leftLowerLeg"), "z": (21, "leftFoot")},
+        "rightLowerLeg": {"x": (27, "rightLowerLeg"), "y": (28, "rightLowerLeg"), "z": (29, "rightFoot")},
+        "leftFoot": {"x": (21, "leftFoot"), "y": (22, "leftFoot"), "z": (23, "leftToes")},
+        "rightFoot": {"x": (29, "rightFoot"), "y": (30, "rightFoot"), "z": (31, "rightToes")},
+    }
+
+    _GIZMO_CH_REST_DEFAULTS: Dict[int, float] = {
+        16: 0.55,
+        24: 0.55,
+        19: 1.0,
+        27: 1.0,
+        34: -0.50,
+        43: -0.50,
+        37: 0.90,
+        46: 0.90,
+    }
+
     SKELETON_BONE_LINKS: Tuple[Tuple[str, str], ...] = (
         ("hips", "spine"),
         ("spine", "chest"),
@@ -3526,6 +4083,94 @@ class VRMPoseThumbnailRenderer:
         ("rightLowerLeg", "rightFoot"),
     )
 
+    def _compute_exact_gizmo_axis_normals(
+        self,
+        vrm: VRMModel,
+        ch_values: Optional[Dict[int, float]],
+        overrides: Dict[int, Tuple[float, float, float, float]],
+        global_mats: Dict[int, "np.ndarray"],
+        cam_rot: "np.ndarray",
+        mirror_view: bool = False,
+    ) -> Dict[Tuple[int, str], Tuple[float, float, float]]:
+        """
+        Computes the exact signed 3D rotation axis `(vx, vy, vz)` in camera/view space for each
+        `(channel_id, bone_name)` in `GIZMO_JOINT_CHANNEL_MAP` by evaluating the bone's rotation
+        derivative `dq_local = q_bind_w^-1 * (q_0^-1 * q_1) * q_bind_w` from `map_93_channels_to_vrm_node_rotations`.
+        Guarantees that every X/Y/Z Gizmo ring lies in the true 3D plane of its channel and drags
+        in the exact visual direction of the bone at any camera orbit or mirror state!
+        """
+        hb = vrm.human_bones
+        base_ch = dict(ch_values or {})
+        x_dir_sign = -1.0 if mirror_view else 1.0
+
+        # Non-overlapping channel batches so we evaluate all 44 Gizmo channels in just 9 fast calls
+        batches: List[Tuple[int, ...]] = [
+            (13, 10, 4, 32, 41, 34, 43, 37, 46, 39, 48, 16, 24, 19, 27, 21, 29),
+            (15, 12, 6, 33, 42, 35, 44, 38, 47, 18, 26, 20, 28, 22, 30),
+            (14, 11, 5, 36, 45, 40, 49, 17, 25, 23, 31),
+            (1,),
+            (2,),
+            (3,),
+            (90,),
+            (91,),
+            (92,),
+        ]
+        pert_overrides_by_ch: Dict[int, Tuple[Dict[int, Tuple[float, float, float, float]], float]] = {}
+        for batch in batches:
+            pert_ch = dict(base_ch)
+            step_by_c: Dict[int, float] = {}
+            for c in batch:
+                default_v = self._GIZMO_CH_REST_DEFAULTS.get(c, 0.0)
+                cur_v = max(-1.0, min(1.0, float(base_ch.get(c, default_v))))
+                # For hinge stretch channels (19, 27, 37, 46) that clamp at +1.0, perturb downward when > 0.0
+                if c in (19, 27, 37, 46):
+                    step = -0.05 if cur_v > -0.85 else 0.05
+                else:
+                    step = 0.05 if cur_v <= 0.85 else -0.05
+                pert_ch[c] = cur_v + step
+                step_by_c[c] = step
+            p_ov, _ = map_93_channels_to_vrm_node_rotations(vrm, pert_ch)
+            for c in batch:
+                pert_overrides_by_ch[c] = (p_ov, 1.0 if step_by_c[c] > 0.0 else -1.0)
+
+        out_axes: Dict[Tuple[int, str], Tuple[float, float, float]] = {}
+        for j_map in self.GIZMO_JOINT_CHANNEL_MAP.values():
+            for cid, b_name in j_map.values():
+                key = (cid, b_name)
+                if key in out_axes:
+                    continue
+                node_idx = hb.get(b_name)
+                if node_idx is None and b_name == "chest":
+                    node_idx = hb.get("upperChest")
+                elif node_idx is None and b_name == "leftToes":
+                    node_idx = hb.get("leftFoot")
+                elif node_idx is None and b_name == "rightToes":
+                    node_idx = hb.get("rightFoot")
+                if node_idx is None or node_idx not in global_mats or cid not in pert_overrides_by_ch:
+                    continue
+                p_ov, s_sign = pert_overrides_by_ch[cid]
+                q_0 = overrides.get(node_idx, (0.0, 0.0, 0.0, 1.0))
+                q_1 = p_ov.get(node_idx, (0.0, 0.0, 0.0, 1.0))
+                q_bind_w = vrm.bind_world_rotations.get(node_idx, (0.0, 0.0, 0.0, 1.0))
+                q_bind_w_inv = quat_conjugate(q_bind_w)
+                dq_world = quat_mul(quat_conjugate(q_0), q_1)
+                dq_local = quat_mul(quat_mul(q_bind_w_inv, dq_world), q_bind_w)
+                if dq_local[3] < 0.0:
+                    dq_local = (-dq_local[0], -dq_local[1], -dq_local[2], -dq_local[3])
+                loc_vec = np.array(
+                    [dq_local[0] * s_sign, dq_local[1] * s_sign, dq_local[2] * s_sign],
+                    dtype=np.float32,
+                )
+                r_cam = cam_rot @ global_mats[node_idx][:3, :3]
+                ax_cam = r_cam @ loc_vec
+                vx = float(ax_cam[0])
+                vy = float(ax_cam[1]) * x_dir_sign
+                vz = float(ax_cam[2]) * x_dir_sign
+                ln = math.sqrt(vx * vx + vy * vy + vz * vz)
+                if ln > 1e-6:
+                    out_axes[key] = (vx / ln, vy / ln, vz / ln)
+        return out_axes
+
     def project_major_joints_to_screen(
         self,
         ch_values: Dict[int, float],
@@ -3533,11 +4178,12 @@ class VRMPoseThumbnailRenderer:
         pitch_offset_deg: float = 0.0,
         zoom: float = 1.0,
         mirror_view: bool = False,
+        stabilize_stage_camera: bool = True,
     ) -> Dict[str, Dict[str, object]]:
         """
         Projects all major humanoid joints into normalized `[0.0, 1.0]` screen coordinates
         `{"nx": float, "ny": float, "z": float, "axes": {"x": (ux,uy,uz), "y": (vx,vy,vz), "z": (wx,wy,wz)}}`
-        using the exact same camera rotation, bounding-box center, and fit_scale as `_render_vrm_skinned_mesh`.
+        using the exact same camera rotation, stabilized stage pivot, and fit_scale as `_render_vrm_skinned_mesh`.
         """
         vrm = self.ensure_vrm_loaded()
         if vrm is None or not HAS_NUMPY or not vrm.primitives:
@@ -3567,7 +4213,6 @@ class VRMPoseThumbnailRenderer:
             ], dtype=np.float32)
             cam_rot = rot_x @ rot_y
 
-            # Use cached bounding box or fast bone-based bounds if unified_cache is available
             uc = getattr(vrm, "unified_cache", None)
             if uc is not None and uc.get("n_tris", 0) > 0:
                 light_dir = np.array([0.32, 0.55, 0.77], dtype=np.float32)
@@ -3583,7 +4228,16 @@ class VRMPoseThumbnailRenderer:
                 max_pt = arr_pts.max(axis=0) + 0.15
 
             return self._compute_joint_screen_dict_from_mats(
-                vrm, global_mats, cam_rot, min_pt, max_pt, zoom=zoom, mirror_view=mirror_view
+                vrm,
+                global_mats,
+                cam_rot,
+                min_pt,
+                max_pt,
+                zoom=zoom,
+                mirror_view=mirror_view,
+                ch_values=ch_values,
+                overrides=overrides,
+                stabilize_stage_camera=stabilize_stage_camera,
             )
         except Exception:
             return self._fallback_projected_joints(mirror_view=mirror_view)
@@ -3593,19 +4247,30 @@ class VRMPoseThumbnailRenderer:
         vrm: VRMModel,
         global_mats: Dict[int, "np.ndarray"],
         cam_rot: "np.ndarray",
-        min_pt: "np.ndarray",
-        max_pt: "np.ndarray",
+        min_pt: Optional["np.ndarray"],
+        max_pt: Optional["np.ndarray"],
         sw: int = 340,
         sh: int = 420,
         zoom: float = 1.0,
         mirror_view: bool = False,
+        ch_values: Optional[Dict[int, float]] = None,
+        overrides: Optional[Dict[int, Tuple[float, float, float, float]]] = None,
+        stabilize_stage_camera: bool = True,
     ) -> Dict[str, Dict[str, object]]:
-        center = (min_pt + max_pt) * 0.5
-        bind_h = max(0.85, float(getattr(vrm, "bind_char_height", 1.38)))
-        span_x = max(bind_h * 0.30, float(max_pt[0] - min_pt[0]))
-        span_y = max(bind_h * 0.55, float(max_pt[1] - min_pt[1]))
+        center, span_x, span_y, _ = self._resolve_stage_camera_framing(
+            vrm, cam_rot, min_pt, max_pt, stabilize_stage_camera
+        )
         fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
         x_dir_sign = -1.0 if mirror_view else 1.0
+
+        exact_axes: Dict[Tuple[int, str], Tuple[float, float, float]] = {}
+        if overrides is not None:
+            try:
+                exact_axes = self._compute_exact_gizmo_axis_normals(
+                    vrm, ch_values, overrides, global_mats, cam_rot, mirror_view=mirror_view
+                )
+            except Exception:
+                exact_axes = {}
 
         hb = vrm.human_bones
         out: Dict[str, Dict[str, object]] = {}
@@ -3635,14 +4300,19 @@ class VRMPoseThumbnailRenderer:
                     return (1.0, 0.0, 0.0) if col_idx == 0 else ((0.0, 1.0, 0.0) if col_idx == 1 else (0.0, 0.0, 1.0))
                 return (vx / ln, vy / ln, vz / ln)
 
+            j_ch_map = self.GIZMO_JOINT_CHANNEL_MAP.get(j_key, {})
+            ax_x = exact_axes.get(j_ch_map.get("x", (-1, ""))) or _norm_col(0)
+            ax_y = exact_axes.get(j_ch_map.get("y", (-1, ""))) or _norm_col(1)
+            ax_z = exact_axes.get(j_ch_map.get("z", (-1, ""))) or _norm_col(2)
+
             out[j_key] = {
                 "nx": nx,
                 "ny": ny,
                 "z": float(p_cam[2]),
                 "axes": {
-                    "x": _norm_col(0),
-                    "y": _norm_col(1),
-                    "z": _norm_col(2),
+                    "x": ax_x,
+                    "y": ax_y,
+                    "z": ax_z,
                 },
             }
 
@@ -3701,7 +4371,7 @@ class VRMPoseThumbnailRenderer:
 # 7. SQLITE WAL DATABASE (`MinitoPoseDatabase`) + `tqdm` PROGRESS & LOW-PRIORITY ENGINE
 # ==============================================================================
 
-THUMB_CACHE_VERSION = 12
+THUMB_CACHE_VERSION = 29
 DB_FILENAME = "minito_pose_library.db"
 
 
@@ -3718,7 +4388,7 @@ def lower_current_thread_priority() -> None:
             kernel32 = ctypes.windll.kernel32
             h_thread = kernel32.GetCurrentThread()
             # THREAD_PRIORITY_BELOW_NORMAL = -1, THREAD_PRIORITY_LOWEST = -2
-            kernel32.SetThreadPriority(h_thread, -2)
+            kernel32.SetThreadPriority(h_thread, -1)
         elif hasattr(os, "nice"):
             try:
                 os.nice(10)
@@ -4158,17 +4828,23 @@ class PoseThumbnailService:
         self.thumb_height = thumb_height
         self.renderer = VRMPoseThumbnailRenderer(lazy_load=True)
         self._pixmap_cache: Dict[str, object] = {}
+        self._ram_pixmap_by_fast_key: Dict[Tuple[str, int, int, bool], object] = {}
+        self._ram_pil_by_fast_key: Dict[Tuple[str, int, int, bool], "Image.Image"] = {}
         self._pil_cache: Dict[str, "Image.Image"] = {}
         self._disk_path_cache: Dict[Tuple[str, int, int, bool], str] = {}
         self._missing_disk_set: set = set()
+        self._file_signature_cache: Dict[Tuple[str, int, int], str] = {}
         self._lock = threading.RLock()
 
     def clear_memory_cache(self) -> None:
         with self._lock:
             self._pixmap_cache.clear()
+            self._ram_pixmap_by_fast_key.clear()
+            self._ram_pil_by_fast_key.clear()
             self._pil_cache.clear()
             self._disk_path_cache.clear()
             self._missing_disk_set.clear()
+            self._file_signature_cache.clear()
 
     def set_vrm_model_path(self, vrm_path: str) -> str:
         resolved = os.path.abspath(vrm_path)
@@ -4190,6 +4866,39 @@ class PoseThumbnailService:
             pass
         return resolved
 
+    def _stable_file_signature(self, filepath: str) -> str:
+        """Content-based cache invalidation that survives harmless mtime changes."""
+        try:
+            stat_result = os.stat(filepath)
+            file_size = int(stat_result.st_size)
+            mtime_ns = int(getattr(stat_result, "st_mtime_ns", int(stat_result.st_mtime * 1e9)))
+            key = (os.path.normcase(os.path.abspath(filepath)), file_size, mtime_ns)
+            with self._lock:
+                cached = self._file_signature_cache.get(key)
+            if cached is not None:
+                return cached
+
+            digest = hashlib.sha1()
+            digest.update(str(file_size).encode("ascii"))
+            with open(filepath, "rb") as stream:
+                if file_size <= 8 * 1024 * 1024:
+                    while True:
+                        chunk = stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                else:
+                    sample_size = 64 * 1024
+                    digest.update(stream.read(sample_size))
+                    stream.seek(max(0, file_size - sample_size))
+                    digest.update(stream.read(sample_size))
+            signature = f"{file_size}_{digest.hexdigest()}"
+            with self._lock:
+                self._file_signature_cache[key] = signature
+            return signature
+        except OSError:
+            return "0_0"
+
     def _get_disk_cache_png_path(
         self,
         anim_filepath: str,
@@ -4202,21 +4911,13 @@ class PoseThumbnailService:
         with self._lock:
             if cache_tuple in self._disk_path_cache:
                 return self._disk_path_cache[cache_tuple]
-        try:
-            st = os.stat(anim_filepath)
-            anim_sig = f"{getattr(st, 'st_mtime_ns', int(st.st_mtime * 1e9))}_{st.st_size}"
-        except OSError:
-            anim_sig = "0_0"
+        anim_sig = self._stable_file_signature(anim_filepath)
 
         vrm_sig = "proxy"
         if not self.renderer.vrm_path:
             self.renderer.vrm_path = discover_vrm_model_path(preferred_path=self.renderer._preferred_vrm_path, auto_create_proxy=False)
         if self.renderer.vrm_path and os.path.isfile(self.renderer.vrm_path):
-            try:
-                vst = os.stat(self.renderer.vrm_path)
-                vrm_sig = f"{os.path.basename(self.renderer.vrm_path)}_{getattr(vst, 'st_mtime_ns', int(vst.st_mtime * 1e9))}_{vst.st_size}"
-            except OSError:
-                pass
+            vrm_sig = f"{os.path.basename(self.renderer.vrm_path)}_{self._stable_file_signature(self.renderer.vrm_path)}"
 
         theme_tag = "dark" if is_dark else "light"
         raw_key = f"v{THUMB_CACHE_VERSION}::{os.path.normcase(os.path.abspath(anim_filepath))}::{anim_sig}::{vrm_sig}::{width}x{height}::{theme_tag}"
@@ -4249,6 +4950,7 @@ class PoseThumbnailService:
         h = height or self.thumb_height
         png_path = self._get_disk_cache_png_path(anim_filepath, w, h, is_dark, pose_root=pose_root)
         db_key = os.path.basename(png_path)
+        fast_key = self._make_fast_ram_key(anim_filepath, w, h, is_dark)
 
         with self._lock:
             if png_path in self._pil_cache:
@@ -4263,6 +4965,8 @@ class PoseThumbnailService:
                     rgba = im.convert("RGBA").copy()
                 with self._lock:
                     self._pil_cache[png_path] = rgba
+                    self._ram_pil_by_fast_key[fast_key] = rgba
+                    self._missing_disk_set.discard(png_path)
                 return rgba
             except Exception:
                 pass
@@ -4273,6 +4977,8 @@ class PoseThumbnailService:
                     rgba = im.convert("RGBA").copy()
                 with self._lock:
                     self._pil_cache[png_path] = rgba
+                    self._ram_pil_by_fast_key[fast_key] = rgba
+                    self._missing_disk_set.discard(png_path)
                 return rgba
             except Exception:
                 pass
@@ -4312,6 +5018,7 @@ class PoseThumbnailService:
                 adapted = Image.alpha_composite(adapted, overlay_small)
                 with self._lock:
                     self._pil_cache[png_path] = adapted
+                    self._ram_pil_by_fast_key[fast_key] = adapted
                 return adapted
             except Exception:
                 pass
@@ -4362,10 +5069,43 @@ class PoseThumbnailService:
         except OSError:
             pass
 
+        fkey = self._make_fast_ram_key(anim_filepath, w, h, is_dark)
         with self._lock:
             self._pil_cache[png_path] = rendered
+            self._ram_pil_by_fast_key[fkey] = rendered
             self._missing_disk_set.discard(png_path)
         return rendered
+
+    @staticmethod
+    def _make_fast_ram_key(anim_filepath: str, w: int, h: int, is_dark: bool) -> Tuple[str, int, int, bool]:
+        return (os.path.normcase(os.path.abspath(anim_filepath)), int(w), int(h), bool(is_dark))
+
+    def get_pose_qpixmap_ram_only(
+        self,
+        anim_filepath: str,
+        is_dark: bool = False,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> Optional["QtGui.QPixmap"]:
+        """
+        O(1) Main-Thread Safe Lookup: checks ONLY in-memory `_ram_pixmap_by_fast_key` and `_ram_pil_by_fast_key`
+        without calling `os.stat()` or opening SQLite connections, so `_rebuild_pose_cards_ui()` never blocks!
+        """
+        if not HAS_QT or not HAS_PIL:
+            return None
+        w = int(width or self.thumb_width)
+        h = int(height or self.thumb_height)
+        fkey = self._make_fast_ram_key(anim_filepath, w, h, is_dark)
+        pix = self._ram_pixmap_by_fast_key.get(fkey)
+        if pix is not None:
+            return pix  # type: ignore[return-value]
+        pil_im = self._ram_pil_by_fast_key.get(fkey)
+        if pil_im is not None:
+            qpix = pil_to_qpixmap(pil_im)
+            if qpix is not None:
+                self._ram_pixmap_by_fast_key[fkey] = qpix
+                return qpix
+        return None
 
     def get_pose_qpixmap_if_cached(
         self,
@@ -4377,19 +5117,27 @@ class PoseThumbnailService:
     ) -> Optional["QtGui.QPixmap"]:
         if not HAS_QT or not HAS_PIL:
             return None
-        w = width or self.thumb_width
-        h = height or self.thumb_height
+        w = int(width or self.thumb_width)
+        h = int(height or self.thumb_height)
+        fkey = self._make_fast_ram_key(anim_filepath, w, h, is_dark)
+        fast_pix = self._ram_pixmap_by_fast_key.get(fkey)
+        if fast_pix is not None:
+            return fast_pix  # type: ignore[return-value]
         png_path = self._get_disk_cache_png_path(anim_filepath, w, h, is_dark, pose_root=pose_root)
         with self._lock:
             if png_path in self._pixmap_cache:
-                return self._pixmap_cache[png_path]  # type: ignore[return-value]
+                pix_c = self._pixmap_cache[png_path]
+                self._ram_pixmap_by_fast_key[fkey] = pix_c
+                return pix_c  # type: ignore[return-value]
         pil_im = self.get_pose_pil_if_cached(anim_filepath, is_dark=is_dark, pose_root=pose_root, width=w, height=h)
         if pil_im is None:
             return None
+        self._ram_pil_by_fast_key[fkey] = pil_im
         pix = pil_to_qpixmap(pil_im)
         if pix is not None:
             with self._lock:
                 self._pixmap_cache[png_path] = pix
+                self._ram_pixmap_by_fast_key[fkey] = pix
         return pix
 
     def get_or_create_pose_qpixmap(

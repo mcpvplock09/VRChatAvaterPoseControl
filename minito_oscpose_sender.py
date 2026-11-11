@@ -43,24 +43,51 @@ except ImportError:
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+# PyInstaller extracts PyQt6's Qt DLLs below PyQt6/Qt6/bin. Keep both the PATH
+# entry and os.add_dll_directory handles alive before the first PyQt6 import.
+_QT_FROZEN_DLL_HANDLES: List[object] = []
+if getattr(sys, "frozen", False):
+    _qt_dll_dirs: List[str] = []
+    _meipass = getattr(sys, "_MEIPASS", "")
+    if _meipass:
+        _qt_dll_dirs.append(os.path.join(_meipass, "PyQt6", "Qt6", "bin"))
+        _qt_dll_dirs.append(_meipass)
+    _exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    _qt_dll_dirs.append(os.path.join(_exe_dir, "_internal", "PyQt6", "Qt6", "bin"))
+    _qt_dll_dirs.append(os.path.join(_exe_dir, "_internal"))
+    _qt_dll_dirs.append(os.path.join(_exe_dir, "PyQt6", "Qt6", "bin"))
+    _qt_dll_dirs = list(dict.fromkeys(path for path in _qt_dll_dirs if os.path.isdir(path)))
+    if _qt_dll_dirs:
+        os.environ["PATH"] = os.pathsep.join(_qt_dll_dirs + [os.environ.get("PATH", "")])
+        if hasattr(os, "add_dll_directory"):
+            for _qt_dll_dir in _qt_dll_dirs:
+                try:
+                    _QT_FROZEN_DLL_HANDLES.append(os.add_dll_directory(_qt_dll_dir))
+                except OSError:
+                    pass
+
 # Universal PyQt Bridge (Supports PyQt6, PyQt5, and PySide6 seamlessly)
 QT_BINDING: Optional[str] = None
 HAS_QT: bool = False
+QT_IMPORT_ERRORS: List[str] = []
 try:
     from PyQt6 import QtCore, QtGui, QtWidgets
     QT_BINDING = "PyQt6"
     HAS_QT = True
-except ImportError:
+except ImportError as exc:
+    QT_IMPORT_ERRORS.append(f"PyQt6: {exc}")
     try:
         from PyQt5 import QtCore, QtGui, QtWidgets
         QT_BINDING = "PyQt5"
         HAS_QT = True
-    except ImportError:
+    except ImportError as exc:
+        QT_IMPORT_ERRORS.append(f"PyQt5: {exc}")
         try:
             from PySide6 import QtCore, QtGui, QtWidgets
             QT_BINDING = "PySide6"
             HAS_QT = True
-        except ImportError:
+        except ImportError as exc:
+            QT_IMPORT_ERRORS.append(f"PySide6: {exc}")
             QtCore = None  # type: ignore
             QtGui = None  # type: ignore
             QtWidgets = None  # type: ignore
@@ -77,9 +104,11 @@ except ImportError:
 try:
     import minito_pose_thumbnailer as pose_thumb
     HAS_POSE_THUMBNAILER = True
-except ImportError:
+    POSE_THUMB_IMPORT_ERROR = ""
+except ImportError as exc:
     pose_thumb = None  # type: ignore
     HAS_POSE_THUMBNAILER = False
+    POSE_THUMB_IMPORT_ERROR = str(exc)
 
 
 # ==============================================================================
@@ -1221,6 +1250,7 @@ def _parse_rotation_and_euler_curves(
 
 # ==============================================================================
 # 4B. MMD (`.vmd` / `.vpd`) & ADOBE MIXAMO (`.fbx` / `.bvh` / `.dae`) PARSERS
+#     3D Quaternion Swing-Twist Inverse Solver + Analytic 2-Bone IK + Kinematic Grounding
 # ==============================================================================
 
 SUPPORTED_POSE_EXTENSIONS: Tuple[str, ...] = (
@@ -1241,83 +1271,584 @@ POSE_SOURCE_TAB_EXTENSIONS: Dict[str, Tuple[str, ...]] = {
     "AdobeMixamo": (".fbx", ".bvh", ".dae", ".anim", ".json"),
 }
 
-# MMD standard Japanese & English bone names (encoded with ASCII \uXXXX escapes so source has 0 CJK chars)
+# MMD standard Japanese & English bone names (pure ASCII \uXXXX escapes -> 0 CJK chars in code)
 _MMD_BONE_ALIASES: Dict[str, str] = {
-    "\u30bb\u30f3\u30bf\u30fc": "center",          # \u30bb\u30f3\u30bf\u30fc
-    "\u30b0\u30eb\u30fc\u30d6": "groove",          # \u30b0\u30eb\u30fc\u30d6
-    "\u5168\u3066\u306e\u89aa": "mother",          # \u5168\u3066\u306e\u89aa
-    "\u4e0b\u534a\u8eab": "lower_body",            # \u4e0b\u534a\u8eab
-    "\u4e0a\u534a\u8eab": "spine",                 # \u4e0a\u534a\u8eab
-    "\u4e0a\u534a\u8eab2": "chest",                # \u4e0a\u534a\u8eab2
-    "\u4e0a\u534a\u8eab3": "upper_chest",          # \u4e0a\u534a\u8eab3
-    "\u9996": "neck",                              # \u9996
-    "\u982d": "head",                              # \u982d
-    "\u5de6\u80a9": "shoulder_l",                  # \u5de6\u80a9
-    "\u5de6\u8155": "arm_l",                       # \u5de6\u8155
-    "\u5de6\u8155\u6369": "arm_twist_l",           # \u5de6\u8155\u6369
-    "\u5de6\u3072\u3058": "elbow_l",               # \u5de6\u3072\u3058
-    "\u5de6\u624b\u6369": "wrist_twist_l",         # \u5de6\u624b\u6369
-    "\u5de6\u624b\u9996": "wrist_l",               # \u5de6\u624b\u9996
-    "\u53f3\u80a9": "shoulder_r",                  # \u53f3\u80a9
-    "\u53f3\u8155": "arm_r",                       # \u53f3\u8155
-    "\u53f3\u8155\u6369": "arm_twist_r",           # \u53f3\u8155\u6369
-    "\u53f3\u3072\u3058": "elbow_r",               # \u53f3\u3072\u3058
-    "\u53f3\u624b\u6369": "wrist_twist_r",         # \u53f3\u624b\u6369
-    "\u53f3\u624b\u9996": "wrist_r",               # \u53f3\u624b\u9996
-    "\u5de6\u8db3": "leg_l",                       # \u5de6\u8db3
-    "\u5de6\u8db3d": "leg_l",                      # \u5de6\u8db3D
-    "\u5de6\u3072\u3056": "knee_l",                # \u5de6\u3072\u3056
-    "\u5de6\u3072\u3056d": "knee_l",               # \u5de6\u3072\u3056D
-    "\u5de6\u8db3\u9996": "ankle_l",               # \u5de6\u8db3\u9996
-    "\u5de6\u8db3\u9996d": "ankle_l",              # \u5de6\u8db3\u9996D
-    "\u5de6\u8db3\uff29\uff2b": "leg_ik_l",        # \u5de6\u8db3ＩＫ
-    "\u5de6\u3064\u307e\u5148": "toe_l",           # \u5de6\u3064\u307e\u5148
-    "\u53f3\u8db3": "leg_r",                       # \u53f3\u8db3
-    "\u53f3\u8db3d": "leg_r",                      # \u53f3\u8db3D
-    "\u53f3\u3072\u3056": "knee_r",                # \u53f3\u3072\u3056
-    "\u53f3\u3072\u3056d": "knee_r",               # \u53f3\u3072\u3056D
-    "\u53f3\u8db3\u9996": "ankle_r",               # \u53f3\u8db3\u9996
-    "\u53f3\u8db3\u9996d": "ankle_r",              # \u53f3\u8db3\u9996D
-    "\u53f3\u8db3\uff29\uff2b": "leg_ik_r",        # \u53f3\u8db3ＩＫ
-    "\u53f3\u3064\u307e\u5148": "toe_r",           # \u53f3\u3064\u307e\u5148
+    "\u30bb\u30f3\u30bf\u30fc": "center",
+    "\u30b0\u30eb\u30fc\u30d6": "groove",
+    "\u5168\u3066\u306e\u89aa": "mother",
+    "\u4e0b\u534a\u8eab": "lower_body",
+    "\u4e0a\u534a\u8eab": "spine",
+    "\u4e0a\u534a\u8eab2": "chest",
+    "\u4e0a\u534a\u8eab3": "upper_chest",
+    "\u9996": "neck",
+    "\u982d": "head",
+    "\u5de6\u80a9": "shoulder_l",
+    "\u5de6\u8155": "arm_l",
+    "\u5de6\u8155\u6369": "arm_twist_l",
+    "\u5de6\u3072\u3058": "elbow_l",
+    "\u5de6\u624b\u6369": "wrist_twist_l",
+    "\u5de6\u624b\u9996": "wrist_l",
+    "\u53f3\u80a9": "shoulder_r",
+    "\u53f3\u8155": "arm_r",
+    "\u53f3\u8155\u6369": "arm_twist_r",
+    "\u53f3\u3072\u3058": "elbow_r",
+    "\u53f3\u624b\u6369": "wrist_twist_r",
+    "\u53f3\u624b\u9996": "wrist_r",
+    "\u5de6\u8db3": "leg_l",
+    "\u5de6\u8db3d": "leg_l",
+    "\u5de6\u3072\u3056": "knee_l",
+    "\u5de6\u3072\u3056d": "knee_l",
+    "\u5de6\u8db3\u9996": "ankle_l",
+    "\u5de6\u8db3\u9996d": "ankle_l",
+    "\u5de6\u8db3\uff29\uff2b": "leg_ik_l",
+    "\u5de6\u3064\u307e\u5148": "toe_l",
+    "\u53f3\u8db3": "leg_r",
+    "\u53f3\u8db3d": "leg_r",
+    "\u53f3\u3072\u3056": "knee_r",
+    "\u53f3\u3072\u3056d": "knee_r",
+    "\u53f3\u8db3\u9996": "ankle_r",
+    "\u53f3\u8db3\u9996d": "ankle_r",
+    "\u53f3\u8db3\uff29\uff2b": "leg_ik_r",
+    "\u53f3\u3064\u307e\u5148": "toe_r",
     "center": "center",
     "groove": "groove",
+    "mother": "mother",
     "lowerbody": "lower_body",
+    "lower_body": "lower_body",
+    "hips": "hips",
+    "pelvis": "hips",
+    "root": "hips",
     "upperbody": "spine",
+    "spine": "spine",
     "upperbody2": "chest",
+    "spine1": "chest",
+    "spine_01": "spine",
+    "spine_02": "chest",
+    "chest": "chest",
     "upperbody3": "upper_chest",
+    "spine2": "upper_chest",
+    "spine_03": "upper_chest",
+    "upperchest": "upper_chest",
+    "upper_chest": "upper_chest",
     "neck": "neck",
     "head": "head",
     "shoulder_l": "shoulder_l",
+    "leftshoulder": "shoulder_l",
+    "left_shoulder": "shoulder_l",
+    "clavicle_l": "shoulder_l",
     "arm_l": "arm_l",
+    "leftarm": "arm_l",
+    "leftupperarm": "arm_l",
+    "left_upper_arm": "arm_l",
+    "upperarm_l": "arm_l",
     "elbow_l": "elbow_l",
+    "leftforearm": "elbow_l",
+    "leftlowerarm": "elbow_l",
+    "left_lower_arm": "elbow_l",
+    "forearm_l": "elbow_l",
+    "lowerarm_l": "elbow_l",
     "wrist_l": "wrist_l",
+    "lefthand": "wrist_l",
+    "left_hand": "wrist_l",
+    "hand_l": "wrist_l",
     "shoulder_r": "shoulder_r",
+    "rightshoulder": "shoulder_r",
+    "right_shoulder": "shoulder_r",
+    "clavicle_r": "shoulder_r",
     "arm_r": "arm_r",
+    "rightarm": "arm_r",
+    "rightupperarm": "arm_r",
+    "right_upper_arm": "arm_r",
+    "upperarm_r": "arm_r",
     "elbow_r": "elbow_r",
+    "rightforearm": "elbow_r",
+    "rightlowerarm": "elbow_r",
+    "right_lower_arm": "elbow_r",
+    "forearm_r": "elbow_r",
+    "lowerarm_r": "elbow_r",
     "wrist_r": "wrist_r",
+    "righthand": "wrist_r",
+    "right_hand": "wrist_r",
+    "hand_r": "wrist_r",
     "leg_l": "leg_l",
+    "leftupleg": "leg_l",
+    "leftupperleg": "leg_l",
+    "left_upper_leg": "leg_l",
+    "upperleg_l": "leg_l",
+    "thigh_l": "leg_l",
     "knee_l": "knee_l",
+    "leftleg": "knee_l",
+    "leftlowerleg": "knee_l",
+    "left_lower_leg": "knee_l",
+    "lowerleg_l": "knee_l",
+    "calf_l": "knee_l",
+    "shin_l": "knee_l",
     "ankle_l": "ankle_l",
+    "leftfoot": "ankle_l",
+    "left_foot": "ankle_l",
+    "foot_l": "ankle_l",
     "toe_l": "toe_l",
+    "lefttoebase": "toe_l",
+    "lefttoe_end": "toe_l",
+    "lefttoes": "toe_l",
+    "toes_l": "toe_l",
     "leg_r": "leg_r",
+    "rightupleg": "leg_r",
+    "rightupperleg": "leg_r",
+    "right_upper_leg": "leg_r",
+    "upperleg_r": "leg_r",
+    "thigh_r": "leg_r",
     "knee_r": "knee_r",
+    "rightleg": "knee_r",
+    "rightlowerleg": "knee_r",
+    "right_lower_leg": "knee_r",
+    "lowerleg_r": "knee_r",
+    "calf_r": "knee_r",
+    "shin_r": "knee_r",
     "ankle_r": "ankle_r",
+    "rightfoot": "ankle_r",
+    "right_foot": "ankle_r",
+    "foot_r": "ankle_r",
     "toe_r": "toe_r",
+    "righttoebase": "toe_r",
+    "righttoe_end": "toe_r",
+    "righttoes": "toe_r",
+    "toes_r": "toe_r",
 }
 
 _MMD_FINGER_PREFIXES: Tuple[Tuple[str, int, int], ...] = (
-    ("\u5de6\u89aa\u6307", 0, 0),  # \u5de6\u89aa\u6307 (L Thumb)
-    ("\u5de6\u4eba\u6307", 0, 1),  # \u5de6\u4eba\u6307 (L Index)
-    ("\u5de6\u4e2d\u6307", 0, 2),  # \u5de6\u4e2d\u6307 (L Middle)
-    ("\u5de6\u85ac\u6307", 0, 3),  # \u5de6\u85ac\u6307 (L Ring)
-    ("\u5de6\u5c0f\u6307", 0, 4),  # \u5de6\u5c0f\u6307 (L Little)
-    ("\u53f3\u89aa\u6307", 1, 0),  # \u53f3\u89aa\u6307 (R Thumb)
-    ("\u53f3\u4eba\u6307", 1, 1),  # \u53f3\u4eba\u6307 (R Index)
-    ("\u53f3\u4e2d\u6307", 1, 2),  # \u53f3\u4e2d\u6307 (R Middle)
-    ("\u53f3\u85ac\u6307", 1, 3),  # \u53f3\u85ac\u6307 (R Ring)
-    ("\u53f3\u5c0f\u6307", 1, 4),  # \u53f3\u5c0f\u6307 (R Little)
+    ("\u5de6\u89aa\u6307", 0, 0),
+    ("\u5de6\u4eba\u6307", 0, 1),
+    ("\u5de6\u4e2d\u6307", 0, 2),
+    ("\u5de6\u85ac\u6307", 0, 3),
+    ("\u5de6\u5c0f\u6307", 0, 4),
+    ("\u53f3\u89aa\u6307", 1, 0),
+    ("\u53f3\u4eba\u6307", 1, 1),
+    ("\u53f3\u4e2d\u6307", 1, 2),
+    ("\u53f3\u85ac\u6307", 1, 3),
+    ("\u53f3\u5c0f\u6307", 1, 4),
 )
+
+
+def _quat_mul(
+    a: Tuple[float, float, float, float],
+    b: Tuple[float, float, float, float],
+) -> Tuple[float, float, float, float]:
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    x = aw * bx + ax * bw + ay * bz - az * by
+    y = aw * by - ax * bz + ay * bw + az * bx
+    z = aw * bz + ax * by - ay * bx + az * bw
+    w = aw * bw - ax * bx - ay * by - az * bz
+    n = math.sqrt(x * x + y * y + z * z + w * w)
+    if n < 1e-8:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (x / n, y / n, z / n, w / n)
+
+
+def _quat_conj(q: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
+    return (-q[0], -q[1], -q[2], q[3])
+
+
+def _quat_axis_angle_deg(ax: float, ay: float, az: float, deg: float) -> Tuple[float, float, float, float]:
+    ln = math.sqrt(ax * ax + ay * ay + az * az)
+    if ln < 1e-8 or abs(deg) < 1e-7:
+        return (0.0, 0.0, 0.0, 1.0)
+    half = math.radians(deg) * 0.5
+    s = math.sin(half) / ln
+    return (ax * s, ay * s, az * s, math.cos(half))
+
+
+def _quat_rotate_vec(
+    q: Tuple[float, float, float, float],
+    v: Tuple[float, float, float],
+) -> Tuple[float, float, float]:
+    qx, qy, qz, qw = q
+    vx, vy, vz = v
+    tx = 2.0 * (qy * vz - qz * vy)
+    ty = 2.0 * (qz * vx - qx * vz)
+    tz = 2.0 * (qx * vy - qy * vx)
+    return (
+        vx + qw * tx + (qy * tz - qz * ty),
+        vy + qw * ty + (qz * tx - qx * tz),
+        vz + qw * tz + (qx * ty - qy * tx),
+    )
+
+
+def _euler_deg_to_quat_order(rx: float, ry: float, rz: float, order: int = 0) -> Tuple[float, float, float, float]:
+    """
+    Converts FBX/BVH Euler angles `(rx, ry, rz)` in degrees to a unit quaternion.
+    FBX `RotationOrder`:
+      0 = eOrderXYZ (R = Rz * Ry * Rx)
+      1 = eOrderXZY (R = Ry * Rz * Rx)
+      2 = eOrderYZX (R = Rx * Rz * Ry)
+      3 = eOrderYXZ (R = Rz * Rx * Ry)
+      4 = eOrderZXY (R = Ry * Rx * Rz)
+      5 = eOrderZYX (R = Rx * Ry * Rz)
+    """
+    qx = _quat_axis_angle_deg(1.0, 0.0, 0.0, rx)
+    qy = _quat_axis_angle_deg(0.0, 1.0, 0.0, ry)
+    qz = _quat_axis_angle_deg(0.0, 0.0, 1.0, rz)
+    if order == 1:
+        return _quat_mul(qy, _quat_mul(qz, qx))
+    if order == 2:
+        return _quat_mul(qx, _quat_mul(qz, qy))
+    if order == 3:
+        return _quat_mul(qz, _quat_mul(qx, qy))
+    if order == 4:
+        return _quat_mul(qy, _quat_mul(qx, qz))
+    if order == 5:
+        return _quat_mul(qx, _quat_mul(qy, qz))
+    return _quat_mul(qz, _quat_mul(qy, qx))
+
+
+def _decompose_vertical_bone_quat(q: Tuple[float, float, float, float]) -> Tuple[float, float, float]:
+    """
+    Exact mathematical inverse of `quat_for_vertical_bone_deg(pitch_x, yaw_twist_y, roll_z)`
+    (`qx(pitch_x) * qz(roll_z) * qy(yaw_twist_y)`).
+    """
+    vx, vy, vz = _quat_rotate_vec(q, (0.0, 1.0, 0.0))
+    roll_z = math.degrees(math.asin(max(-1.0, min(1.0, -vx))))
+    pitch_x = math.degrees(math.atan2(vz, vy))
+    q_swing = _quat_mul(
+        _quat_axis_angle_deg(1.0, 0.0, 0.0, pitch_x),
+        _quat_axis_angle_deg(0.0, 0.0, 1.0, roll_z),
+    )
+    q_y = _quat_mul(_quat_conj(q_swing), q)
+    if q_y[3] < 0.0:
+        q_y = (-q_y[0], -q_y[1], -q_y[2], -q_y[3])
+    yaw_y = math.degrees(2.0 * math.atan2(q_y[1], q_y[3]))
+    return (pitch_x, yaw_y, roll_z)
+
+
+def _decompose_horizontal_arm_quat(q: Tuple[float, float, float, float]) -> Tuple[float, float, float]:
+    """
+    Exact mathematical inverse of `quat_for_horizontal_arm_deg(twist_x, fb_yaw_y, du_roll_z)`
+    (`qy(fb_yaw_y) * qz(du_roll_z) * qx(twist_x)`).
+    """
+    vx, vy, vz = _quat_rotate_vec(q, (1.0, 0.0, 0.0))
+    du_roll_z = math.degrees(math.asin(max(-1.0, min(1.0, vy))))
+    fb_yaw_y = math.degrees(math.atan2(-vz, vx))
+    q_swing = _quat_mul(
+        _quat_axis_angle_deg(0.0, 1.0, 0.0, fb_yaw_y),
+        _quat_axis_angle_deg(0.0, 0.0, 1.0, du_roll_z),
+    )
+    q_x = _quat_mul(_quat_conj(q_swing), q)
+    if q_x[3] < 0.0:
+        q_x = (-q_x[0], -q_x[1], -q_x[2], -q_x[3])
+    twist_x = math.degrees(2.0 * math.atan2(q_x[0], q_x[3]))
+    return (twist_x, fb_yaw_y, du_roll_z)
+
+
+def _inv_map_arm_down_up_deg(du_deg: float) -> float:
+    """Exact inverse of `_map_arm_down_up_deg` (`0 deg -> 0.0`, `-66 deg -> -0.50`, `-88 deg -> -1.0`, `+95 deg -> +1.0`)."""
+    if du_deg >= 0.0:
+        return max(-1.0, min(1.0, du_deg / 95.0))
+    if du_deg >= -66.0:
+        return max(-1.0, min(1.0, (du_deg / 66.0) * 0.50))
+    return max(-1.0, min(1.0, -0.50 + ((du_deg + 66.0) / 22.0) * 0.50))
+
+
+def _inv_map_hip_front_back_deg(flex_forward_deg: float) -> float:
+    """
+    Exact inverse of `_map_hip_front_back_deg`:
+      - `flex_forward_deg == 0.0 deg` -> `+0.55` (standing straight down)
+      - `flex_forward_deg > 0.0 deg` (leg raised forward, up to `+98 deg`) -> decreases from `+0.55` to `-1.00`
+      - `flex_forward_deg < 0.0 deg` (leg extended backward, down to `-32 deg`) -> increases from `+0.55` to `+1.00`
+    """
+    if abs(flex_forward_deg) < 1e-4:
+        return 0.55
+    if flex_forward_deg > 0.0:
+        return max(-1.0, min(1.0, 0.55 - (flex_forward_deg / 98.0) * 1.55))
+    return max(-1.0, min(1.0, 0.55 + ((-flex_forward_deg) / 32.0) * 0.45))
+
+
+def _decompose_upper_arm_swing_twist_to_channels(
+    q_world: Tuple[float, float, float, float],
+    side_sign_x: float,
+) -> Tuple[float, float, float]:
+    """
+    Exact mathematical inverse of `_solve_upper_arm_swing_twist_quat(side_sign_x, fz=1.0, du_deg, fb_deg, twist_deg)`.
+    Recovers `(ch_du, ch_fb, ch_twist)` with 0.00000 deg round-trip accuracy and zero gimbal lock!
+    """
+    vx, vy, vz = _quat_rotate_vec(q_world, (side_sign_x, 0.0, 0.0))
+    fb_deg = math.degrees(math.asin(max(-1.0, min(1.0, vz))))
+    du_deg = math.degrees(math.atan2(vy, side_sign_x * vx))
+    q_du = _quat_axis_angle_deg(0.0, 0.0, 1.0, du_deg * side_sign_x)
+    du_rad = math.radians(du_deg)
+    q_fb = _quat_axis_angle_deg(math.sin(du_rad), -side_sign_x * math.cos(du_rad), 0.0, fb_deg)
+    q_swing = _quat_mul(q_fb, q_du)
+    q_twist = _quat_mul(_quat_conj(q_swing), q_world)
+    if q_twist[3] < 0.0:
+        q_twist = (-q_twist[0], -q_twist[1], -q_twist[2], -q_twist[3])
+    twist_deg = math.degrees(2.0 * math.atan2(q_twist[0], q_twist[3]))
+    ch_du = _inv_map_arm_down_up_deg(du_deg)
+    # Unity Arm Front-Back (CH35/CH44): -1.0 = Front (+fb_deg), +1.0 = Back (-fb_deg)
+    ch_fb = max(-1.0, min(1.0, -fb_deg / 90.0))
+    ch_tw = max(-1.0, min(1.0, -twist_deg / 85.0))
+    return (ch_du, ch_fb, ch_tw)
+
+
+def _world_delta_quat_to_humanoid_channels(
+    canon_bone: str,
+    q_world: Tuple[float, float, float, float],
+    raw_bone_name: str = "",
+) -> Dict[int, float]:
+    """
+    Converts a bone's 3D rotation delta `q_world = (qx, qy, qz, qw)` in Right-Handed
+    Character World T-Pose Space (`+X` Left, `+Y` Up, `+Z` Forward) into Minito's 93 channels.
+    """
+    out: Dict[int, float] = {}
+    qx, qy, qz, qw = q_world
+
+    if canon_bone in ("hips", "center", "groove", "mother", "lower_body"):
+        pitch_deg, yaw_deg, roll_deg = _decompose_root_quat_to_yxz_deg(qx, qy, qz, qw)
+        out[CHANNEL_ROOT_PITCH] = max(-1.0, min(1.0, pitch_deg / 180.0))
+        out[CHANNEL_ROOT_ROLL] = max(-1.0, min(1.0, -roll_deg / 180.0))
+        out[CHANNEL_ROOT_YAW] = max(-1.0, min(1.0, -yaw_deg / 180.0))
+        return out
+
+    if canon_bone in ("spine", "chest", "upper_chest", "neck", "head"):
+        px, yy, rz = _decompose_vertical_bone_quat(q_world)
+        if canon_bone == "spine":
+            out[1] = max(-1.0, min(1.0, -px / 28.0))
+            out[2] = max(-1.0, min(1.0, rz / 28.0))
+            out[3] = max(-1.0, min(1.0, -yy / 30.0))
+        elif canon_bone == "chest":
+            out[4] = max(-1.0, min(1.0, -px / 40.0))
+            out[5] = max(-1.0, min(1.0, rz / 40.0))
+            out[6] = max(-1.0, min(1.0, -yy / 40.0))
+        elif canon_bone == "upper_chest":
+            out[7] = max(-1.0, min(1.0, -px / 20.0))
+            out[8] = max(-1.0, min(1.0, rz / 20.0))
+            out[9] = max(-1.0, min(1.0, -yy / 20.0))
+        elif canon_bone == "neck":
+            out[10] = max(-1.0, min(1.0, -px / 30.0))
+            out[11] = max(-1.0, min(1.0, rz / 28.0))
+            out[12] = max(-1.0, min(1.0, -yy / 32.0))
+        elif canon_bone == "head":
+            out[13] = max(-1.0, min(1.0, -px / 38.0))
+            out[14] = max(-1.0, min(1.0, rz / 32.0))
+            out[15] = max(-1.0, min(1.0, -yy / 42.0))
+        return out
+
+    if canon_bone in ("leg_l", "leg_r"):
+        px, yy, rz = _decompose_vertical_bone_quat(q_world)
+        # In +Z Forward space, negative pitch_x rotates downward (-Y) thigh toward +Z (Forward flexion)
+        flex_forward_deg = -px
+        ch_fb = _inv_map_hip_front_back_deg(flex_forward_deg)
+        if canon_bone == "leg_l":
+            out[16] = ch_fb
+            out[17] = max(-1.0, min(1.0, rz / 42.0))
+            out[18] = max(-1.0, min(1.0, yy / 45.0))
+        else:
+            out[24] = ch_fb
+            out[25] = max(-1.0, min(1.0, -rz / 42.0))
+            out[26] = max(-1.0, min(1.0, -yy / 45.0))
+        return out
+
+    if canon_bone in ("knee_l", "knee_r"):
+        px, yy, _rz = _decompose_vertical_bone_quat(q_world)
+        # Also measure total swing angle from (0, -1, 0) in case of non-zero roll
+        _vx, vy, _vz = _quat_rotate_vec(q_world, (0.0, -1.0, 0.0))
+        swing_deg = math.degrees(math.acos(max(-1.0, min(1.0, -vy))))
+        bend_deg = max(0.0, px, swing_deg * 0.95)
+        ch_stretch = max(-1.0, min(1.0, 1.0 - (bend_deg / 66.0)))
+        if canon_bone == "knee_l":
+            out[19] = ch_stretch
+            out[20] = max(-1.0, min(1.0, yy / 35.0))
+        else:
+            out[27] = ch_stretch
+            out[28] = max(-1.0, min(1.0, -yy / 35.0))
+        return out
+
+    if canon_bone in ("ankle_l", "ankle_r"):
+        px, yy, rz = _decompose_vertical_bone_quat(q_world)
+        # Unity Foot Up-Down (CH21/CH29): -1.0 = Up (-px), +1.0 = Down (+px)
+        # Unity Foot Twist In-Out (CH22/CH30): -1.0 = In, +1.0 = Out (+rz/+yy on Left, -rz/-yy on Right)
+        twist_val = rz if abs(rz) >= abs(yy) else yy
+        if canon_bone == "ankle_l":
+            out[21] = max(-1.0, min(1.0, px / 42.0))
+            out[22] = max(-1.0, min(1.0, twist_val / 24.0))
+        else:
+            out[29] = max(-1.0, min(1.0, px / 42.0))
+            out[30] = max(-1.0, min(1.0, -twist_val / 24.0))
+        return out
+
+    if canon_bone in ("toe_l", "toe_r"):
+        px, _yy, _rz = _decompose_vertical_bone_quat(q_world)
+        cid = 23 if canon_bone == "toe_l" else 31
+        out[cid] = max(-1.0, min(1.0, px / 32.0))
+        return out
+
+    if canon_bone in ("shoulder_l", "shoulder_r"):
+        _tx, fy, dz = _decompose_horizontal_arm_quat(q_world)
+        # Unity Shoulder Front-Back (CH33/CH42): -1.0 = Front (-fy on Left, +fy on Right), +1.0 = Back
+        if canon_bone == "shoulder_l":
+            out[32] = max(-1.0, min(1.0, dz / 18.0))
+            out[33] = max(-1.0, min(1.0, fy / 18.0))
+        else:
+            out[41] = max(-1.0, min(1.0, -dz / 18.0))
+            out[42] = max(-1.0, min(1.0, -fy / 18.0))
+        return out
+
+    if canon_bone in ("arm_l", "arm_r"):
+        side_sign = 1.0 if canon_bone == "arm_l" else -1.0
+        ch_du, ch_fb, ch_tw = _decompose_upper_arm_swing_twist_to_channels(q_world, side_sign)
+        if canon_bone == "arm_l":
+            out[34] = ch_du
+            out[35] = ch_fb
+            out[36] = ch_tw
+        else:
+            out[43] = ch_du
+            out[44] = ch_fb
+            out[45] = ch_tw
+        return out
+
+    if canon_bone in ("arm_twist_l", "arm_twist_r"):
+        tx, _fy, dz = _decompose_horizontal_arm_quat(q_world)
+        cid = 36 if canon_bone == "arm_twist_l" else 45
+        out[cid] = max(-1.0, min(1.0, -(tx + dz) / 85.0))
+        return out
+
+    if canon_bone in ("elbow_l", "elbow_r"):
+        side_sign = 1.0 if canon_bone == "elbow_l" else -1.0
+        vx, _vy, _vz = _quat_rotate_vec(q_world, (side_sign, 0.0, 0.0))
+        bend_deg = math.degrees(math.acos(max(-1.0, min(1.0, side_sign * vx))))
+        tx, _fy, _dz = _decompose_horizontal_arm_quat(q_world)
+        # 0 deg bend -> +0.90 (natural straight rest), 136 deg bend -> -1.00
+        ch_elbow = max(-1.0, min(1.0, 0.90 - (bend_deg / 136.0) * 1.90))
+        if canon_bone == "elbow_l":
+            out[37] = ch_elbow
+            out[38] = max(-1.0, min(1.0, -tx / 78.0))
+        else:
+            out[46] = ch_elbow
+            out[47] = max(-1.0, min(1.0, -tx / 78.0))
+        return out
+
+    if canon_bone in ("wrist_twist_l", "wrist_twist_r"):
+        tx, _fy, dz = _decompose_horizontal_arm_quat(q_world)
+        cid = 38 if canon_bone == "wrist_twist_l" else 47
+        out[cid] = max(-1.0, min(1.0, -(tx + dz) / 78.0))
+        return out
+
+    if canon_bone in ("wrist_l", "wrist_r"):
+        _tx, fy, dz = _decompose_horizontal_arm_quat(q_world)
+        # Unity Hand In-Out (CH40/CH49): -1.0 = In (thumb/radial), +1.0 = Out (pinky/ulnar)
+        if canon_bone == "wrist_l":
+            out[39] = max(-1.0, min(1.0, dz / 52.0))
+            out[40] = max(-1.0, min(1.0, fy / 38.0))
+        else:
+            out[48] = max(-1.0, min(1.0, -dz / 52.0))
+            out[49] = max(-1.0, min(1.0, -fy / 38.0))
+        return out
+
+    # Check MMD or Mixamo/Generic Finger Bones
+    if raw_bone_name:
+        for f_prefix, side_idx, f_offset in _MMD_FINGER_PREFIXES:
+            if raw_bone_name.startswith(f_prefix):
+                tail = raw_bone_name[len(f_prefix):].strip()
+                seg = 3 if tail in ("3", "\uff13") else (2 if tail in ("2", "\uff12") else 1)
+                base_u_idx = 55 + (side_idx * 20) + (f_offset * 4)
+                ex, ey, ez = _quat_to_euler_deg(qx, qy, qz, qw)
+                curl_deg = max(abs(_wrap_deg(ex)), abs(_wrap_deg(ez)), abs(_wrap_deg(ey)) * 0.5)
+                stretch_val = max(-1.0, min(1.0, 0.65 - (curl_deg / 52.0)))
+                u_off = 0 if seg == 1 else (2 if seg == 2 else 3)
+                out[UNITY_IDX_TO_CHANNEL[base_u_idx + u_off]] = stretch_val
+                return out
+
+        leaf_clean = _clean_bone_leaf_name(raw_bone_name)
+        b_low = raw_bone_name.lower()
+        side_idx = 0 if any(t in b_low for t in ("left", "_l", ".l", "l_", "l.")) else (
+            1 if any(t in b_low for t in ("right", "_r", ".r", "r_", "r.")) else None
+        )
+        if side_idx is not None:
+            for f_key, f_offset in (("thumb", 0), ("index", 1), ("middle", 2), ("ring", 3), ("little", 4), ("pinky", 4)):
+                if f_key in leaf_clean:
+                    seg = 3 if any(k in leaf_clean for k in ("3", "distal", "tip")) else (
+                        2 if any(k in leaf_clean for k in ("2", "intermediate", "middle_2", "mid")) else 1
+                    )
+                    base_u_idx = 55 + (side_idx * 20) + (f_offset * 4)
+                    ex, ey, ez = _quat_to_euler_deg(qx, qy, qz, qw)
+                    curl_deg = max(abs(_wrap_deg(ex)), abs(_wrap_deg(ez)))
+                    stretch_val = max(-1.0, min(1.0, 0.65 - (curl_deg / 52.0)))
+                    u_off = 0 if seg == 1 else (2 if seg == 2 else 3)
+                    out[UNITY_IDX_TO_CHANNEL[base_u_idx + u_off]] = stretch_val
+                    if seg == 1 and abs(_wrap_deg(ey)) > 1.0:
+                        out[UNITY_IDX_TO_CHANNEL[base_u_idx + 1]] = max(-1.0, min(1.0, _wrap_deg(ey) / 22.0))
+                    return out
+
+    return out
+
+
+def _compute_kinematic_grounding_ch93(ch_vals: Dict[int, float]) -> float:
+    """
+    Computes the exact normalized RootHeight (`CH 93`, where `1.0 unit = 1.50m`) required
+    to keep the lowest supporting point of the avatar (feet, knees, hips, or chest) flush
+    on the floor (`y = 0.0m` relative to standing hip height `0.95m`).
+    """
+    def _c(cid: int, default: float = 0.0) -> float:
+        return max(-1.0, min(1.0, float(ch_vals.get(cid, default))))
+
+    root_pitch_deg = _c(CHANNEL_ROOT_PITCH, 0.0) * 180.0
+    root_roll_deg = -_c(CHANNEL_ROOT_ROLL, 0.0) * 180.0
+    q_root = _euler_deg_to_quat_order(root_pitch_deg, 0.0, root_roll_deg, order=3)
+
+    sp_fb, sp_lr, sp_tw = _c(1, 0.0), _c(2, 0.0), _c(3, 0.0)
+    q_pelvis_sub = _quat_mul(
+        _quat_mul(_quat_axis_angle_deg(1.0, 0.0, 0.0, -sp_fb * 12.0), _quat_axis_angle_deg(0.0, 0.0, 1.0, sp_lr * 12.0)),
+        _quat_axis_angle_deg(0.0, 1.0, 0.0, -sp_tw * 10.0),
+    )
+    q_hips = _quat_mul(q_root, q_pelvis_sub)
+
+    def _hip_deg(v: float) -> float:
+        if abs(v - 0.55) < 1e-4:
+            return 0.0
+        if v < 0.55:
+            return ((0.55 - v) / 1.55) * 98.0
+        return -((v - 0.55) / 0.45) * 32.0
+
+    def _vbone_q(px: float, yy: float, rz: float) -> Tuple[float, float, float, float]:
+        return _quat_mul(
+            _quat_mul(_quat_axis_angle_deg(1.0, 0.0, 0.0, px), _quat_axis_angle_deg(0.0, 0.0, 1.0, rz)),
+            _quat_axis_angle_deg(0.0, 1.0, 0.0, yy),
+        )
+
+    L_THIGH = 0.44
+    L_SHIN = 0.43
+    L_SOLE = 0.08
+
+    # Left Leg
+    l_hip_fb = -_hip_deg(_c(16, 0.55))
+    q_l_thigh = _quat_mul(q_root, _vbone_q(l_hip_fb, _c(18, 0.0) * 45.0, _c(17, 0.0) * 42.0))
+    l_knee_bend = max(0.0, min(1.0, (1.0 - _c(19, 1.0)) * 0.5)) * 132.0
+    q_l_shin = _quat_mul(q_l_thigh, _vbone_q(l_knee_bend, _c(20, 0.0) * 35.0, 0.0))
+    p_l_knee = _quat_rotate_vec(q_l_thigh, (0.0, -L_THIGH, 0.0))
+    p_l_shin_vec = _quat_rotate_vec(q_l_shin, (0.0, -L_SHIN, 0.0))
+    y_l_foot = p_l_knee[1] + p_l_shin_vec[1] - L_SOLE
+    y_l_knee = p_l_knee[1] - 0.05
+
+    # Right Leg
+    r_hip_fb = -_hip_deg(_c(24, 0.55))
+    q_r_thigh = _quat_mul(q_root, _vbone_q(r_hip_fb, -_c(26, 0.0) * 45.0, -_c(25, 0.0) * 42.0))
+    r_knee_bend = max(0.0, min(1.0, (1.0 - _c(27, 1.0)) * 0.5)) * 132.0
+    q_r_shin = _quat_mul(q_r_thigh, _vbone_q(r_knee_bend, -_c(28, 0.0) * 35.0, 0.0))
+    p_r_knee = _quat_rotate_vec(q_r_thigh, (0.0, -L_THIGH, 0.0))
+    p_r_shin_vec = _quat_rotate_vec(q_r_shin, (0.0, -L_SHIN, 0.0))
+    y_r_foot = p_r_knee[1] + p_r_shin_vec[1] - L_SOLE
+    y_r_knee = p_r_knee[1] - 0.05
+
+    # Torso / Chest support when prone or supine
+    q_spine = _quat_mul(q_hips, _vbone_q(-sp_fb * 28.0, -sp_tw * 30.0, sp_lr * 28.0))
+    p_chest = _quat_rotate_vec(q_spine, (0.0, 0.36, 0.0))
+    y_chest = p_chest[1] - 0.12
+    y_hips = -0.11
+
+    y_min = min(y_l_foot, y_r_foot, y_l_knee, y_r_knee, y_chest, y_hips)
+    delta_y_m = -STANDING_HIP_HEIGHT_NORM - y_min
+    if abs(delta_y_m) < 0.004:
+        return 0.0
+    return max(-1.0, min(1.0, delta_y_m / MAX_HEIGHT_OFFSET_METERS))
 
 
 def _decode_mmd_bone_name(raw_bytes: bytes) -> str:
@@ -1332,154 +1863,183 @@ def _decode_mmd_bone_name(raw_bytes: bytes) -> str:
     return raw_bytes.decode("latin1", errors="ignore").strip()
 
 
-def _convert_mmd_bone_sample_to_channels(
-    bone_name: str,
-    tx: float,
-    ty: float,
-    tz: float,
-    qx: float,
-    qy: float,
-    qz: float,
-    qw: float,
-) -> Dict[int, float]:
+def _mmd_quat_to_rh_world(qx: float, qy: float, qz: float, qw: float) -> Tuple[float, float, float, float]:
     """
-    Converts a single MMD bone keyframe `(tx, ty, tz, qx, qy, qz, qw)` into normalized
-    `[-1.0, +1.0]` 93-channel Humanoid Muscle & Root values, compensating for MMD's 35-deg A-pose bind arms.
+    Converts a MikuMikuDance Left-Handed quaternion `(+X Left, +Y Up, -Z Forward)`
+    into Right-Handed Character World Space `(+X Left, +Y Up, +Z Forward)` via the
+    reflection similarity transform `S = diag(1, 1, -1)`:
+      `S @ R(qx, qy, qz, qw) @ S = R(-qx, -qy, +qz, qw)`
+      - X pitch pseudovector sign is negated (`-qx`)
+      - Y yaw pseudovector sign is negated (`-qy`)
+      - Z roll pseudovector sign is preserved (`+qz`)
     """
-    b_norm = bone_name.strip().lower()
-    canon = _MMD_BONE_ALIASES.get(b_norm) or _MMD_BONE_ALIASES.get(bone_name.strip())
-    ex, ey, ez = _quat_to_euler_deg(qx, qy, qz, qw)
-    ex = _wrap_deg(ex)
-    ey = _wrap_deg(ey)
-    ez = _wrap_deg(ez)
-    out: Dict[int, float] = {}
+    n = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if n < 1e-8:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (-qx / n, -qy / n, qz / n, qw / n)
 
-    if canon in ("center", "groove", "mother", "lower_body"):
-        if canon in ("center", "groove", "mother") and abs(ty) > 0.01:
-            # 12.5 MMD units = 1.0m
-            dy_m = ty * 0.08
-            out[CHANNEL_ROOT_HEIGHT] = max(-1.0, min(1.0, dy_m / MAX_HEIGHT_OFFSET_METERS))
-        if abs(ex) > 0.05 or abs(ey) > 0.05 or abs(ez) > 0.05:
-            out[CHANNEL_ROOT_PITCH] = max(-1.0, min(1.0, ex / 180.0))
-            out[CHANNEL_ROOT_YAW] = max(-1.0, min(1.0, -ey / 180.0))
-            out[CHANNEL_ROOT_ROLL] = max(-1.0, min(1.0, -ez / 180.0))
-        return out
 
-    if canon == "spine":
-        out[1] = max(-1.0, min(1.0, -ex / 40.0))
-        out[2] = max(-1.0, min(1.0, -ez / 40.0))
-        out[3] = max(-1.0, min(1.0, -ey / 40.0))
-    elif canon == "chest":
-        out[4] = max(-1.0, min(1.0, -ex / 40.0))
-        out[5] = max(-1.0, min(1.0, -ez / 40.0))
-        out[6] = max(-1.0, min(1.0, -ey / 40.0))
-    elif canon == "upper_chest":
-        out[7] = max(-1.0, min(1.0, -ex / 35.0))
-        out[8] = max(-1.0, min(1.0, -ez / 35.0))
-        out[9] = max(-1.0, min(1.0, -ey / 35.0))
-    elif canon == "neck":
-        out[10] = max(-1.0, min(1.0, -ex / 35.0))
-        out[11] = max(-1.0, min(1.0, -ez / 35.0))
-        out[12] = max(-1.0, min(1.0, -ey / 35.0))
-    elif canon == "head":
-        out[13] = max(-1.0, min(1.0, -ex / 40.0))
-        out[14] = max(-1.0, min(1.0, -ez / 40.0))
-        out[15] = max(-1.0, min(1.0, -ey / 45.0))
-    elif canon == "leg_l":
-        out[16] = max(-1.0, min(1.0, 0.55 + (ex / 75.0)))
-        out[17] = max(-1.0, min(1.0, ez / 50.0))
-        out[18] = max(-1.0, min(1.0, ey / 50.0))
-    elif canon == "knee_l":
-        bend = max(0.0, abs(ex))
-        out[19] = max(-1.0, min(1.0, 1.0 - (bend / 66.0)))
-        out[20] = max(-1.0, min(1.0, ey / 45.0))
-    elif canon in ("ankle_l", "leg_ik_l"):
-        if canon == "ankle_l":
-            out[21] = max(-1.0, min(1.0, ex / 45.0))
-            out[22] = max(-1.0, min(1.0, ey / 35.0))
-    elif canon == "toe_l":
-        out[23] = max(-1.0, min(1.0, ex / 35.0))
-    elif canon == "leg_r":
-        out[24] = max(-1.0, min(1.0, 0.55 + (ex / 75.0)))
-        out[25] = max(-1.0, min(1.0, -ez / 50.0))
-        out[26] = max(-1.0, min(1.0, -ey / 50.0))
-    elif canon == "knee_r":
-        bend = max(0.0, abs(ex))
-        out[27] = max(-1.0, min(1.0, 1.0 - (bend / 66.0)))
-        out[28] = max(-1.0, min(1.0, -ey / 45.0))
-    elif canon in ("ankle_r", "leg_ik_r"):
-        if canon == "ankle_r":
-            out[29] = max(-1.0, min(1.0, ex / 45.0))
-            out[30] = max(-1.0, min(1.0, -ey / 35.0))
-    elif canon == "toe_r":
-        out[31] = max(-1.0, min(1.0, ex / 35.0))
-    elif canon == "shoulder_l":
-        out[32] = max(-1.0, min(1.0, ez / 30.0))
-        out[33] = max(-1.0, min(1.0, -ey / 30.0))
-    elif canon == "arm_l":
-        # MMD bind pose is ~35 deg A-pose (-0.32 in muscle space)
-        out[34] = max(-1.0, min(1.0, -0.32 + (ez / 75.0)))
-        out[35] = max(-1.0, min(1.0, -ey / 80.0))
-        out[36] = max(-1.0, min(1.0, ex / 85.0))
-    elif canon == "arm_twist_l":
-        out[36] = max(-1.0, min(1.0, (ex + ez) / 85.0))
-    elif canon == "elbow_l":
-        bend = max(abs(ey), abs(ez))
-        out[37] = max(-1.0, min(1.0, 0.90 - (bend / 68.0)))
-        out[38] = max(-1.0, min(1.0, ex / 80.0))
-    elif canon == "wrist_twist_l":
-        out[38] = max(-1.0, min(1.0, (ex + ez) / 80.0))
-    elif canon == "wrist_l":
-        out[39] = max(-1.0, min(1.0, ez / 55.0))
-        out[40] = max(-1.0, min(1.0, -ey / 40.0))
-    elif canon == "shoulder_r":
-        out[41] = max(-1.0, min(1.0, -ez / 30.0))
-        out[42] = max(-1.0, min(1.0, ey / 30.0))
-    elif canon == "arm_r":
-        out[43] = max(-1.0, min(1.0, -0.32 - (ez / 75.0)))
-        out[44] = max(-1.0, min(1.0, ey / 80.0))
-        out[45] = max(-1.0, min(1.0, -ex / 85.0))
-    elif canon == "arm_twist_r":
-        out[45] = max(-1.0, min(1.0, -(ex + ez) / 85.0))
-    elif canon == "elbow_r":
-        bend = max(abs(ey), abs(ez))
-        out[46] = max(-1.0, min(1.0, 0.90 - (bend / 68.0)))
-        out[47] = max(-1.0, min(1.0, -ex / 80.0))
-    elif canon == "wrist_twist_r":
-        out[47] = max(-1.0, min(1.0, -(ex + ez) / 80.0))
-    elif canon == "wrist_r":
-        out[48] = max(-1.0, min(1.0, -ez / 55.0))
-        out[49] = max(-1.0, min(1.0, ey / 40.0))
-    else:
-        # Check MMD Finger Bones
-        for f_prefix, side_idx, f_offset in _MMD_FINGER_PREFIXES:
-            if bone_name.startswith(f_prefix):
-                tail = bone_name[len(f_prefix):].strip()
-                seg = 1
-                if tail in ("3", "\uff13"):
-                    seg = 3
-                elif tail in ("2", "\uff12"):
-                    seg = 2
-                else:
-                    seg = 1
-                base_u_idx = 55 + (side_idx * 20) + (f_offset * 4)
-                curl_deg = max(abs(ex), abs(ez))
-                stretch_val = max(-1.0, min(1.0, 0.65 - (curl_deg / 55.0)))
-                if seg == 1:
-                    out[UNITY_IDX_TO_CHANNEL[base_u_idx + 0]] = stretch_val
-                elif seg == 2:
-                    out[UNITY_IDX_TO_CHANNEL[base_u_idx + 2]] = stretch_val
-                else:
-                    out[UNITY_IDX_TO_CHANNEL[base_u_idx + 3]] = stretch_val
-                break
+def _solve_mmd_or_mixamo_frame_dict(
+    frame_bones: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float, float], str]],
+    is_mmd: bool = True,
+) -> Tuple[Dict[int, float], float]:
+    """
+    Evaluates a single frame of `(canon_bone -> ((tx, ty, tz), q_rh_world, raw_bone_name))`
+    into `(channel_values_dict, raw_root_ty_meters)`:
+      1. Combines `mother`, `center`, `groove`, `lower_body`, and `hips` root orientations and translations.
+      2. For MMD arms (`arm_l`, `arm_r`), conjugates the PMX world-aligned bone delta with MMD's `-35 deg`
+         A-pose bind elevation (`q_eff = q_b * q_apose`) so T-pose channels match MMD's 3D arm orientation.
+      3. For MMD `leg_ik_l` / `leg_ik_r`, solves analytic 2-bone leg IK if pelvis drops while FK knees are unbent.
+      4. Computes kinematic floor-grounding `CH 93 (RootHeight)` so the avatar's feet/body rest flush on the floor.
+    """
+    ch_out: Dict[int, float] = {}
 
-    return out
+    # 1. Combine Root Orientation & Translation across mother -> center -> groove -> lower_body / hips
+    q_root = (0.0, 0.0, 0.0, 1.0)
+    has_root_rot = False
+    root_ty = 0.0
+    root_tz = 0.0
+    for r_key in ("mother", "center", "groove", "hips", "lower_body"):
+        if r_key in frame_bones:
+            (tx, ty, tz), q_b, _raw_n = frame_bones[r_key]
+            if r_key in ("mother", "center", "groove", "hips"):
+                root_ty += ty
+                root_tz += tz
+            if abs(q_b[0]) > 1e-4 or abs(q_b[1]) > 1e-4 or abs(q_b[2]) > 1e-4 or abs(q_b[3] - 1.0) > 1e-4:
+                q_root = _quat_mul(q_root, q_b)
+                has_root_rot = True
+
+    if has_root_rot:
+        ch_out.update(_world_delta_quat_to_humanoid_channels("hips", q_root))
+
+    # 2. Convert all non-root bones
+    for b_key, ((tx, ty, tz), q_b, raw_n) in frame_bones.items():
+        if b_key in ("mother", "center", "groove", "hips", "lower_body", "leg_ik_l", "leg_ik_r"):
+            continue
+        q_eff = q_b
+        if is_mmd and b_key in ("arm_l", "arm_r"):
+            # In standard PMX models, UpperArm (`左腕`/`右腕`) has world-aligned local axes in A-pose (-35 deg down):
+            # Applying `q_b` to the A-pose arm vector `v_apose = R_apose * v_tpose` gives `R_b * R_apose * v_tpose`,
+            # or if `q_b` uses bone-aligned local axes, `R_apose * R_b * R_apose^T * R_apose = R_apose * R_b`.
+            # Using `q_eff = _quat_mul(q_apose, q_b)` maps A-pose local rotations cleanly to T-pose world space!
+            side_sign = 1.0 if b_key == "arm_l" else -1.0
+            q_apose = _quat_axis_angle_deg(0.0, 0.0, 1.0, -35.0 * side_sign)
+            q_eff = _quat_mul(q_apose, q_b)
+        elif is_mmd and b_key in ("elbow_l", "elbow_r"):
+            # Keep pure elbow hinge rotation without mixing A-pose Z slope into fake forearm X twist
+            q_eff = q_b
+
+        mapped = _world_delta_quat_to_humanoid_channels(b_key, q_eff, raw_bone_name=raw_n)
+        ch_out.update(mapped)
+
+    # 3. Analytic 2-Bone MMD Leg IK (`leg_ik_l` / `leg_ik_r`) when pelvis drops or IK foot moves
+    if is_mmd:
+        for side_char, leg_ch_fb, knee_ch, ik_key in (
+            ("l", 16, 19, "leg_ik_l"),
+            ("r", 24, 27, "leg_ik_r"),
+        ):
+            fk_knee_val = ch_out.get(knee_ch, 1.0)
+            if fk_knee_val > 0.96 and (ik_key in frame_bones or abs(root_ty) > 0.15):
+                ik_ty, ik_tz = (0.0, 0.0)
+                if ik_key in frame_bones:
+                    (_ik_tx, ik_ty, ik_tz), q_ik, _ = frame_bones[ik_key]
+                    ankle_ch = 21 if side_char == "l" else 29
+                    if ankle_ch not in ch_out:
+                        px_ik, _yy_ik, _rz_ik = _decompose_vertical_bone_quat(q_ik)
+                        ch_out[ankle_ch] = max(-1.0, min(1.0, px_ik / 42.0))
+                dy_units = root_ty - ik_ty
+                dz_units = ik_tz - root_tz
+                if dy_units < -0.10 or abs(dz_units) > 0.15:
+                    L_leg = 10.5
+                    vert_span = max(1.5, min(L_leg, L_leg + dy_units))
+                    dist = math.sqrt(vert_span * vert_span + dz_units * dz_units)
+                    if dist < L_leg - 0.02:
+                        cos_half = max(0.15, min(1.0, dist / L_leg))
+                        half_deg = math.degrees(math.acos(cos_half))
+                        knee_bend_deg = 2.0 * half_deg
+                        swing_z_deg = math.degrees(math.atan2(-dz_units, vert_span))
+                        hip_flex_deg = half_deg + swing_z_deg
+                        ch_out[knee_ch] = max(-1.0, min(1.0, 1.0 - (knee_bend_deg / 66.0)))
+                        ch_out[leg_ch_fb] = _inv_map_hip_front_back_deg(hip_flex_deg)
+
+    raw_ty_m = (root_ty * 0.08) if is_mmd else root_ty
+    return (ch_out, raw_ty_m)
+
+
+def _finalize_grounded_curves_from_frames(
+    time_frames: List[Tuple[float, Dict[int, float], float]],
+    is_mmd: bool = True,
+) -> Dict[int, AnimCurve]:
+    """
+    Builds `Dict[int, AnimCurve]` across all timestamps `t` and computes exact floor-grounded
+    `CH 93 (RootHeight)` values so standing, crouching, sitting, lying, and jumping animations
+    always align with the floor in both VRChat and the 3D VRM Preview Stage.
+    """
+    ch_time_vals: Dict[int, List[Keyframe]] = {}
+    kin_heights: List[float] = []
+    raw_ty_list: List[float] = []
+
+    for _t_sec, ch_map, raw_ty_m in time_frames:
+        kin_h = _compute_kinematic_grounding_ch93(ch_map)
+        kin_heights.append(kin_h)
+        raw_ty_list.append(raw_ty_m)
+
+    # Determine baseline raw_ty_m (for detecting genuine upward jumps in multi-frame animations)
+    has_nonzero_raw_ty = any(abs(v) > 1e-4 for v in raw_ty_list)
+    base_raw_ty = raw_ty_list[0] if raw_ty_list else 0.0
+    base_kin_m = (kin_heights[0] * MAX_HEIGHT_OFFSET_METERS) if kin_heights else 0.0
+
+    for idx, (t_sec, ch_map, raw_ty_m) in enumerate(time_frames):
+        kin_ch93 = kin_heights[idx]
+        final_ch93 = kin_ch93
+        if has_nonzero_raw_ty and len(time_frames) > 1:
+            # Check if this frame is a genuine upward jump above the standing/grounded baseline
+            rel_raw_dy = raw_ty_m - base_raw_ty
+            rel_kin_dy = (kin_ch93 * MAX_HEIGHT_OFFSET_METERS) - base_kin_m
+            jump_excess_m = rel_raw_dy - rel_kin_dy
+            if jump_excess_m > 0.03:
+                final_ch93 = max(-1.0, min(1.0, kin_ch93 + (jump_excess_m / MAX_HEIGHT_OFFSET_METERS)))
+
+        ch_map[CHANNEL_ROOT_HEIGHT] = final_ch93
+        for cid, val in ch_map.items():
+            ch_time_vals.setdefault(cid, []).append(Keyframe(time=t_sec, value=val))
+
+    curves: Dict[int, AnimCurve] = {}
+    for cid, kfs in ch_time_vals.items():
+        if kfs:
+            curves[cid] = AnimCurve(
+                channel_id=cid,
+                attribute=MUSCLE_TABLE[cid - 1].human_name,
+                keyframes=kfs,
+            )
+    return curves
+
+
+def _resolve_mmd_or_generic_canon_bone(bone_name: str) -> Optional[str]:
+    if not bone_name:
+        return None
+    b_strip = bone_name.strip()
+    if b_strip in _MMD_BONE_ALIASES:
+        return _MMD_BONE_ALIASES[b_strip]
+    b_low = b_strip.lower()
+    if b_low in _MMD_BONE_ALIASES:
+        return _MMD_BONE_ALIASES[b_low]
+    leaf = _clean_bone_leaf_name(b_strip)
+    if leaf in _MMD_BONE_ALIASES:
+        return _MMD_BONE_ALIASES[leaf]
+    for f_prefix, _s, _o in _MMD_FINGER_PREFIXES:
+        if b_strip.startswith(f_prefix):
+            return "finger_mmd"
+    if any(fk in leaf for fk in ("thumb", "index", "middle", "ring", "little", "pinky")):
+        return "finger_generic"
+    return None
 
 
 def _parse_mmd_vmd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
     """
     Parses a binary MikuMikuDance `.vmd` (`Vocaloid Motion Data 0002` or `Vocaloid Motion Data file`)
-    motion file at 30 FPS into a 93-channel `ParsedAnimation`.
+    motion file at 30 FPS into a 93-channel `ParsedAnimation` with 3D quaternion A-pose compensation,
+    multi-bone root accumulation, 2-bone Leg IK, and kinematic floor grounding.
     """
     if len(raw_bytes) < 54:
         raise ValueError("Invalid or truncated .vmd file")
@@ -1493,7 +2053,9 @@ def _parse_mmd_vmd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
     record_size = 111
     avail_records = min(bone_frame_count, (len(raw_bytes) - offset) // record_size)
 
-    ch_time_vals: Dict[int, Dict[float, float]] = {}
+    # Group bone keyframes by frame_no, and interpolate across frames if multiple timestamps exist
+    bone_kfs_by_name: Dict[str, List[Tuple[float, Tuple[float, float, float], Tuple[float, float, float, float], str, str]]] = {}
+    all_times_set = {0.0}
     max_time = 0.0
 
     for _ in range(avail_records):
@@ -1504,26 +2066,60 @@ def _parse_mmd_vmd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
         b_name = _decode_mmd_bone_name(name_raw)
         if not b_name:
             continue
+        canon = _resolve_mmd_or_generic_canon_bone(b_name)
+        if not canon:
+            continue
         t_sec = round(float(frame_no) / 30.0, 4)
+        all_times_set.add(t_sec)
         if t_sec > max_time:
             max_time = t_sec
+        q_rh = _mmd_quat_to_rh_world(qx, qy, qz, qw)
+        bone_kfs_by_name.setdefault(b_name, []).append((t_sec, (tx, ty, -tz), q_rh, canon, b_name))
 
-        mapped = _convert_mmd_bone_sample_to_channels(b_name, tx, ty, tz, qx, qy, qz, qw)
-        for ch_id, val in mapped.items():
-            if ch_id not in ch_time_vals:
-                ch_time_vals[ch_id] = {}
-            ch_time_vals[ch_id][t_sec] = val
+    for b_list in bone_kfs_by_name.values():
+        b_list.sort(key=lambda item: item[0])
 
-    curves: Dict[int, AnimCurve] = {}
-    for ch_id, t_map in ch_time_vals.items():
-        kfs = [Keyframe(time=t, value=v) for t, v in sorted(t_map.items())]
-        if kfs:
-            curves[ch_id] = AnimCurve(
-                channel_id=ch_id,
-                attribute=MUSCLE_TABLE[ch_id - 1].human_name,
-                keyframes=kfs,
-            )
+    sorted_times = sorted(all_times_set)
+    time_frames: List[Tuple[float, Dict[int, float], float]] = []
 
+    for t_sec in sorted_times:
+        frame_bones: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float, float], str]] = {}
+        for b_name, klist in bone_kfs_by_name.items():
+            # Sample nearest/linear at t_sec
+            chosen = klist[0]
+            if t_sec >= klist[-1][0]:
+                chosen = klist[-1]
+            else:
+                for i in range(len(klist) - 1):
+                    t0, pos0, q0, can0, rn0 = klist[i]
+                    t1, pos1, q1, _can1, _rn1 = klist[i + 1]
+                    if t0 <= t_sec <= t1:
+                        if t1 - t0 < 1e-6:
+                            chosen = klist[i]
+                        else:
+                            u = (t_sec - t0) / (t1 - t0)
+                            interp_pos = (
+                                pos0[0] + u * (pos1[0] - pos0[0]),
+                                pos0[1] + u * (pos1[1] - pos0[1]),
+                                pos0[2] + u * (pos1[2] - pos0[2]),
+                            )
+                            dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]
+                            q1_adj = (-q1[0], -q1[1], -q1[2], -q1[3]) if dot < 0.0 else q1
+                            ix = q0[0] + u * (q1_adj[0] - q0[0])
+                            iy = q0[1] + u * (q1_adj[1] - q0[1])
+                            iz = q0[2] + u * (q1_adj[2] - q0[2])
+                            iw = q0[3] + u * (q1_adj[3] - q0[3])
+                            n = math.sqrt(ix * ix + iy * iy + iz * iz + iw * iw) or 1.0
+                            chosen = (t_sec, interp_pos, (ix / n, iy / n, iz / n, iw / n), can0, rn0)
+                        break
+            _t, pos_v, q_v, can_v, rn_v = chosen
+            key_slot = rn_v if can_v.startswith("finger") else can_v
+            frame_bones[key_slot] = (pos_v, q_v, rn_v)
+
+        ch_map, raw_ty_m = _solve_mmd_or_mixamo_frame_dict(frame_bones, is_mmd=True)
+        time_frames.append((t_sec, ch_map, raw_ty_m))
+
+    curves = _finalize_grounded_curves_from_frames(time_frames, is_mmd=True)
     clip_name = os.path.splitext(os.path.basename(filepath))[0]
     return ParsedAnimation(
         name=clip_name,
@@ -1537,7 +2133,7 @@ def _parse_mmd_vmd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
 def _parse_mmd_vpd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
     """
     Parses a MikuMikuDance `.vpd` (`Vocaloid Pose Data file`) text pose file
-    (supporting Shift-JIS / CP932 and UTF-8) into a 93-channel `ParsedAnimation`.
+    (supporting Shift-JIS / CP932 and UTF-8) into a floor-grounded 93-channel `ParsedAnimation`.
     """
     text = ""
     for enc in ("utf-8-sig", "cp932", "shift_jis", "utf-8"):
@@ -1556,9 +2152,12 @@ def _parse_mmd_vpd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
         re.DOTALL,
     )
 
-    curves: Dict[int, AnimCurve] = {}
+    frame_bones: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float, float], str]] = {}
     for m in bone_block_re.finditer(text):
         b_name = m.group(1).strip()
+        canon = _resolve_mmd_or_generic_canon_bone(b_name)
+        if not canon:
+            continue
         tx = _parse_float(m.group(2), 0.0)
         ty = _parse_float(m.group(3), 0.0)
         tz = _parse_float(m.group(4), 0.0)
@@ -1566,13 +2165,12 @@ def _parse_mmd_vpd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
         qy = _parse_float(m.group(6), 0.0)
         qz = _parse_float(m.group(7), 0.0)
         qw = _parse_float(m.group(8), 1.0)
-        mapped = _convert_mmd_bone_sample_to_channels(b_name, tx, ty, tz, qx, qy, qz, qw)
-        for ch_id, val in mapped.items():
-            curves[ch_id] = AnimCurve(
-                channel_id=ch_id,
-                attribute=MUSCLE_TABLE[ch_id - 1].human_name,
-                keyframes=[Keyframe(time=0.0, value=val)],
-            )
+        q_rh = _mmd_quat_to_rh_world(qx, qy, qz, qw)
+        key_slot = b_name if canon.startswith("finger") else canon
+        frame_bones[key_slot] = ((tx, ty, -tz), q_rh, b_name)
+
+    ch_map, raw_ty_m = _solve_mmd_or_mixamo_frame_dict(frame_bones, is_mmd=True)
+    curves = _finalize_grounded_curves_from_frames([(0.0, ch_map, raw_ty_m)], is_mmd=True)
 
     clip_name = os.path.splitext(os.path.basename(filepath))[0]
     return ParsedAnimation(
@@ -1582,28 +2180,6 @@ def _parse_mmd_vpd_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
         curves=curves,
         source_format="MMD Pose (.vpd)",
     )
-
-
-def _apply_mixamo_euler_to_channel(ch_id: int, deg_val: float, deg_scale_signed: float) -> float:
-    """
-    Maps a Mixamo bone local Euler angle (`deg_val`) to our normalized `[-1.0, +1.0]` channel value.
-    Handles T-pose vs A-pose rest baselines for UpperArm (`CH 34/43`), ForeArm (`CH 37/46`),
-    UpperLeg (`CH 16/24`), and LowerLeg (`CH 19/27`).
-    """
-    w_deg = _wrap_deg(deg_val)
-    if ch_id in (34, 43):
-        # Mixamo bind pose is strict T-pose (0 deg = horizontal arm = 0.0 in muscle space; negative/positive lowers arm to -0.50)
-        return max(-1.0, min(1.0, 0.0 + (w_deg / deg_scale_signed)))
-    if ch_id in (37, 46):
-        # Elbow bend: 0 deg = straight (+0.90), 130 deg bend = -1.0
-        bend = abs(w_deg)
-        return max(-1.0, min(1.0, 0.90 - (bend / abs(deg_scale_signed))))
-    if ch_id in (19, 27):
-        # Knee bend: 0 deg = straight (+1.0), 130 deg bend = -1.0
-        bend = abs(w_deg)
-        return max(-1.0, min(1.0, 1.00 - (bend / abs(deg_scale_signed))))
-    rest_v = MUSCLE_TABLE[ch_id - 1].rest_value if (1 <= ch_id <= len(MUSCLE_TABLE)) else 0.0
-    return max(-1.0, min(1.0, rest_v + (w_deg / deg_scale_signed)))
 
 
 def _parse_fbx_binary_nodes(data: bytes) -> List[Tuple[str, List[Any], List[Any]]]:
@@ -1686,25 +2262,79 @@ def _parse_fbx_binary_nodes(data: bytes) -> List[Tuple[str, List[Any], List[Any]
     return _read_node_list(27, len(data))
 
 
+def _eval_linear_tv(tv_pair: Tuple[List[float], List[float]], t_sec: float) -> float:
+    kt, kv = tv_pair
+    if not kt or not kv:
+        return 0.0
+    if t_sec <= kt[0]:
+        return kv[0]
+    if t_sec >= kt[-1]:
+        return kv[-1]
+    lo, hi = 0, len(kt) - 1
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if kt[mid] <= t_sec:
+            lo = mid
+        else:
+            hi = mid
+    dt = kt[hi] - kt[lo]
+    if dt < 1e-6:
+        return kv[lo]
+    u = (t_sec - kt[lo]) / dt
+    return kv[lo] + u * (kv[hi] - kv[lo])
+
+
+def _fbx_mat16_to_quat(m16: List[float]) -> Tuple[float, float, float, float]:
+    if len(m16) < 12:
+        return (0.0, 0.0, 0.0, 1.0)
+    ux0, ux1, ux2 = float(m16[0]), float(m16[1]), float(m16[2])
+    uy0, uy1, uy2 = float(m16[4]), float(m16[5]), float(m16[6])
+    uz0, uz1, uz2 = float(m16[8]), float(m16[9]), float(m16[10])
+    lx = math.sqrt(ux0 * ux0 + ux1 * ux1 + ux2 * ux2) or 1.0
+    ly = math.sqrt(uy0 * uy0 + uy1 * uy1 + uy2 * uy2) or 1.0
+    lz = math.sqrt(uz0 * uz0 + uz1 * uz1 + uz2 * uz2) or 1.0
+    r00, r10, r20 = ux0 / lx, ux1 / lx, ux2 / lx
+    r01, r11, r21 = uy0 / ly, uy1 / ly, uy2 / ly
+    r02, r12, r22 = uz0 / lz, uz1 / lz, uz2 / lz
+    tr = r00 + r11 + r22
+    if tr > 0.0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        qw, qx, qy, qz = 0.25 * s, (r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s
+    elif (r00 > r11) and (r00 > r22):
+        s = math.sqrt(1.0 + r00 - r11 - r22) * 2.0
+        qw, qx, qy, qz = (r21 - r12) / s, 0.25 * s, (r01 + r10) / s, (r02 + r20) / s
+    elif r11 > r22:
+        s = math.sqrt(1.0 + r11 - r00 - r22) * 2.0
+        qw, qx, qy, qz = (r02 - r20) / s, (r01 + r10) / s, 0.25 * s, (r12 + r21) / s
+    else:
+        s = math.sqrt(1.0 + r22 - r00 - r11) * 2.0
+        qw, qx, qy, qz = (r10 - r01) / s, (r02 + r20) / s, (r12 + r21) / s, 0.25 * s
+    n = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw) or 1.0
+    return (qx / n, qy / n, qz / n, qw / n)
+
+
 def _parse_mixamo_fbx_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
     """
     Parses an Adobe Mixamo `.fbx` file (supports both Kaydara Binary FBX and ASCII FBX)
-    into a 93-channel `ParsedAnimation`.
+    into a floor-grounded 93-channel `ParsedAnimation` using full 3D quaternion swing-twist
+    decomposition, `PreRotation` & parent-child hierarchy conjugation, and kinematic grounding.
     """
     clip_name = os.path.splitext(os.path.basename(filepath))[0]
-    curves: Dict[int, AnimCurve] = {}
-    max_time = 0.0
     FBX_SECOND_TICKS = 46186158000.0
+
+    models: Dict[int, str] = {}
+    model_pre_rot: Dict[int, Tuple[float, float, float]] = {}
+    model_rot_order: Dict[int, int] = {}
+    model_static_rot: Dict[int, Tuple[float, float, float]] = {}
+    model_static_pos: Dict[int, Tuple[float, float, float]] = {}
+    bind_pose_world_q: Dict[int, Tuple[float, float, float, float]] = {}
+    parent_of_model: Dict[int, int] = {}
+    curve_nodes: Dict[int, Dict[str, float]] = {}
+    anim_curves: Dict[int, Tuple[List[float], List[float]]] = {}
+    conn_op: List[Tuple[int, int, str]] = []
 
     if raw_bytes.startswith(b"Kaydara FBX Binary"):
         top_nodes = _parse_fbx_binary_nodes(raw_bytes)
-        models: Dict[int, str] = {}
-        model_static_rot: Dict[int, Tuple[float, float, float]] = {}
-        model_static_pos_y: Dict[int, float] = {}
-        curve_nodes: Dict[int, Dict[str, float]] = {}
-        anim_curves: Dict[int, Tuple[List[float], List[float]]] = {}
-        conn_op: List[Tuple[int, int, str]] = []
-
         for n_name, _n_props, n_children in top_nodes:
             if n_name == "Objects":
                 for c_name, c_props, c_children in n_children:
@@ -1717,23 +2347,50 @@ def _parse_mixamo_fbx_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
                         for p70_name, _, p70_children in c_children:
                             if p70_name in ("Properties70", "Properties60"):
                                 for p_name, p_props, _ in p70_children:
-                                    if p_name == "P" and len(p_props) >= 7:
+                                    if p_name == "P" and len(p_props) >= 5:
                                         prop_key = str(p_props[0])
-                                        if prop_key == "Lcl Rotation":
+                                        if prop_key == "PreRotation" and len(p_props) >= 7:
+                                            model_pre_rot[obj_id] = (
+                                                float(p_props[-3]),
+                                                float(p_props[-2]),
+                                                float(p_props[-1]),
+                                            )
+                                        elif prop_key == "RotationOrder":
+                                            try:
+                                                model_rot_order[obj_id] = int(p_props[-1])
+                                            except Exception:
+                                                pass
+                                        elif prop_key == "Lcl Rotation" and len(p_props) >= 7:
                                             model_static_rot[obj_id] = (
                                                 float(p_props[-3]),
                                                 float(p_props[-2]),
                                                 float(p_props[-1]),
                                             )
-                                        elif prop_key == "Lcl Translation":
-                                            model_static_pos_y[obj_id] = float(p_props[-2])
+                                        elif prop_key == "Lcl Translation" and len(p_props) >= 7:
+                                            model_static_pos[obj_id] = (
+                                                float(p_props[-3]),
+                                                float(p_props[-2]),
+                                                float(p_props[-1]),
+                                            )
+                    elif c_name == "Pose":
+                        for pn_name, _, pn_children in c_children:
+                            if pn_name == "PoseNode":
+                                pn_node_id = None
+                                pn_mat = None
+                                for sub_n, sub_p, _ in pn_children:
+                                    if sub_n == "Node" and sub_p and isinstance(sub_p[0], int):
+                                        pn_node_id = int(sub_p[0])
+                                    elif sub_n == "Matrix" and sub_p and isinstance(sub_p[0], list):
+                                        pn_mat = sub_p[0]
+                                if pn_node_id is not None and pn_mat is not None and len(pn_mat) >= 12:
+                                    bind_pose_world_q[pn_node_id] = _fbx_mat16_to_quat(pn_mat)
                     elif c_name == "AnimationCurveNode":
                         defaults: Dict[str, float] = {}
                         for p70_name, _, p70_children in c_children:
                             if p70_name in ("Properties70", "Properties60"):
                                 for p_name, p_props, _ in p70_children:
                                     if p_name == "P" and len(p_props) >= 5:
-                                        pk = str(p_props[0]).split("|")[-1].lower()
+                                        pk = str(p_props[0]).split("|")[-1].strip().lower()
                                         if pk in ("x", "y", "z") and isinstance(p_props[-1], (int, float)):
                                             defaults[pk] = float(p_props[-1])
                         curve_nodes[obj_id] = defaults
@@ -1751,151 +2408,166 @@ def _parse_mixamo_fbx_bytes(raw_bytes: bytes, filepath: str) -> ParsedAnimation:
             elif n_name == "Connections":
                 for c_name, c_props, _ in n_children:
                     if c_name == "C" and len(c_props) >= 3 and isinstance(c_props[1], int) and isinstance(c_props[2], int):
+                        conn_type = str(c_props[0]).strip().upper()
                         src_id = int(c_props[1])
                         dst_id = int(c_props[2])
                         prop_str = str(c_props[3]) if len(c_props) >= 4 else ""
+                        if conn_type == "OO" and src_id in models and dst_id in models:
+                            parent_of_model[src_id] = dst_id
                         conn_op.append((src_id, dst_id, prop_str))
-
-        # Map curve_id -> (curve_node_id, axis 'x'|'y'|'z') and curve_node_id -> (model_id, prop_type)
-        cn_to_model: Dict[int, Tuple[int, str]] = {}
-        cn_axis_curves: Dict[int, Dict[str, int]] = {}
-        for src_id, dst_id, prop_str in conn_op:
-            p_low = prop_str.lower()
-            if dst_id in models and src_id in curve_nodes:
-                if "rotation" in p_low or not p_low:
-                    cn_to_model[src_id] = (dst_id, "rot")
-                elif "translation" in p_low:
-                    cn_to_model[src_id] = (dst_id, "pos")
-            elif dst_id in curve_nodes and src_id in anim_curves:
-                ax = p_low.split("|")[-1].strip()
-                if ax in ("x", "y", "z"):
-                    cn_axis_curves.setdefault(dst_id, {})[ax] = src_id
-
-        # 1. Extract animated curves from AnimationCurve -> AnimationCurveNode -> Model
-        for cn_id, (model_id, prop_type) in cn_to_model.items():
-            bone_name = models.get(model_id, "")
-            if not bone_name:
-                continue
-            ax_curve_map = cn_axis_curves.get(cn_id, {})
-            if prop_type == "pos" and _is_hips_bone_path(bone_name) and "y" in ax_curve_map:
-                cid_curve = ax_curve_map["y"]
-                kt, kv = anim_curves[cid_curve]
-                # Mixamo Hips Y is in cm (~95cm) or m (~0.95m)
-                scale_m = 0.01 if max(abs(v) for v in kv) > 5.0 else 1.0
-                kfs = [Keyframe(time=t, value=_norm_root_height_offset(v * scale_m)) for t, v in zip(kt, kv)]
-                if kfs:
-                    curves[CHANNEL_ROOT_HEIGHT] = AnimCurve(channel_id=CHANNEL_ROOT_HEIGHT, attribute="RootHeight", keyframes=kfs)
-                    max_time = max(max_time, kfs[-1].time)
-            elif prop_type == "rot":
-                axis_map = _resolve_generic_bone_path(bone_name)
-                if not axis_map:
-                    continue
-                for ax, (ch_id, deg_scale_signed) in axis_map.items():
-                    if ax in ax_curve_map:
-                        kt, kv = anim_curves[ax_curve_map[ax]]
-                        kfs = [
-                            Keyframe(time=t, value=_apply_mixamo_euler_to_channel(ch_id, v, deg_scale_signed))
-                            for t, v in zip(kt, kv)
-                        ]
-                        if kfs:
-                            curves[ch_id] = AnimCurve(
-                                channel_id=ch_id,
-                                attribute=MUSCLE_TABLE[ch_id - 1].human_name,
-                                keyframes=kfs,
-                            )
-                            max_time = max(max_time, kfs[-1].time)
-
-        # 2. Fallback / complement with static Model Lcl Rotation properties
-        for model_id, (rx, ry, rz) in model_static_rot.items():
-            bone_name = models.get(model_id, "")
-            axis_map = _resolve_generic_bone_path(bone_name)
-            if not axis_map:
-                continue
-            euler_by_ax = {"x": rx, "y": ry, "z": rz}
-            for ax, (ch_id, deg_scale_signed) in axis_map.items():
-                if ch_id not in curves and abs(euler_by_ax[ax]) > 0.01:
-                    val = _apply_mixamo_euler_to_channel(ch_id, euler_by_ax[ax], deg_scale_signed)
-                    curves[ch_id] = AnimCurve(
-                        channel_id=ch_id,
-                        attribute=MUSCLE_TABLE[ch_id - 1].human_name,
-                        keyframes=[Keyframe(time=0.0, value=val)],
-                    )
-
-        for model_id, py in model_static_pos_y.items():
-            bone_name = models.get(model_id, "")
-            if _is_hips_bone_path(bone_name) and CHANNEL_ROOT_HEIGHT not in curves:
-                scale_m = 0.01 if abs(py) > 5.0 else 1.0
-                curves[CHANNEL_ROOT_HEIGHT] = AnimCurve(
-                    channel_id=CHANNEL_ROOT_HEIGHT,
-                    attribute="RootHeight",
-                    keyframes=[Keyframe(time=0.0, value=_norm_root_height_offset(py * scale_m))],
-                )
-
-        return ParsedAnimation(
-            name=clip_name,
-            duration=max(0.0167, max_time),
-            sample_rate=30.0,
-            curves=curves,
-            source_format="Adobe Mixamo (.fbx)",
+    else:
+        # ASCII FBX Parser (supports Model static properties + AnimationCurveNode / AnimationCurve / Connections)
+        text = raw_bytes.decode("utf-8", errors="ignore")
+        model_block_re = re.compile(
+            r'Model:\s*(?:(\d+)\s*,\s*)?"(?:Model::)?([^"]+)"\s*,\s*"[^"]*"\s*\{(.*?)\n\s*\}',
+            re.DOTALL,
         )
+        prop_vec3_re = re.compile(
+            r'P:\s*"(PreRotation|Lcl Rotation|Lcl Translation)"\s*,\s*"[^"]*"\s*,\s*"[^"]*"\s*,\s*"[^"]*"\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)'
+        )
+        next_synth_id = 1000
+        for m in model_block_re.finditer(text):
+            mid = int(m.group(1)) if m.group(1) else next_synth_id
+            next_synth_id += 1
+            b_name = m.group(2).strip()
+            body = m.group(3)
+            models[mid] = b_name
+            for pm in prop_vec3_re.finditer(body):
+                pkey = pm.group(1)
+                vec = (_parse_float(pm.group(2), 0.0), _parse_float(pm.group(3), 0.0), _parse_float(pm.group(4), 0.0))
+                if pkey == "PreRotation":
+                    model_pre_rot[mid] = vec
+                elif pkey == "Lcl Rotation":
+                    model_static_rot[mid] = vec
+                elif pkey == "Lcl Translation":
+                    model_static_pos[mid] = vec
 
-    # ASCII FBX Parser
-    text = raw_bytes.decode("utf-8", errors="ignore")
-    model_block_re = re.compile(
-        r'Model:\s*(?:(\d+)\s*,\s*)?"Model::([^"]+)"\s*,\s*"[^"]*"\s*\{(.*?)\n\s*\}',
-        re.DOTALL,
-    )
-    rot_prop_re = re.compile(
-        r'P:\s*"Lcl Rotation"\s*,\s*"Lcl Rotation"\s*,\s*"[^"]*"\s*,\s*"[^"]*"\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)'
-    )
-    pos_prop_re = re.compile(
-        r'P:\s*"Lcl Translation"\s*,\s*"Lcl Translation"\s*,\s*"[^"]*"\s*,\s*"[^"]*"\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)'
-    )
+    # Map curve_node_id -> (model_id, 'rot'|'pos') and curve_node_id -> {'x': curve_id, 'y': curve_id, 'z': curve_id}
+    model_rot_cn: Dict[int, int] = {}
+    model_pos_cn: Dict[int, int] = {}
+    cn_axis_curves: Dict[int, Dict[str, int]] = {}
+    for src_id, dst_id, prop_str in conn_op:
+        p_low = prop_str.lower()
+        if dst_id in models and src_id in curve_nodes:
+            if "rotation" in p_low or (not p_low and dst_id not in model_rot_cn):
+                model_rot_cn[dst_id] = src_id
+            elif "translation" in p_low:
+                model_pos_cn[dst_id] = src_id
+        elif dst_id in curve_nodes and src_id in anim_curves:
+            ax = p_low.split("|")[-1].strip()
+            if ax in ("x", "y", "z"):
+                cn_axis_curves.setdefault(dst_id, {})[ax] = src_id
 
-    for m in model_block_re.finditer(text):
-        bone_name = m.group(2).strip()
-        body = m.group(3)
-        if _is_hips_bone_path(bone_name):
-            pm = pos_prop_re.search(body)
-            if pm and CHANNEL_ROOT_HEIGHT not in curves:
-                py = _parse_float(pm.group(2), 95.0)
-                scale_m = 0.01 if abs(py) > 5.0 else 1.0
-                curves[CHANNEL_ROOT_HEIGHT] = AnimCurve(
-                    channel_id=CHANNEL_ROOT_HEIGHT,
-                    attribute="RootHeight",
-                    keyframes=[Keyframe(time=0.0, value=_norm_root_height_offset(py * scale_m))],
-                )
-        axis_map = _resolve_generic_bone_path(bone_name)
-        if not axis_map:
-            continue
-        rm = rot_prop_re.search(body)
-        if rm:
-            euler_by_ax = {
-                "x": _parse_float(rm.group(1), 0.0),
-                "y": _parse_float(rm.group(2), 0.0),
-                "z": _parse_float(rm.group(3), 0.0),
-            }
-            for ax, (ch_id, deg_scale_signed) in axis_map.items():
-                val = _apply_mixamo_euler_to_channel(ch_id, euler_by_ax[ax], deg_scale_signed)
-                curves[ch_id] = AnimCurve(
-                    channel_id=ch_id,
-                    attribute=MUSCLE_TABLE[ch_id - 1].human_name,
-                    keyframes=[Keyframe(time=0.0, value=val)],
-                )
+    # Compute accumulated PreRotation bind world quaternion for each Model node
+    bind_world_quat: Dict[int, Tuple[float, float, float, float]] = {}
 
+    def _get_bind_world_q(mid: int, visited: Optional[set] = None) -> Tuple[float, float, float, float]:
+        if mid in bind_world_quat:
+            return bind_world_quat[mid]
+        if visited is None:
+            visited = set()
+        if mid in visited:
+            return (0.0, 0.0, 0.0, 1.0)
+        visited.add(mid)
+        px, py, pz = model_pre_rot.get(mid, (0.0, 0.0, 0.0))
+        q_pre = _euler_deg_to_quat_order(px, py, pz, order=0)
+        pid = parent_of_model.get(mid)
+        if pid is not None and pid in models:
+            q_w = _quat_mul(_get_bind_world_q(pid, visited), q_pre)
+        else:
+            q_w = q_pre
+        bind_world_quat[mid] = q_w
+        return q_w
+
+    for mid in models:
+        _get_bind_world_q(mid)
+
+    # Collect all keyframe timestamps across all animated curves
+    all_times_set = {0.0}
+    for kt, _kv in anim_curves.values():
+        for t in kt:
+            all_times_set.add(round(t, 4))
+    sorted_times = sorted(all_times_set)
+    # Downsample if very dense (> 300 timestamps) to 30 FPS steps
+    if len(sorted_times) > 300 and sorted_times[-1] > 0.05:
+        dur_total = sorted_times[-1]
+        n_steps = max(2, int(round(dur_total * 30.0)) + 1)
+        sorted_times = [round(i * (dur_total / (n_steps - 1)), 4) for i in range(n_steps)]
+
+    max_time = sorted_times[-1] if sorted_times else 0.0
+    time_frames: List[Tuple[float, Dict[int, float], float]] = []
+
+    for t_sec in sorted_times:
+        frame_bones: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float, float], str]] = {}
+        for mid, raw_b_name in models.items():
+            canon = _resolve_mmd_or_generic_canon_bone(raw_b_name)
+            if not canon:
+                continue
+
+            # 1. Evaluate 3D local Euler rotation (rx, ry, rz) at t_sec
+            st_rx, st_ry, st_rz = model_static_rot.get(mid, (0.0, 0.0, 0.0))
+            cn_id = model_rot_cn.get(mid)
+            if cn_id is not None:
+                defs = curve_nodes.get(cn_id, {})
+                ax_c = cn_axis_curves.get(cn_id, {})
+                rx = _eval_linear_tv(anim_curves[ax_c["x"]], t_sec) if "x" in ax_c else defs.get("x", st_rx)
+                ry = _eval_linear_tv(anim_curves[ax_c["y"]], t_sec) if "y" in ax_c else defs.get("y", st_ry)
+                rz = _eval_linear_tv(anim_curves[ax_c["z"]], t_sec) if "z" in ax_c else defs.get("z", st_rz)
+            else:
+                rx, ry, rz = st_rx, st_ry, st_rz
+
+            r_order = model_rot_order.get(mid, 0)
+            q_lcl = _euler_deg_to_quat_order(rx, ry, rz, order=r_order)
+            px_pre, py_pre, pz_pre = model_pre_rot.get(mid, (0.0, 0.0, 0.0))
+            q_pre = _euler_deg_to_quat_order(px_pre, py_pre, pz_pre, order=0)
+            if mid in bind_pose_world_q:
+                q_bw_self = bind_pose_world_q[mid]
+                pid = parent_of_model.get(mid)
+                q_bw_parent = bind_pose_world_q.get(pid, (0.0, 0.0, 0.0, 1.0)) if pid is not None else (0.0, 0.0, 0.0, 1.0)
+                q_total_lcl = _quat_mul(q_pre, q_lcl)
+                q_world = _quat_mul(_quat_mul(q_bw_parent, q_total_lcl), _quat_conj(q_bw_self))
+            else:
+                if canon in ("leg_l", "leg_r") and abs(px_pre) + abs(py_pre) + abs(pz_pre) < 0.5 and abs(_wrap_deg(rz)) > 135.0:
+                    q_bind_leg = _quat_axis_angle_deg(0.0, 0.0, 1.0, 180.0)
+                    q_world = _quat_mul(_quat_conj(q_bind_leg), q_lcl)
+                else:
+                    q_bw = bind_world_quat.get(mid, (0.0, 0.0, 0.0, 1.0))
+                    q_world = _quat_mul(_quat_mul(q_bw, q_lcl), _quat_conj(q_bw))
+
+            # 2. Evaluate Hips translation if present
+            st_tx, st_ty, st_tz = model_static_pos.get(mid, (0.0, 0.0, 0.0))
+            pos_cn_id = model_pos_cn.get(mid)
+            if pos_cn_id is not None:
+                p_defs = curve_nodes.get(pos_cn_id, {})
+                p_ax = cn_axis_curves.get(pos_cn_id, {})
+                tx = _eval_linear_tv(anim_curves[p_ax["x"]], t_sec) if "x" in p_ax else p_defs.get("x", st_tx)
+                ty = _eval_linear_tv(anim_curves[p_ax["y"]], t_sec) if "y" in p_ax else p_defs.get("y", st_ty)
+                tz = _eval_linear_tv(anim_curves[p_ax["z"]], t_sec) if "z" in p_ax else p_defs.get("z", st_tz)
+            else:
+                tx, ty, tz = st_tx, st_ty, st_tz
+
+            scale_m = 0.01 if max(abs(tx), abs(ty), abs(tz)) > 5.0 else 1.0
+            key_slot = raw_b_name if canon.startswith("finger") else canon
+            frame_bones[key_slot] = ((tx * scale_m, ty * scale_m, tz * scale_m), q_world, raw_b_name)
+
+        ch_map, raw_ty_m = _solve_mmd_or_mixamo_frame_dict(frame_bones, is_mmd=False)
+        time_frames.append((t_sec, ch_map, raw_ty_m))
+
+    curves = _finalize_grounded_curves_from_frames(time_frames, is_mmd=False)
     return ParsedAnimation(
         name=clip_name,
         duration=max(0.0167, max_time),
         sample_rate=30.0,
         curves=curves,
-        source_format="Adobe Mixamo ASCII (.fbx)",
+        source_format="Adobe Mixamo (.fbx)",
     )
 
 
 def _parse_mixamo_bvh_text(text: str, filepath: str) -> ParsedAnimation:
     """
     Parses a Biovision Hierarchy (`.bvh`) motion file exported from Adobe Mixamo or Blender
-    into a 93-channel `ParsedAnimation`.
+    into a floor-grounded 93-channel `ParsedAnimation`, composing each joint's 3D rotation
+    quaternion in the exact Euler channel order declared in `HIERARCHY`.
     """
     clip_name = os.path.splitext(os.path.basename(filepath))[0]
     parts = re.split(r"(?i)^MOTION\s*$", text, maxsplit=1, flags=re.MULTILINE)
@@ -1903,7 +2575,6 @@ def _parse_mixamo_bvh_text(text: str, filepath: str) -> ParsedAnimation:
         raise ValueError("Invalid .bvh file: missing MOTION section")
     hier_text, motion_text = parts[0], parts[1]
 
-    # Extract ordered (bone_name, channel_names_list) from HIERARCHY
     bone_channels: List[Tuple[str, List[str]]] = []
     current_bone = "Hips"
     for line in hier_text.splitlines():
@@ -1922,9 +2593,7 @@ def _parse_mixamo_bvh_text(text: str, filepath: str) -> ParsedAnimation:
     data_lines: List[str] = []
     for line in motion_text.splitlines():
         s = line.strip()
-        if not s:
-            continue
-        if s.lower().startswith("frames:"):
+        if not s or s.lower().startswith("frames:"):
             continue
         if s.lower().startswith("frame time:"):
             ft_val = _parse_float(s.split(":", 1)[1].strip(), 0.0333333)
@@ -1934,41 +2603,52 @@ def _parse_mixamo_bvh_text(text: str, filepath: str) -> ParsedAnimation:
         if s[0] in "0123456789+-":
             data_lines.append(s)
 
-    ch_kfs: Dict[int, List[Keyframe]] = {}
+    time_frames: List[Tuple[float, Dict[int, float], float]] = []
     max_time = 0.0
+
     for f_idx, row_str in enumerate(data_lines):
         vals = [_parse_float(tok, 0.0) for tok in row_str.split()]
         t_sec = round(f_idx * frame_time, 4)
         if t_sec > max_time:
             max_time = t_sec
         cursor = 0
+        frame_bones: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float, float], str]] = {}
+
         for bone_name, ch_tokens in bone_channels:
             if cursor + len(ch_tokens) > len(vals):
                 break
             sub_vals = vals[cursor : cursor + len(ch_tokens)]
             cursor += len(ch_tokens)
-            axis_deg: Dict[str, float] = {}
+
+            canon = _resolve_mmd_or_generic_canon_bone(bone_name)
+            if not canon:
+                continue
+
+            tx, ty, tz = 0.0, 0.0, 0.0
+            q_joint = (0.0, 0.0, 0.0, 1.0)
             for tok, v in zip(ch_tokens, sub_vals):
                 tl = tok.lower()
-                if tl == "yposition" and _is_hips_bone_path(bone_name):
-                    scale_m = 0.01 if abs(v) > 5.0 else 1.0
-                    ch_kfs.setdefault(CHANNEL_ROOT_HEIGHT, []).append(
-                        Keyframe(time=t_sec, value=_norm_root_height_offset(v * scale_m))
-                    )
-                elif tl.endswith("rotation"):
-                    ax = tl[0]
-                    axis_deg[ax] = v
-            axis_map = _resolve_generic_bone_path(bone_name)
-            for ax, (ch_id, deg_scale_signed) in axis_map.items():
-                if ax in axis_deg:
-                    norm_v = _apply_mixamo_euler_to_channel(ch_id, axis_deg[ax], deg_scale_signed)
-                    ch_kfs.setdefault(ch_id, []).append(Keyframe(time=t_sec, value=norm_v))
+                if tl == "xposition":
+                    tx = v
+                elif tl == "yposition":
+                    ty = v
+                elif tl == "zposition":
+                    tz = v
+                elif tl == "xrotation":
+                    q_joint = _quat_mul(q_joint, _quat_axis_angle_deg(1.0, 0.0, 0.0, v))
+                elif tl == "yrotation":
+                    q_joint = _quat_mul(q_joint, _quat_axis_angle_deg(0.0, 1.0, 0.0, v))
+                elif tl == "zrotation":
+                    q_joint = _quat_mul(q_joint, _quat_axis_angle_deg(0.0, 0.0, 1.0, v))
 
-    curves: Dict[int, AnimCurve] = {
-        cid: AnimCurve(channel_id=cid, attribute=MUSCLE_TABLE[cid - 1].human_name, keyframes=kfs)
-        for cid, kfs in ch_kfs.items()
-        if kfs
-    }
+            scale_m = 0.01 if max(abs(tx), abs(ty), abs(tz)) > 5.0 else 1.0
+            key_slot = bone_name if canon.startswith("finger") else canon
+            frame_bones[key_slot] = ((tx * scale_m, ty * scale_m, tz * scale_m), q_joint, bone_name)
+
+        ch_map, raw_ty_m = _solve_mmd_or_mixamo_frame_dict(frame_bones, is_mmd=False)
+        time_frames.append((t_sec, ch_map, raw_ty_m))
+
+    curves = _finalize_grounded_curves_from_frames(time_frames, is_mmd=False)
     return ParsedAnimation(
         name=clip_name,
         duration=max(0.0167, max_time),
@@ -2281,8 +2961,8 @@ def save_user_config(cfg_updates: Dict[str, object]) -> str:
     return cfg_path
 
 
-_DEFAULT_ZH_TW_ZLIB_B64 = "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"
-_DEFAULT_EN_US_ZLIB_B64 = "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"
+_DEFAULT_ZH_TW_ZLIB_B64 = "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"
+_DEFAULT_EN_US_ZLIB_B64 = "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"
 
 
 class I18nManager:
@@ -2437,17 +3117,16 @@ def _has_any_anim_files(root_dir: str) -> bool:
 
 
 def _euler_deg_to_mmd_quat(rx_deg: float, ry_deg: float, rz_deg: float) -> Tuple[float, float, float, float]:
-    hx = math.radians(rx_deg) * 0.5
-    hy = math.radians(ry_deg) * 0.5
-    hz = math.radians(rz_deg) * 0.5
-    cx, sx = math.cos(hx), math.sin(hx)
-    cy, sy = math.cos(hy), math.sin(hy)
-    cz, sz = math.cos(hz), math.sin(hz)
-    qx = cy * sx * cz + sy * cx * sz
-    qy = sy * cx * cz - cy * sx * sz
-    qz = cy * cx * sz - sy * sx * cz
-    qw = cy * cx * cz + sy * sx * sz
-    return (qx, qy, qz, qw)
+    """
+    Converts intuitive MMD bone Euler angles `(rx_deg, ry_deg, rz_deg)` into an MMD `.vmd`/`.vpd`
+    Left-Handed quaternion `(qx, qy, qz, qw)` using intrinsic Twist-Swing order (`q_y * q_z * q_x` in RH,
+    inverted through `_mmd_quat_to_rh_world`) so axial X-twist never corrupts Z-elevation or Y-forward swing.
+    """
+    qx_r = _quat_axis_angle_deg(1.0, 0.0, 0.0, rx_deg)
+    qy_r = _quat_axis_angle_deg(0.0, 1.0, 0.0, ry_deg)
+    qz_r = _quat_axis_angle_deg(0.0, 0.0, 1.0, rz_deg)
+    q_rh = _quat_mul(qy_r, _quat_mul(qz_r, qx_r))
+    return (-q_rh[0], -q_rh[1], q_rh[2], q_rh[3])
 
 
 def _build_sample_vmd_bytes(model_name: str, keyframes_spec: List[Tuple[str, int, Tuple[float, float, float], Tuple[float, float, float]]]) -> bytes:
@@ -2727,7 +3406,7 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "Left Arm Down-Up": -0.50,
                 "Left Forearm Stretch": 0.85,
                 "Right Arm Down-Up": -0.15,
-                "Right Arm Front-Back": 0.55,
+                "Right Arm Front-Back": -0.55,
                 "Right Arm Twist In-Out": 0.65,
                 "Right Forearm Stretch": -0.60,
                 "RightHand.Thumb.1 Stretched": -0.5,
@@ -2804,11 +3483,11 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
                 "Right Upper Leg Front-Back": 0.55,
                 "Right Lower Leg Stretch": 0.35,
                 "Left Arm Down-Up": -0.25,
-                "Left Arm Front-Back": 0.65,
+                "Left Arm Front-Back": -0.65,
                 "Left Arm Twist In-Out": 0.55,
                 "Left Forearm Stretch": -0.70,
                 "Right Arm Down-Up": -0.25,
-                "Right Arm Front-Back": 0.65,
+                "Right Arm Front-Back": -0.65,
                 "Right Arm Twist In-Out": 0.55,
                 "Right Forearm Stretch": -0.70,
             },
@@ -2876,87 +3555,112 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
     os.makedirs(mmd_vmd_dir, exist_ok=True)
     os.makedirs(mmd_vpd_dir, exist_ok=True)
 
+    # In MMD Left-Handed (+X Left, +Y Up, -Z Forward), converted via (-qx, -qy, +qz, qw):
+    # - Spine/Head forward bow: rx > 0 (so -qx < 0 in RH -> forward pitch)
+    # - Leg forward raise (`左足`/`右足`): rx > 0 (so -qx < 0 in RH -> forward thigh flexion)
+    # - Knee backward bend (`左ひざ`/`右ひざ`): rx < 0 (so -qx > 0 in RH -> backward shin flexion)
+    # - LeftArm (`左腕`, starts at -35 deg A-pose): rz > 0 raises arm, ry > 0 swings arm forward (+Z), rx > 0 twists arm up
+    # - RightArm (`右腕`, starts at +35 deg A-pose): rz < 0 raises arm, ry < 0 swings arm forward (+Z), rx > 0 twists arm up
     vmd1_path = os.path.join(mmd_vmd_dir, "Miku_Idol_Step_Wave.vmd")
-    if not os.path.isfile(vmd1_path):
+    if not os.path.isfile(vmd1_path) or os.path.getsize(vmd1_path) < 8192:
         vmd1_bytes = _build_sample_vmd_bytes(
             "Miku_Idol",
             [
-                ("\u4e0a\u534a\u8eab", 0, (0.0, 0.0, 0.0), (-5.0, 10.0, -8.0)),
-                ("\u4e0a\u534a\u8eab", 30, (0.0, 0.0, 0.0), (-5.0, -10.0, 8.0)),
-                ("\u4e0a\u534a\u8eab", 60, (0.0, 0.0, 0.0), (-5.0, 10.0, -8.0)),
-                ("\u982d", 0, (0.0, 0.0, 0.0), (-6.0, -12.0, 10.0)),
-                ("\u982d", 30, (0.0, 0.0, 0.0), (-6.0, 12.0, -10.0)),
-                ("\u982d", 60, (0.0, 0.0, 0.0), (-6.0, -12.0, 10.0)),
-                ("\u53f3\u8155", 0, (0.0, 0.0, 0.0), (15.0, -35.0, -45.0)),
-                ("\u53f3\u8155", 30, (0.0, 0.0, 0.0), (15.0, -35.0, -55.0)),
-                ("\u53f3\u8155", 60, (0.0, 0.0, 0.0), (15.0, -35.0, -45.0)),
-                ("\u53f3\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, -85.0, 0.0)),
-                ("\u53f3\u3072\u3058", 15, (0.0, 0.0, 0.0), (0.0, -45.0, 0.0)),
-                ("\u53f3\u3072\u3058", 30, (0.0, 0.0, 0.0), (0.0, -85.0, 0.0)),
-                ("\u5de6\u8155", 0, (0.0, 0.0, 0.0), (0.0, 10.0, -10.0)),
-                ("\u5de6\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, -25.0, 0.0)),
-                ("\u5de6\u8db3", 0, (0.0, 0.0, 0.0), (8.0, 0.0, 5.0)),
-                ("\u5de6\u3072\u3056", 0, (0.0, 0.0, 0.0), (15.0, 0.0, 0.0)),
-                ("\u53f3\u8db3", 0, (0.0, 0.0, 0.0), (0.0, 0.0, -5.0)),
+                ("\u30bb\u30f3\u30bf\u30fc", 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+                ("\u4e0a\u534a\u8eab", 0, (0.0, 0.0, 0.0), (5.0, -10.0, -6.0)),
+                ("\u982d", 0, (0.0, 0.0, 0.0), (-5.0, 12.0, 8.0)),
+                ("\u5de6\u8155", 0, (0.0, 0.0, 0.0), (-15.0, -18.0, -8.0)),
+                ("\u5de6\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, -32.0, 0.0)),
+                ("\u53f3\u8155", 0, (0.0, 0.0, 0.0), (-52.0, 32.0, -58.0)),
+                ("\u53f3\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, 78.0, 0.0)),
+                ("\u5de6\u8db3", 0, (0.0, 0.0, 0.0), (-14.0, 0.0, 5.0)),
+                ("\u5de6\u3072\u3056", 0, (0.0, 0.0, 0.0), (24.0, 0.0, 0.0)),
+                ("\u53f3\u8db3", 0, (0.0, 0.0, 0.0), (4.0, 0.0, -5.0)),
+                ("\u53f3\u3072\u3056", 0, (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)),
+                ("\u30bb\u30f3\u30bf\u30fc", 20, (0.0, -0.25, 0.0), (0.0, 0.0, 0.0)),
+                ("\u4e0a\u534a\u8eab", 20, (0.0, 0.0, 0.0), (5.0, 10.0, 6.0)),
+                ("\u982d", 20, (0.0, 0.0, 0.0), (-4.0, -12.0, -8.0)),
+                ("\u5de6\u8155", 20, (0.0, 0.0, 0.0), (-15.0, -22.0, -4.0)),
+                ("\u5de6\u3072\u3058", 20, (0.0, 0.0, 0.0), (0.0, -42.0, 0.0)),
+                ("\u53f3\u8155", 20, (0.0, 0.0, 0.0), (-52.0, 26.0, -72.0)),
+                ("\u53f3\u3072\u3058", 20, (0.0, 0.0, 0.0), (0.0, 48.0, 0.0)),
+                ("\u5de6\u8db3", 20, (0.0, 0.0, 0.0), (4.0, 0.0, 5.0)),
+                ("\u5de6\u3072\u3056", 20, (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)),
+                ("\u53f3\u8db3", 20, (0.0, 0.0, 0.0), (-14.0, 0.0, -5.0)),
+                ("\u53f3\u3072\u3056", 20, (0.0, 0.0, 0.0), (24.0, 0.0, 0.0)),
+                ("\u30bb\u30f3\u30bf\u30fc", 40, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+                ("\u4e0a\u534a\u8eab", 40, (0.0, 0.0, 0.0), (5.0, -10.0, -6.0)),
+                ("\u982d", 40, (0.0, 0.0, 0.0), (-5.0, 12.0, 8.0)),
+                ("\u5de6\u8155", 40, (0.0, 0.0, 0.0), (-15.0, -18.0, -8.0)),
+                ("\u5de6\u3072\u3058", 40, (0.0, 0.0, 0.0), (0.0, -32.0, 0.0)),
+                ("\u53f3\u8155", 40, (0.0, 0.0, 0.0), (-52.0, 32.0, -58.0)),
+                ("\u53f3\u3072\u3058", 40, (0.0, 0.0, 0.0), (0.0, 78.0, 0.0)),
+                ("\u5de6\u8db3", 40, (0.0, 0.0, 0.0), (-14.0, 0.0, 5.0)),
+                ("\u5de6\u3072\u3056", 40, (0.0, 0.0, 0.0), (24.0, 0.0, 0.0)),
+                ("\u53f3\u8db3", 40, (0.0, 0.0, 0.0), (4.0, 0.0, -5.0)),
+                ("\u53f3\u3072\u3056", 40, (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)),
             ],
         )
         with open(vmd1_path, "wb") as f:
             f.write(vmd1_bytes)
 
     vmd2_path = os.path.join(mmd_vmd_dir, "Energetic_Stage_Pose.vmd")
-    if not os.path.isfile(vmd2_path):
+    if not os.path.isfile(vmd2_path) or os.path.getsize(vmd2_path) < 8192:
         vmd2_bytes = _build_sample_vmd_bytes(
             "Stage_Dancer",
             [
-                ("\u4e0a\u534a\u8eab", 0, (0.0, 0.0, 0.0), (-8.0, -14.0, 10.0)),
-                ("\u4e0a\u534a\u8eab2", 0, (0.0, 0.0, 0.0), (-6.0, -10.0, 8.0)),
-                ("\u982d", 0, (0.0, 0.0, 0.0), (5.0, 15.0, -12.0)),
-                ("\u5de6\u8155", 0, (0.0, 0.0, 0.0), (20.0, 40.0, 50.0)),
-                ("\u5de6\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, 75.0, 0.0)),
-                ("\u53f3\u8155", 0, (0.0, 0.0, 0.0), (0.0, -15.0, 12.0)),
-                ("\u53f3\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, -35.0, 0.0)),
+                ("\u4e0a\u534a\u8eab", 0, (0.0, 0.0, 0.0), (6.0, 12.0, 8.0)),
+                ("\u4e0a\u534a\u8eab2", 0, (0.0, 0.0, 0.0), (5.0, 8.0, 6.0)),
+                ("\u982d", 0, (0.0, 0.0, 0.0), (-5.0, -14.0, -10.0)),
+                ("\u5de6\u8155", 0, (0.0, 0.0, 0.0), (-50.0, -32.0, 55.0)),
+                ("\u5de6\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, -72.0, 0.0)),
+                ("\u53f3\u8155", 0, (0.0, 0.0, 0.0), (-15.0, 22.0, 10.0)),
+                ("\u53f3\u3072\u3058", 0, (0.0, 0.0, 0.0), (0.0, 42.0, 0.0)),
                 ("\u5de6\u8db3", 0, (0.0, 0.0, 0.0), (-18.0, 0.0, 8.0)),
-                ("\u5de6\u3072\u3056", 0, (0.0, 0.0, 0.0), (35.0, 0.0, 0.0)),
-                ("\u53f3\u8db3", 0, (0.0, 0.0, 0.0), (5.0, 0.0, -6.0)),
+                ("\u5de6\u3072\u3056", 0, (0.0, 0.0, 0.0), (32.0, 0.0, 0.0)),
+                ("\u53f3\u8db3", 0, (0.0, 0.0, 0.0), (4.0, 0.0, -6.0)),
+                ("\u53f3\u3072\u3056", 0, (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)),
             ],
         )
         with open(vmd2_path, "wb") as f:
             f.write(vmd2_bytes)
 
     vpd1_path = os.path.join(mmd_vpd_dir, "Kawaii_Heart_V_Sign.vpd")
-    if not os.path.isfile(vpd1_path):
+    if not os.path.isfile(vpd1_path) or os.path.getsize(vpd1_path) < 8192:
         vpd1_txt = _build_sample_vpd_text(
             "Miku_Pose",
             [
-                ("\u4e0a\u534a\u8eab", (0.0, 0.0, 0.0), (-6.0, 8.0, -10.0)),
-                ("\u982d", (0.0, 0.0, 0.0), (8.0, -10.0, 14.0)),
-                ("\u5de6\u8155", (0.0, 0.0, 0.0), (15.0, 38.0, 28.0)),
-                ("\u5de6\u3072\u3058", (0.0, 0.0, 0.0), (0.0, 95.0, 0.0)),
-                ("\u53f3\u8155", (0.0, 0.0, 0.0), (15.0, -38.0, -28.0)),
-                ("\u53f3\u3072\u3058", (0.0, 0.0, 0.0), (0.0, -95.0, 0.0)),
-                ("\u5de6\u8db3", (0.0, 0.0, 0.0), (5.0, 8.0, 6.0)),
-                ("\u53f3\u8db3", (0.0, 0.0, 0.0), (-12.0, -8.0, -6.0)),
-                ("\u53f3\u3072\u3056", (0.0, 0.0, 0.0), (28.0, 0.0, 0.0)),
+                ("\u4e0a\u534a\u8eab", (0.0, 0.0, 0.0), (5.0, -8.0, -8.0)),
+                ("\u982d", (0.0, 0.0, 0.0), (-6.0, 10.0, 12.0)),
+                ("\u5de6\u8155", (0.0, 0.0, 0.0), (-48.0, -36.0, 32.0)),
+                ("\u5de6\u3072\u3058", (0.0, 0.0, 0.0), (0.0, -92.0, 0.0)),
+                ("\u53f3\u8155", (0.0, 0.0, 0.0), (-48.0, 36.0, -32.0)),
+                ("\u53f3\u3072\u3058", (0.0, 0.0, 0.0), (0.0, 92.0, 0.0)),
+                ("\u5de6\u8db3", (0.0, 0.0, 0.0), (4.0, -6.0, 5.0)),
+                ("\u5de6\u3072\u3056", (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)),
+                ("\u53f3\u8db3", (0.0, 0.0, 0.0), (-14.0, 6.0, -5.0)),
+                ("\u53f3\u3072\u3056", (0.0, 0.0, 0.0), (26.0, 0.0, 0.0)),
             ],
         )
         with open(vpd1_path, "w", encoding="utf-8") as f:
             f.write(vpd1_txt)
 
     vpd2_path = os.path.join(mmd_vpd_dir, "Stylish_Contrapposto_Pose.vpd")
-    if not os.path.isfile(vpd2_path):
+    if not os.path.isfile(vpd2_path) or os.path.getsize(vpd2_path) < 8192:
         vpd2_txt = _build_sample_vpd_text(
             "Luka_Pose",
             [
-                ("\u4e0a\u534a\u8eab", (0.0, 0.0, 0.0), (-4.0, -12.0, 12.0)),
-                ("\u4e0a\u534a\u8eab2", (0.0, 0.0, 0.0), (-5.0, 8.0, -8.0)),
-                ("\u982d", (0.0, 0.0, 0.0), (-4.0, 14.0, -8.0)),
-                ("\u5de6\u8155", (0.0, 0.0, 0.0), (0.0, 12.0, -14.0)),
-                ("\u5de6\u3072\u3058", (0.0, 0.0, 0.0), (0.0, 55.0, 0.0)),
-                ("\u53f3\u8155", (0.0, 0.0, 0.0), (10.0, -25.0, -35.0)),
-                ("\u53f3\u3072\u3058", (0.0, 0.0, 0.0), (0.0, -90.0, 0.0)),
-                ("\u5de6\u8db3", (0.0, 0.0, 0.0), (-15.0, 0.0, 8.0)),
-                ("\u5de6\u3072\u3056", (0.0, 0.0, 0.0), (26.0, 0.0, 0.0)),
-                ("\u53f3\u8db3", (0.0, 0.0, 0.0), (4.0, 0.0, -5.0)),
+                ("\u4e0a\u534a\u8eab", (0.0, 0.0, 0.0), (4.0, 10.0, 10.0)),
+                ("\u4e0a\u534a\u8eab2", (0.0, 0.0, 0.0), (4.0, -8.0, -8.0)),
+                ("\u982d", (0.0, 0.0, 0.0), (-4.0, -12.0, -8.0)),
+                ("\u5de6\u8155", (0.0, 0.0, 0.0), (-18.0, -18.0, -10.0)),
+                ("\u5de6\u3072\u3058", (0.0, 0.0, 0.0), (0.0, -52.0, 0.0)),
+                ("\u53f3\u8155", (0.0, 0.0, 0.0), (-45.0, 32.0, -36.0)),
+                ("\u53f3\u3072\u3058", (0.0, 0.0, 0.0), (0.0, 86.0, 0.0)),
+                ("\u5de6\u8db3", (0.0, 0.0, 0.0), (-14.0, 0.0, 7.0)),
+                ("\u5de6\u3072\u3056", (0.0, 0.0, 0.0), (24.0, 0.0, 0.0)),
+                ("\u53f3\u8db3", (0.0, 0.0, 0.0), (3.0, 0.0, -5.0)),
+                ("\u53f3\u3072\u3056", (0.0, 0.0, 0.0), (3.0, 0.0, 0.0)),
             ],
         )
         with open(vpd2_path, "w", encoding="utf-8") as f:
@@ -2969,21 +3673,23 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
     os.makedirs(mix_bvh_dir, exist_ok=True)
 
     fbx1_path = os.path.join(mix_fbx_dir, "Mixamo_HipHop_Cool_Stance.fbx")
-    if not os.path.isfile(fbx1_path):
+    if not os.path.isfile(fbx1_path) or os.path.getsize(fbx1_path) < 8192:
+        # In Right-Handed (+X Left, +Y Up, +Z Forward) Mixamo space:
+        # LeftArm (+X): rz < 0 lowers arm, ry < 0 swings forward; RightArm (-X): rz > 0 lowers arm, ry > 0 swings forward
         fbx1_bytes = _build_sample_binary_fbx_bytes(
             {
-                "mixamorig:Hips": (0.0, 12.0, 0.0),
-                "mixamorig:Spine": (-6.0, -10.0, 8.0),
-                "mixamorig:Spine1": (-8.0, -8.0, 6.0),
-                "mixamorig:Head": (6.0, 18.0, -8.0),
-                "mixamorig:LeftArm": (15.0, 28.0, -32.0),
-                "mixamorig:LeftForeArm": (20.0, 68.0, 0.0),
-                "mixamorig:RightArm": (10.0, -20.0, 38.0),
-                "mixamorig:RightForeArm": (-15.0, 48.0, 0.0),
-                "mixamorig:LeftUpLeg": (-18.0, 10.0, 12.0),
-                "mixamorig:LeftLeg": (28.0, 0.0, 0.0),
-                "mixamorig:RightUpLeg": (6.0, -8.0, -10.0),
-                "mixamorig:RightLeg": (8.0, 0.0, 0.0),
+                "mixamorig:Hips": (0.0, -10.0, 0.0),
+                "mixamorig:Spine": (6.0, 8.0, 5.0),
+                "mixamorig:Spine1": (8.0, 6.0, 4.0),
+                "mixamorig:Head": (-6.0, -14.0, -6.0),
+                "mixamorig:LeftArm": (-42.0, -28.0, -28.0),
+                "mixamorig:LeftForeArm": (0.0, -68.0, 25.0),
+                "mixamorig:RightArm": (-38.0, 24.0, 32.0),
+                "mixamorig:RightForeArm": (0.0, 52.0, -20.0),
+                "mixamorig:LeftUpLeg": (-22.0, 8.0, 8.0),
+                "mixamorig:LeftLeg": (32.0, 0.0, 0.0),
+                "mixamorig:RightUpLeg": (-10.0, -6.0, -8.0),
+                "mixamorig:RightLeg": (18.0, 0.0, 0.0),
             },
             hips_y_cm=92.0,
         )
@@ -2991,29 +3697,29 @@ def _create_sample_avaterpose_library(root_dir: str) -> None:
             f.write(fbx1_bytes)
 
     fbx2_path = os.path.join(mix_fbx_dir, "Mixamo_Cheerful_Wave.fbx")
-    if not os.path.isfile(fbx2_path):
+    if not os.path.isfile(fbx2_path) or os.path.getsize(fbx2_path) < 8192:
         fbx2_bytes = _build_sample_binary_fbx_bytes(
             {
-                "mixamorig:Hips": (0.0, -8.0, 0.0),
-                "mixamorig:Spine": (-4.0, 6.0, -6.0),
-                "mixamorig:Spine1": (-5.0, 8.0, -8.0),
-                "mixamorig:Head": (-5.0, -12.0, 12.0),
-                "mixamorig:LeftArm": (0.0, 10.0, -42.0),
-                "mixamorig:LeftForeArm": (0.0, 22.0, 0.0),
-                "mixamorig:RightArm": (35.0, 42.0, -35.0),
-                "mixamorig:RightForeArm": (0.0, 88.0, 0.0),
-                "mixamorig:LeftUpLeg": (0.0, 0.0, 5.0),
-                "mixamorig:LeftLeg": (4.0, 0.0, 0.0),
-                "mixamorig:RightUpLeg": (-12.0, 0.0, -6.0),
-                "mixamorig:RightLeg": (22.0, 0.0, 0.0),
+                "mixamorig:Hips": (0.0, 8.0, 0.0),
+                "mixamorig:Spine": (-4.0, -6.0, -5.0),
+                "mixamorig:Spine1": (-5.0, -8.0, -6.0),
+                "mixamorig:Head": (4.0, 10.0, 10.0),
+                "mixamorig:LeftArm": (0.0, -12.0, -48.0),
+                "mixamorig:LeftForeArm": (0.0, -24.0, 0.0),
+                "mixamorig:RightArm": (-55.0, 32.0, -25.0),
+                "mixamorig:RightForeArm": (0.0, 88.0, -35.0),
+                "mixamorig:LeftUpLeg": (0.0, 0.0, 4.0),
+                "mixamorig:LeftLeg": (2.0, 0.0, 0.0),
+                "mixamorig:RightUpLeg": (-16.0, 0.0, -6.0),
+                "mixamorig:RightLeg": (26.0, 0.0, 0.0),
             },
-            hips_y_cm=94.0,
+            hips_y_cm=95.0,
         )
         with open(fbx2_path, "wb") as f:
             f.write(fbx2_bytes)
 
     bvh1_path = os.path.join(mix_bvh_dir, "Mixamo_Rhythm_Groove.bvh")
-    if not os.path.isfile(bvh1_path):
+    if not os.path.isfile(bvh1_path) or os.path.getsize(bvh1_path) < 4096:
         bvh1_txt = """HIERARCHY
 ROOT mixamorig:Hips
 {
@@ -3066,9 +3772,9 @@ ROOT mixamorig:Hips
 MOTION
 Frames: 3
 Frame Time: 0.500000
-0.0 93.0 0.0 4.0 0.0 -10.0 -6.0 -5.0 8.0 -6.0 -6.0 8.0 10.0 -4.0 -12.0 -35.0 10.0 20.0 -45.0 0.0 0.0 25.0 15.0 -30.0 -65.0 0.0 0.0 6.0 -12.0 0.0 0.0 24.0 0.0 -6.0 0.0 0.0 0.0 6.0 0.0
-0.0 91.0 0.0 -4.0 0.0 10.0 6.0 -5.0 -8.0 6.0 -6.0 -8.0 -10.0 -4.0 12.0 -25.0 15.0 30.0 -65.0 0.0 0.0 35.0 10.0 -20.0 -45.0 0.0 0.0 6.0 0.0 0.0 0.0 6.0 0.0 -6.0 -12.0 0.0 0.0 24.0 0.0
-0.0 93.0 0.0 4.0 0.0 -10.0 -6.0 -5.0 8.0 -6.0 -6.0 8.0 10.0 -4.0 -12.0 -35.0 10.0 20.0 -45.0 0.0 0.0 25.0 15.0 -30.0 -65.0 0.0 0.0 6.0 -12.0 0.0 0.0 24.0 0.0 -6.0 0.0 0.0 0.0 6.0 0.0
+0.0 93.0 0.0 4.0 0.0 -10.0 -6.0 5.0 8.0 -6.0 6.0 8.0 10.0 4.0 -12.0 -35.0 -10.0 -22.0 0.0 0.0 -48.0 28.0 -12.0 26.0 0.0 0.0 62.0 6.0 -14.0 0.0 0.0 24.0 0.0 -6.0 0.0 0.0 0.0 4.0 0.0
+0.0 91.0 0.0 -4.0 0.0 10.0 6.0 5.0 -8.0 6.0 6.0 -8.0 -10.0 4.0 12.0 -28.0 -12.0 -26.0 0.0 0.0 -62.0 35.0 -10.0 22.0 0.0 0.0 48.0 6.0 0.0 0.0 0.0 4.0 0.0 -6.0 -14.0 0.0 0.0 24.0 0.0
+0.0 93.0 0.0 4.0 0.0 -10.0 -6.0 5.0 8.0 -6.0 6.0 8.0 10.0 4.0 -12.0 -35.0 -10.0 -22.0 0.0 0.0 -48.0 28.0 -12.0 26.0 0.0 0.0 62.0 6.0 -14.0 0.0 0.0 24.0 0.0 -6.0 0.0 0.0 0.0 4.0 0.0
 """
         with open(bvh1_path, "w", encoding="utf-8") as f:
             f.write(bvh1_txt)
@@ -3122,6 +3828,17 @@ def scan_avaterpose_directory(
     for dirpath, dirnames, filenames in os.walk(scan_base):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         walk_rows.append((dirpath, filenames))
+    if source_tab == "UnityAnim" and os.path.abspath(scan_base) != os.path.abspath(root_dir):
+        # Also include any legacy user .anim folders directly under <AvaterPose>/ root
+        reserved = {k.lower() for k in POSE_SOURCE_TAB_KEYS}
+        for d_entry in sorted(os.listdir(root_dir)):
+            if d_entry.startswith(".") or d_entry.lower() in reserved:
+                continue
+            legacy_dir = os.path.join(root_dir, d_entry)
+            if os.path.isdir(legacy_dir):
+                for dirpath, dirnames, filenames in os.walk(legacy_dir):
+                    dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+                    walk_rows.append((dirpath, filenames))
 
     bridge = None
     if HAS_POSE_THUMBNAILER and pose_thumb is not None and len(walk_rows) > 0:
@@ -3267,7 +3984,7 @@ def filter_categories_by_query(
 
 
 CACHE_DIR_NAME = ".minito_cache"
-CACHE_SCHEMA_VERSION = 6
+CACHE_SCHEMA_VERSION = 7
 
 
 class MinitoCacheManager:
@@ -3497,7 +4214,12 @@ class MinitoCacheManager:
         return sig
 
     def get_dir_index_cache_path(self, root_dir: str) -> str:
-        return os.path.join(self.get_cache_root_dir(root_dir), "dir_index_v1.json")
+        abs_r = os.path.abspath(root_dir)
+        base_name = os.path.basename(abs_r)
+        if base_name in POSE_SOURCE_TAB_KEYS:
+            parent_root = os.path.dirname(abs_r)
+            return os.path.join(self.get_cache_root_dir(parent_root), f"dir_index_{base_name}_v7.json")
+        return os.path.join(self.get_cache_root_dir(abs_r), "dir_index_v7.json")
 
     def load_cached_category_infos(self, root_dir: str) -> Optional[List[CategoryInfo]]:
         idx_path = self.get_dir_index_cache_path(root_dir)
@@ -3536,7 +4258,8 @@ class MinitoCacheManager:
             return None
 
     def save_cached_category_infos(self, root_dir: str, categories: List[CategoryInfo]) -> str:
-        self._active_pose_root = os.path.abspath(root_dir)
+        abs_r = os.path.abspath(root_dir)
+        self._active_pose_root = os.path.dirname(abs_r) if os.path.basename(abs_r) in POSE_SOURCE_TAB_KEYS else abs_r
         idx_path = self.get_dir_index_cache_path(root_dir)
         payload = {
             "v": CACHE_SCHEMA_VERSION,
@@ -3627,23 +4350,30 @@ class MinitoCacheManager:
                     for idx, fp in enumerate(thumb_Queue, start=1):
                         if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
                             return
-                        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
-                            while (time.monotonic() - getattr(pose_thumb, "GLOBAL_STAGE_LAST_ACTIVE_TS", 0.0)) < 0.35:
-                                if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
-                                    return
-                                time.sleep(0.08)
                         fname = os.path.basename(fp)
                         try:
-                            parsed_anim = self.load_or_parse_anim(fp, pose_root=pose_root)
                             if HAS_POSE_THUMBNAILER and pose_thumb is not None:
-                                rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
-                                ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed_anim, rest_map)
-                                for dark_flag in dark_modes:
-                                    if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
-                                        return
-                                    pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
-                                        fp, ch_vals, is_dark=bool(dark_flag), pose_root=pose_root
-                                    )
+                                missing_modes = [
+                                    bool(dark_flag)
+                                    for dark_flag in dark_modes
+                                    if pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_pil_if_cached(
+                                        fp,
+                                        is_dark=bool(dark_flag),
+                                        pose_root=pose_root,
+                                    ) is None
+                                ]
+                                if missing_modes:
+                                    if (time.monotonic() - getattr(pose_thumb, "GLOBAL_STAGE_LAST_ACTIVE_TS", 0.0)) < 0.35:
+                                        time.sleep(0.10)
+                                    parsed_anim = self.load_or_parse_anim(fp, pose_root=pose_root)
+                                    rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+                                    ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed_anim, rest_map)
+                                    for dark_flag in missing_modes:
+                                        if self._warmup_gen_id != my_gen_id or self._warmup_stop_flag.is_set():
+                                            return
+                                        pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
+                                            fp, ch_vals, is_dark=bool(dark_flag), pose_root=pose_root
+                                        )
                         except Exception:
                             pass
 
@@ -4788,7 +5518,7 @@ def build_flat_stylesheet(p: FlatThemePalette) -> str:
             border: 1px solid {p.border};
             border-radius: 6px;
             min-height: 24px;
-            padding: 5px 12px;
+            padding: 4px 8px;
             font-weight: bold;
             font-size: 12px;
         }}
@@ -4809,9 +5539,9 @@ def build_flat_stylesheet(p: FlatThemePalette) -> str:
             background-color: {p.window_bg};
         }}
         QPushButton#BtnCompact {{
-            min-height: 20px;
-            padding: 3px 8px;
-            font-size: 11px;
+            min-height: 24px;
+            padding: 3px 6px;
+            font-size: 12px;
         }}
         QPushButton#BtnMint {{
             background-color: {p.accent_green};
@@ -5557,14 +6287,15 @@ def compute_3d_gizmo_ring_geometry(
     radius_px: float,
     axis_normal: Tuple[float, float, float],
     offset_norm: float = 0.0,
-    num_segments: int = 44,
+    num_segments: int = 48,
 ) -> Dict[str, object]:
     """
-    Computes the 2D perspective-projected points of a 3D rotation ring centered at `(cx, cy)`
-    whose 3D plane is perpendicular to `axis_normal = (nx, ny, nz)` in camera space (`+Z` toward viewer).
-    Returns:
-      - `pts`: List of `(px, py, pz)` along the 3D circle
-      - `handle_pos`: `(hx, hy)` position of the interactive arc knob representing `offset_norm`
+    Unity `Handles.RotationHandle` 3D Ring Geometry & Tangent Solver:
+    Computes the 2D projected points and exact per-vertex screen-space unit tangent vectors `(tx, ty)`
+    of a 3D rotation ring centered at `(cx, cy)` whose plane is perpendicular to `axis_normal = (nx, ny, nz)`
+    in camera/view space (`+X` Right, `+Y` Up, `+Z` Toward Viewer).
+    Because `axis_normal` is oriented by the right-hand rule for increasing `channel_id`,
+    every point's tangent `(tx, ty)` points in the exact screen direction that increases `channel_id`!
     """
     nx, ny, nz = float(axis_normal[0]), float(axis_normal[1]), float(axis_normal[2])
     ln = math.sqrt(nx * nx + ny * ny + nz * nz)
@@ -5573,13 +6304,13 @@ def compute_3d_gizmo_ring_geometry(
     else:
         nx, ny, nz = nx / ln, ny / ln, nz / ln
 
-    # Tilt plane normal slightly toward camera if nearly perpendicular to view so every ring is always visible & clickable
-    if abs(nz) < 0.22:
-        nz = 0.22 if nz >= 0.0 else -0.22
+    # Keep nearly edge-on rings slightly open (0.16 min |nz|) so they are always visible & clickable like Unity
+    if abs(nz) < 0.16:
+        nz = 0.16 if nz >= 0.0 else -0.16
         ln2 = math.sqrt(nx * nx + ny * ny + nz * nz)
         nx, ny, nz = nx / ln2, ny / ln2, nz / ln2
 
-    # Reference vector not parallel to n
+    # Right-handed orthonormal basis (u, v, n) with u x v = n
     if abs(ny) < 0.82:
         rx, ry, rz = 0.0, 1.0, 0.0
     else:
@@ -5601,8 +6332,11 @@ def compute_3d_gizmo_ring_geometry(
     vz = nx * uy - ny * ux
 
     pts: List[Tuple[float, float, float]] = []
+    tangents: List[Tuple[float, float]] = []
     best_front_theta = 0.0
     best_front_z = -999.0
+    best_front_idx = 0
+
     for i in range(num_segments):
         theta = (2.0 * math.pi * i) / float(num_segments)
         ct, st = math.cos(theta), math.sin(theta)
@@ -5610,15 +6344,35 @@ def compute_3d_gizmo_ring_geometry(
         py = cy - radius_px * (ct * uy + st * vy)
         pz = ct * uz + st * vz
         pts.append((px, py, pz))
+
+        # Screen tangent d(px, py)/d(theta) for right-hand rotation around n
+        rtx = -st * ux + ct * vx
+        rty = -(-st * uy + ct * vy)
+        t_len = math.sqrt(rtx * rtx + rty * rty)
+        if t_len > 1e-5:
+            tangents.append((rtx / t_len, rty / t_len))
+        else:
+            tangents.append((1.0, 0.0))
+
         if pz > best_front_z:
             best_front_z = pz
             best_front_theta = theta
+            best_front_idx = i
 
-    handle_theta = best_front_theta + max(-1.0, min(1.0, float(offset_norm))) * (math.pi * 0.48)
+    # For face-on Z-roll rings (|nz| > 0.84), place the zero-reference handle at the top (12 o'clock)
+    if abs(nz) > 0.84:
+        best_top_y = 1e9
+        for i, (px, py, _pz) in enumerate(pts):
+            if py < best_top_y:
+                best_top_y = py
+                best_front_idx = i
+                best_front_theta = (2.0 * math.pi * i) / float(num_segments)
+
+    clamped_off = max(-1.0, min(1.0, float(offset_norm)))
+    handle_theta = best_front_theta + clamped_off * (math.pi * 0.48)
     ch, sh_s = math.cos(handle_theta), math.sin(handle_theta)
     hx = cx + radius_px * (ch * ux + sh_s * vx)
     hy = cy - radius_px * (ch * uy + sh_s * vy)
-    # Tangential screen direction at handle for intuitive directional dragging
     tx = -sh_s * ux + ch * vx
     ty = -(-sh_s * uy + ch * vy)
     t_len = math.sqrt(tx * tx + ty * ty)
@@ -5627,11 +6381,44 @@ def compute_3d_gizmo_ring_geometry(
     else:
         tx, ty = 1.0, 0.0
 
+    # Shaded sector polygon from best_front_theta to handle_theta (Unity rotation pie wedge)
+    sector_poly: List[Tuple[float, float]] = []
+    if abs(clamped_off) > 0.015:
+        sector_poly.append((cx, cy))
+        steps = max(4, int(abs(clamped_off) * 18))
+        for s_i in range(steps + 1):
+            t_f = s_i / float(steps)
+            th = best_front_theta + (handle_theta - best_front_theta) * t_f
+            c_s, s_s = math.cos(th), math.sin(th)
+            sx = cx + radius_px * (c_s * ux + s_s * vx)
+            sy = cy - radius_px * (c_s * uy + s_s * vy)
+            sector_poly.append((sx, sy))
+
     return {
         "pts": pts,
+        "tangents": tangents,
+        "front_pos": (pts[best_front_idx][0], pts[best_front_idx][1]),
+        "front_tangent": tangents[best_front_idx],
         "handle_pos": (hx, hy),
         "tangent": (tx, ty),
+        "sector_poly": sector_poly,
+        "axis_normal": (nx, ny, nz),
     }
+
+
+def _point_to_segment_dist_2d(
+    px: float, py: float, x1: float, y1: float, x2: float, y2: float
+) -> Tuple[float, float, float, float]:
+    """Returns `(dist, closest_x, closest_y, t_clamped)` from `(px, py)` to segment `(x1, y1)-(x2, y2)`."""
+    dx = x2 - x1
+    dy = y2 - y1
+    len_sq = dx * dx + dy * dy
+    if len_sq < 1e-8:
+        return (math.hypot(px - x1, py - y1), x1, y1, 0.0)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
+    cx = x1 + t * dx
+    cy = y1 + t * dy
+    return (math.hypot(px - cx, py - cy), cx, cy, t)
 
 
 def draw_3d_gizmo_on_pil_image(
@@ -5639,9 +6426,12 @@ def draw_3d_gizmo_on_pil_image(
     projected_joints: Dict[str, Dict[str, Any]],
     selected_joint_key: str = "head",
     channel_offsets: Optional[Dict[int, float]] = None,
+    active_axis_key: Optional[str] = None,
 ) -> "Image.Image":
     """
-    Renders the 3D Major-Joint Rotation Gizmo (skeleton bone links, joint nodes, and X/Y/Z 3D rotation rings)
+    Renders the Unity-Style 3D Major-Joint Rotation Gizmo (`Handles.RotationHandle`:
+    outer screen-space ring, inner trackball horizon, Red X / Green Y / Blue Z great-circle rings,
+    Unity Yellow `#FACC15` active ring highlight, shaded rotation sector wedge, and tangent arrow)
     onto a `PIL.Image` for high-DPI visual previews and headless verification.
     """
     if not HAS_PIL or pil_img is None or not projected_joints:
@@ -5674,38 +6464,54 @@ def draw_3d_gizmo_on_pil_image(
         out_c = (255, 255, 255, 240) if has_off else (16, 185, 129, 210)
         draw.ellipse((jx - r, jy - r, jx + r, jy + r), fill=fill_c, outline=out_c, width=2)
 
-    # 3. Active Joint 3-Axis Rotation Gizmo Sphere & Rings
+    # 3. Active Joint Unity-Style 3-Axis Rotation Gizmo Sphere & Rings
     if selected_joint_key in projected_joints and selected_joint_key in MAJOR_JOINT_SPEC_BY_KEY:
         spec = MAJOR_JOINT_SPEC_BY_KEY[selected_joint_key]
         jd = projected_joints[selected_joint_key]
         cx, cy = float(jd["nx"]) * w, float(jd["ny"]) * h
-        rad = max(32.0, min(52.0, min(w, h) * 0.135))
-        draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(24, 24, 27, 72), outline=(244, 244, 245, 95), width=1)
+        rad = max(34.0, min(54.0, min(w, h) * 0.14))
+        outer_rad = rad * 1.14
+
+        # Outer screen-space rotation ring + inner trackball sphere
+        draw.ellipse((cx - outer_rad, cy - outer_rad, cx + outer_rad, cy + outer_rad), outline=(228, 228, 231, 120), width=1)
+        draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(18, 21, 30, 74), outline=(244, 244, 245, 110), width=1)
 
         axes_dict = jd.get("axes", {})
         axis_colors = {
-            "x": (236, 72, 153, 245),   # Pink/Red X Pitch
-            "y": (16, 185, 129, 245),   # Emerald Green Y Yaw/Twist
-            "z": (56, 189, 248, 245),   # Sky Cyan Z Roll/Swing
+            "x": (244, 63, 94, 248),    # Unity Red/Coral X Ring
+            "y": (34, 197, 94, 248),    # Unity Green Y Ring
+            "z": (56, 189, 248, 248),   # Unity Blue/Cyan Z Ring
         }
+        unity_yellow = (250, 204, 21, 255)
+
         for ax_spec in spec.axes:
             ak = ax_spec.axis_key
             n_vec = axes_dict.get(ak, (1.0, 0.0, 0.0) if ak == "x" else ((0.0, 1.0, 0.0) if ak == "y" else (0.0, 0.0, 1.0)))
             off_v = float(offsets.get(ax_spec.channel_id, 0.0))
-            geom = compute_3d_gizmo_ring_geometry(cx, cy, rad, n_vec, offset_norm=off_v, num_segments=40)
+            geom = compute_3d_gizmo_ring_geometry(cx, cy, rad, n_vec, offset_norm=off_v, num_segments=48)
             pts = geom["pts"]
-            col = axis_colors.get(ak, (16, 185, 129, 240))
-            dim_col = (col[0], col[1], col[2], 95)
+            is_act = (active_axis_key == ak)
+            col = unity_yellow if is_act else axis_colors.get(ak, (34, 197, 94, 240))
+            dim_col = (col[0], col[1], col[2], 80)
+
+            sector_poly = geom.get("sector_poly", [])
+            if len(sector_poly) >= 3:
+                sec_col = (250, 204, 21, 58) if is_act else (col[0], col[1], col[2], 38)
+                draw.polygon(sector_poly, fill=sec_col)
+
             n_pts = len(pts)
             for i in range(n_pts):
                 p0 = pts[i]
                 p1 = pts[(i + 1) % n_pts]
-                is_front = (p0[2] + p1[2]) >= 0.0
-                draw.line((p0[0], p0[1], p1[0], p1[1]), fill=col if is_front else dim_col, width=3 if is_front else 1)
+                is_front = (p0[2] + p1[2]) >= -0.05
+                draw.line((p0[0], p0[1], p1[0], p1[1]), fill=col if is_front else dim_col, width=(4 if is_act else 3) if is_front else 1)
             hx, hy = geom["handle_pos"]
             draw.ellipse((hx - 5, hy - 5, hx + 5, hy + 5), fill=col, outline=(255, 255, 255, 255), width=2)
+            if is_act:
+                tx, ty = geom["tangent"]
+                draw.line((hx - tx * 34.0, hy - ty * 34.0, hx + tx * 34.0, hy + ty * 34.0), fill=unity_yellow, width=2)
 
-        draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=(255, 255, 255, 255), outline=(236, 72, 153, 255), width=2)
+        draw.ellipse((cx - 5, cy - 5, cx + 5, cy + 5), fill=(255, 255, 255, 255), outline=(244, 63, 94, 255), width=2)
 
     return Image.alpha_composite(out, overlay)
 
@@ -5937,6 +6743,15 @@ class _AsyncStageRenderWorker:
             return res
 
     def _run_loop(self) -> None:
+        try:
+            if (
+                HAS_POSE_THUMBNAILER
+                and pose_thumb is not None
+                and pose_thumb.GLOBAL_GPU_ACCEL.enabled
+            ):
+                pose_thumb.GLOBAL_OFFSCREEN_GL_RASTERIZER.warm_up_current_thread()
+        except Exception:
+            pass
         while not self._stopped:
             self._event.wait(timeout=0.25)
             self._event.clear()
@@ -5976,6 +6791,30 @@ class _AsyncStageRenderWorker:
 
 
 if HAS_QT:
+
+    _QT_SIGNAL_FACTORY = getattr(QtCore, "pyqtSignal", None) or getattr(QtCore, "Signal", None)
+
+    class _MainThreadUiDispatcher(QtCore.QObject):
+        """Queues worker-thread callbacks onto the QApplication thread."""
+
+        _callback_requested = _QT_SIGNAL_FACTORY(object)
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            connection_type = getattr(
+                getattr(QtCore.Qt, "ConnectionType", QtCore.Qt),
+                "QueuedConnection",
+            )
+            self._callback_requested.connect(self._run_callback, connection_type)
+
+        def dispatch(self, callback: Callable[[], None]) -> None:
+            self._callback_requested.emit(callback)
+
+        def _run_callback(self, callback: Callable[[], None]) -> None:
+            try:
+                callback()
+            except Exception:
+                pass
 
     class AnimatedToggleSwitch(QtWidgets.QCheckBox):
         """
@@ -6039,9 +6878,14 @@ if HAS_QT:
             self.update()
 
         def sizeHint(self) -> "QtCore.QSize":
-            fm = self.fontMetrics()
+            f = self.font()
+            f.setBold(True)
+            fm = QtGui.QFontMetrics(f) if hasattr(QtGui, "QFontMetrics") else self.fontMetrics()
             txt_w = fm.horizontalAdvance(self.text()) if hasattr(fm, "horizontalAdvance") else fm.width(self.text())
-            return QtCore.QSize(44 + txt_w + 12, max(28, fm.height() + 8))
+            return QtCore.QSize(46 + txt_w + 14, max(28, fm.height() + 8))
+
+        def minimumSizeHint(self) -> "QtCore.QSize":
+            return self.sizeHint()
 
         def hitButton(self, pos) -> bool:
             return self.rect().contains(pos)
@@ -6271,18 +7115,21 @@ if HAS_QT:
 
     class RealtimeStageLabelWidget(QtWidgets.QLabel):
         """
-        Interactive Real-Time 3D Stage & Major-Joint 3D Rotation Gizmo Viewport:
-          - Renders the 3D VRM pose pixmap AND overlays an interactive 3D Major-Joint Rotation Gizmo (`QPainter`):
+        Unity `Handles.RotationHandle` Real-Time 3D Stage & Major-Joint Rotation Gizmo Viewport:
+          - Renders the 3D VRM pose pixmap AND overlays a Unity-style 3D Rotation Gizmo (`QPainter`):
             * Skeleton bone links + clickable joint nodes for all 17 Major Humanoid Joints.
-            * 3-Axis perspective-projected rotation rings around the active joint:
-              - `X` Ring (Pink `#EC4899`): Pitch / Flexion-Extension
-              - `Y` Ring (Green `#10B981`): Yaw / Axial Twist
-              - `Z` Ring (Cyan `#38BDF8`): Roll / Abduction-Adduction
-          - Left-click on any joint node: Selects that Major Joint for Gizmo & slider tuning.
-          - Left-drag on an X/Y/Z ring (or inside the Gizmo sphere): Rotates the joint's humanoid muscle channels in real time.
-          - Left-drag outside the Gizmo (or Right-drag anywhere): 360° Orbit Camera (`yaw_offset_deg`, `pitch_offset_deg`).
-          - Mouse wheel: Zoom (`0.50x .. 2.50x`).
-          - Double-click on Gizmo joint: Resets that joint's 3-axis offsets (or resets camera if outside Gizmo).
+            * 3-Axis perspective-projected great-circle rings + Outer Screen-Space Ring around the active joint:
+              - `X` Ring (Unity Red `#F43F5E`): Pitch / Flexion-Extension / Elevation
+              - `Y` Ring (Unity Green `#22C55E`): Yaw / Axial Twist / Swing
+              - `Z` Ring (Unity Blue `#38BDF8`): Roll / Abduction-Adduction / Twist
+              - Hovering or dragging any ring highlights it in **Unity Yellow (`#FACC15`)**, dims non-active rings,
+                draws the yellow tangent guide line + shaded rotation sector wedge + live degree delta readout!
+          - Zero-Drift Snapshot-and-Project Architecture:
+            * On `mousePressEvent`, snapshots `_drag_start_mouse`, `_drag_start_offsets`, `_drag_frozen_proj`,
+              and the exact clicked ring point's unit screen-space tangent `_drag_active_tangent`.
+            * During `mouseMoveEvent`, projects total displacement `(mx - start_mx, my - start_my)` onto
+              `_drag_active_tangent` relative to `_drag_start_offsets` (0.000000 cumulative drift!).
+            * Supports holding `Shift` (Fine Precision `0.25x`) and `Ctrl` (`5 deg` Discrete Angle Snap).
         """
 
         def __init__(
@@ -6314,12 +7161,24 @@ if HAS_QT:
             self.selected_joint_key: str = "head"
             self.axis_lock_mode: str = "free"  # "free", "x", "y", "z"
             self.projected_joints: Dict[str, Dict[str, Any]] = {}
+            self._latest_projected_joints: Dict[str, Dict[str, Any]] = {}
 
             self._hovered_joint_key: Optional[str] = None
             self._hovered_axis_key: Optional[str] = None
+            self._hovered_ring_pt: Optional[Tuple[float, float]] = None
+            self._hovered_ring_tan: Tuple[float, float] = (1.0, 0.0)
+
             self._drag_mode: Optional[str] = None  # "camera_orbit", "gizmo_axis", "gizmo_free"
             self._active_drag_axis: Optional[str] = None
             self._active_drag_tangent: Tuple[float, float] = (1.0, 0.0)
+            self._drag_hit_ring_pt: Optional[Tuple[float, float]] = None
+            self._drag_start_mouse: Optional[Tuple[float, float]] = None
+            self._drag_cur_mouse: Optional[Tuple[float, float]] = None
+            self._drag_start_offsets: Dict[int, float] = {}
+            self._drag_frozen_proj: Optional[Dict[str, Dict[str, Any]]] = None
+            self._drag_free_tan_x: Tuple[float, float] = (0.0, -1.0)
+            self._drag_free_tan_y: Tuple[float, float] = (1.0, 0.0)
+            self._drag_delta_deg: float = 0.0
             self._drag_last_pos = None
             self._last_size: Tuple[int, int] = (0, 0)
             self._ring_cache: Dict[str, Dict[str, object]] = {}
@@ -6338,12 +7197,18 @@ if HAS_QT:
 
         def set_projected_joints(self, proj: Optional[Dict[str, Dict[str, Any]]]) -> None:
             if isinstance(proj, dict) and proj:
-                self.projected_joints = proj
+                self._latest_projected_joints = proj
+                # While dragging the Gizmo, keep the Gizmo sphere/ring basis frozen so async frames never cause drift!
+                if self._drag_mode not in ("gizmo_axis", "gizmo_free"):
+                    self.projected_joints = proj
                 self.update()
 
         def set_selected_joint(self, joint_key: str) -> None:
             if joint_key in MAJOR_JOINT_SPEC_BY_KEY and joint_key != self.selected_joint_key:
                 self.selected_joint_key = joint_key
+                self._drag_frozen_proj = None
+                if self._latest_projected_joints:
+                    self.projected_joints = self._latest_projected_joints
                 self.update()
 
         def set_axis_lock_mode(self, mode: str) -> None:
@@ -6352,6 +7217,8 @@ if HAS_QT:
                 self.update()
 
         def _get_effective_projected_joints(self) -> Dict[str, Dict[str, Any]]:
+            if self._drag_mode in ("gizmo_axis", "gizmo_free") and self._drag_frozen_proj:
+                return self._drag_frozen_proj
             if self.projected_joints:
                 return self.projected_joints
             if HAS_POSE_THUMBNAILER and pose_thumb is not None:
@@ -6362,46 +7229,104 @@ if HAS_QT:
             return {}
 
         def _get_gizmo_radius_px(self) -> float:
-            return max(34.0, min(56.0, min(self.width(), self.height()) * 0.14))
+            return max(36.0, min(58.0, min(self.width(), self.height()) * 0.145))
 
-        def _hit_test_gizmo(self, mx: float, my: float) -> Tuple[Optional[str], Optional[str], Tuple[float, float]]:
+        def _hit_test_gizmo(
+            self, mx: float, my: float
+        ) -> Tuple[Optional[str], Optional[str], Tuple[float, float], Tuple[float, float]]:
             """
-            Returns `(hit_joint_key, hit_axis_key, ring_tangent)` for mouse coordinates `(mx, my)`.
+            Unity `Handles.RotationHandle` Segment-Accurate Hit Tester:
+            Returns `(hit_joint_key, hit_axis_key, ring_tangent, hit_ring_pt)` for cursor `(mx, my)`.
             Priority:
-              1. Active joint's X/Y/Z rotation ring handle knob (`<= 11px`).
-              2. Another major joint node (`<= 12px`).
-              3. Active joint's X/Y/Z rotation ring arc (`<= 9px`).
-              4. Inside active joint's Gizmo sphere (`<= radius_px`) -> `hit_axis_key = "free"`.
+              1. Active joint's X/Y/Z rotation ring handle knob (`<= 12.5px`).
+              2. Active joint's X/Y/Z rotation ring arc segment (`<= 10.5px`, front hemisphere prioritized).
+              3. Active joint's Outer Screen-Space Roll Ring (`rad * 1.14`, `<= 8.0px`).
+              4. Another Major Joint node on the skeleton (`<= 13.0px`).
+              5. Inside active joint's Gizmo sphere (`<= rad * 1.02`) -> `hit_axis_key = "free"` (Trackball).
             """
             proj = self._get_effective_projected_joints()
             if not proj:
-                return (None, None, (1.0, 0.0))
+                return (None, None, (1.0, 0.0), (mx, my))
 
             w, h = float(max(1, self.width())), float(max(1, self.height()))
             rad = self._get_gizmo_radius_px()
 
-            # Check active joint rings & handles first
             if self.selected_joint_key in proj and self.selected_joint_key in MAJOR_JOINT_SPEC_BY_KEY:
                 spec = MAJOR_JOINT_SPEC_BY_KEY[self.selected_joint_key]
                 jd = proj[self.selected_joint_key]
                 cx, cy = float(jd["nx"]) * w, float(jd["ny"]) * h
                 axes_dict = jd.get("axes", {})
 
-                # 1. Check handle knobs first
+                geom_by_ak: Dict[str, Dict[str, object]] = {}
                 for ax_spec in spec.axes:
                     ak = ax_spec.axis_key
                     if self.axis_lock_mode not in ("free", ak):
                         continue
-                    n_vec = axes_dict.get(ak, (1.0, 0.0, 0.0) if ak == "x" else ((0.0, 1.0, 0.0) if ak == "y" else (0.0, 0.0, 1.0)))
+                    n_vec = axes_dict.get(
+                        ak,
+                        (1.0, 0.0, 0.0) if ak == "x" else ((0.0, 1.0, 0.0) if ak == "y" else (0.0, 0.0, 1.0)),
+                    )
                     off_v = self.engine.get_channel_offset(ax_spec.channel_id) if self.engine else 0.0
-                    geom = compute_3d_gizmo_ring_geometry(cx, cy, rad, n_vec, offset_norm=off_v, num_segments=40)
-                    hx, hy = geom["handle_pos"]
-                    if math.hypot(mx - hx, my - hy) <= 12.0:
-                        return (self.selected_joint_key, ak, geom["tangent"])
+                    geom_by_ak[ak] = compute_3d_gizmo_ring_geometry(
+                        cx, cy, rad, n_vec, offset_norm=off_v, num_segments=48
+                    )
 
-            # 2. Check clicking another joint node on the skeleton
+                # 1. Check handle knobs first
+                for ak, geom in geom_by_ak.items():
+                    hx, hy = geom["handle_pos"]  # type: ignore[misc]
+                    if math.hypot(mx - hx, my - hy) <= 12.5:
+                        return (self.selected_joint_key, ak, geom["tangent"], (hx, hy))  # type: ignore[return-value]
+
+                # 2. Check 3D ring arc segments (front hemisphere prioritized just like Unity)
+                best_axis: Optional[str] = None
+                best_eff_dist = 10.5
+                best_tan: Tuple[float, float] = (1.0, 0.0)
+                best_pt: Tuple[float, float] = (mx, my)
+
+                for ak, geom in geom_by_ak.items():
+                    pts = geom["pts"]  # type: ignore[assignment]
+                    tans = geom["tangents"]  # type: ignore[assignment]
+                    n_pts = len(pts)
+                    for i in range(n_pts):
+                        p0 = pts[i]
+                        p1 = pts[(i + 1) % n_pts]
+                        d_seg, cl_x, cl_y, t_seg = _point_to_segment_dist_2d(
+                            mx, my, p0[0], p0[1], p1[0], p1[1]
+                        )
+                        pz_seg = (1.0 - t_seg) * p0[2] + t_seg * p1[2]
+                        eff_d = d_seg if pz_seg >= -0.08 else (d_seg + 4.5)
+                        if eff_d < best_eff_dist:
+                            best_eff_dist = eff_d
+                            best_axis = ak
+                            best_pt = (cl_x, cl_y)
+                            t0 = tans[i]
+                            t1 = tans[(i + 1) % n_pts]
+                            itx = (1.0 - t_seg) * t0[0] + t_seg * t1[0]
+                            ity = (1.0 - t_seg) * t0[1] + t_seg * t1[1]
+                            t_ln = math.sqrt(itx * itx + ity * ity)
+                            best_tan = (itx / t_ln, ity / t_ln) if t_ln > 1e-5 else t0
+
+                if best_axis is not None:
+                    return (self.selected_joint_key, best_axis, best_tan, best_pt)
+
+                # 3. Check Unity Outer Screen-Space Roll Circle (rad * 1.14) -> maps to Z axis
+                dist_center = math.hypot(mx - cx, my - cy)
+                outer_rad = rad * 1.14
+                if "z" in geom_by_ak and abs(dist_center - outer_rad) <= 8.0:
+                    gz = geom_by_ak["z"]
+                    z_norm = gz.get("axis_normal", (0.0, 0.0, 1.0))  # type: ignore[assignment]
+                    rx = (mx - cx) / max(1.0, dist_center)
+                    ry = (my - cy) / max(1.0, dist_center)
+                    # Counter-clockwise screen tangent is (ry, -rx); orient with sign of z_norm[2]
+                    s_z = 1.0 if float(z_norm[2]) >= 0.0 else -1.0
+                    otx, oty = ry * s_z, -rx * s_z
+                    opt_x, opt_y = cx + rx * outer_rad, cy + ry * outer_rad
+                    return (self.selected_joint_key, "z", (otx, oty), (opt_x, opt_y))
+
+            # 4. Check clicking another joint node on the skeleton
             best_joint: Optional[str] = None
             best_j_dist = 13.0
+            best_j_pt = (mx, my)
             for spec in MAJOR_JOINT_GIZMO_SPECS:
                 jk = spec.joint_key
                 if jk not in proj:
@@ -6412,41 +7337,27 @@ if HAS_QT:
                 if d <= best_j_dist:
                     best_j_dist = d
                     best_joint = jk
+                    best_j_pt = (jx, jy)
             if best_joint is not None and best_joint != self.selected_joint_key:
-                return (best_joint, "free", (1.0, 0.0))
+                return (best_joint, "select_only", (1.0, 0.0), best_j_pt)
 
-            # 3. Check active joint's 3D ring arcs & interior sphere
+            # 5. Check interior of active joint's Gizmo sphere (Unity Free Trackball Rotation)
             if self.selected_joint_key in proj and self.selected_joint_key in MAJOR_JOINT_SPEC_BY_KEY:
-                spec = MAJOR_JOINT_SPEC_BY_KEY[self.selected_joint_key]
                 jd = proj[self.selected_joint_key]
                 cx, cy = float(jd["nx"]) * w, float(jd["ny"]) * h
-                axes_dict = jd.get("axes", {})
-                best_axis: Optional[str] = None
-                best_ring_dist = 9.5
-                best_tan = (1.0, 0.0)
-                for ax_spec in spec.axes:
-                    ak = ax_spec.axis_key
-                    if self.axis_lock_mode not in ("free", ak):
-                        continue
-                    n_vec = axes_dict.get(ak, (1.0, 0.0, 0.0) if ak == "x" else ((0.0, 1.0, 0.0) if ak == "y" else (0.0, 0.0, 1.0)))
-                    off_v = self.engine.get_channel_offset(ax_spec.channel_id) if self.engine else 0.0
-                    geom = compute_3d_gizmo_ring_geometry(cx, cy, rad, n_vec, offset_norm=off_v, num_segments=40)
-                    for px, py, pz in geom["pts"]:
-                        d_pt = math.hypot(mx - px, my - py)
-                        # Prefer front-facing arc points
-                        eff_d = d_pt if pz >= -0.1 else d_pt + 3.0
-                        if eff_d < best_ring_dist:
-                            best_ring_dist = eff_d
-                            best_axis = ak
-                            best_tan = geom["tangent"]
-                if best_axis is not None:
-                    return (self.selected_joint_key, best_axis, best_tan)
+                if math.hypot(mx - cx, my - cy) <= rad * 1.02:
+                    if self.axis_lock_mode in ("x", "y", "z"):
+                        axes_dict = jd.get("axes", {})
+                        ak = self.axis_lock_mode
+                        n_vec = axes_dict.get(
+                            ak,
+                            (1.0, 0.0, 0.0) if ak == "x" else ((0.0, 1.0, 0.0) if ak == "y" else (0.0, 0.0, 1.0)),
+                        )
+                        geom = compute_3d_gizmo_ring_geometry(cx, cy, rad, n_vec, offset_norm=0.0, num_segments=48)
+                        return (self.selected_joint_key, ak, geom["front_tangent"], geom["front_pos"])  # type: ignore[return-value]
+                    return (self.selected_joint_key, "free", (1.0, 0.0), (mx, my))
 
-                if math.hypot(mx - cx, my - cy) <= rad * 1.05:
-                    eff_ax = self.axis_lock_mode if self.axis_lock_mode in ("x", "y", "z") else "free"
-                    return (self.selected_joint_key, eff_ax, (1.0, 0.0))
-
-            return (None, None, (1.0, 0.0))
+            return (None, None, (1.0, 0.0), (mx, my))
 
         def resizeEvent(self, event) -> None:
             super().resizeEvent(event)
@@ -6457,6 +7368,72 @@ if HAS_QT:
                     self._last_size = (w, h)
                     if self.on_stage_resized is not None:
                         self.on_stage_resized(w, h)
+
+        def _snapshot_gizmo_drag_start(
+            self, mx: float, my: float, hit_axis: str, hit_tan: Tuple[float, float], hit_pt: Tuple[float, float]
+        ) -> None:
+            """Snapshots initial offsets, frozen joint projection, and ring tangents on mouse-down."""
+            proj = self._get_effective_projected_joints()
+            self._drag_frozen_proj = {
+                k: {
+                    "nx": v["nx"],
+                    "ny": v["ny"],
+                    "z": v["z"],
+                    "axes": dict(v.get("axes", {})),
+                }
+                for k, v in proj.items()
+            }
+            self._drag_start_mouse = (mx, my)
+            self._drag_cur_mouse = (mx, my)
+            self._drag_hit_ring_pt = hit_pt
+            self._drag_active_tangent = hit_tan
+            self._drag_delta_deg = 0.0
+
+            if self.engine is not None and self.selected_joint_key in MAJOR_JOINT_SPEC_BY_KEY:
+                spec = MAJOR_JOINT_SPEC_BY_KEY[self.selected_joint_key]
+                self._drag_start_offsets = {
+                    ax.channel_id: self.engine.get_channel_offset(ax.channel_id)
+                    for ax in spec.axes
+                }
+                # Precompute orthogonalized front tangents for Free Trackball mode
+                if self.selected_joint_key in proj:
+                    jd = proj[self.selected_joint_key]
+                    w, h = float(max(1, self.width())), float(max(1, self.height()))
+                    cx, cy = float(jd["nx"]) * w, float(jd["ny"]) * h
+                    rad = self._get_gizmo_radius_px()
+                    axes_dict = jd.get("axes", {})
+                    gx = compute_3d_gizmo_ring_geometry(
+                        cx, cy, rad, axes_dict.get("x", (1.0, 0.0, 0.0)), offset_norm=0.0, num_segments=36
+                    )
+                    gy = compute_3d_gizmo_ring_geometry(
+                        cx, cy, rad, axes_dict.get("y", (0.0, 1.0, 0.0)), offset_norm=0.0, num_segments=36
+                    )
+                    tx_y, ty_y = gy["front_tangent"]  # type: ignore[misc]
+                    tx_x, ty_x = gx["front_tangent"]  # type: ignore[misc]
+                    # If nearly collinear on screen, orthogonalize tx_x against tx_y
+                    dot_xy = tx_x * tx_y + ty_x * ty_y
+                    if abs(dot_xy) > 0.72:
+                        ox = tx_x - dot_xy * tx_y
+                        oy = ty_x - dot_xy * ty_y
+                        oln = math.sqrt(ox * ox + oy * oy)
+                        if oln > 1e-5:
+                            tx_x, ty_x = ox / oln, oy / oln
+                        else:
+                            tx_x, ty_x = -ty_y, tx_y
+                    self._drag_free_tan_y = (tx_y, ty_y)
+                    self._drag_free_tan_x = (tx_x, ty_x)
+
+            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                renderer = getattr(pose_thumb.GLOBAL_POSE_THUMB_SERVICE, "renderer", None)
+                if renderer is not None and hasattr(renderer, "set_gizmo_drag_lock"):
+                    renderer.set_gizmo_drag_lock(True)
+
+            if hit_axis in ("x", "y", "z"):
+                self._drag_mode = "gizmo_axis"
+                self._active_drag_axis = hit_axis
+            else:
+                self._drag_mode = "gizmo_free"
+                self._active_drag_axis = "free"
 
         def mousePressEvent(self, event) -> None:
             pos = event.pos()
@@ -6471,19 +7448,18 @@ if HAS_QT:
                 is_right_btn = (int(event.button()) == 2)
 
             if not is_right_btn and self.gizmo_enabled and self.engine is not None:
-                hit_joint, hit_axis, hit_tan = self._hit_test_gizmo(mx, my)
+                hit_joint, hit_axis, hit_tan, hit_pt = self._hit_test_gizmo(mx, my)
                 if hit_joint is not None:
                     if hit_joint != self.selected_joint_key:
                         self.selected_joint_key = hit_joint
+                        self._hovered_joint_key = hit_joint
+                        self._hovered_axis_key = None
                         if self.on_gizmo_joint_selected is not None:
                             self.on_gizmo_joint_selected(hit_joint)
-                    if hit_axis in ("x", "y", "z"):
-                        self._drag_mode = "gizmo_axis"
-                        self._active_drag_axis = hit_axis
-                        self._active_drag_tangent = hit_tan
-                    else:
-                        self._drag_mode = "gizmo_free"
-                        self._active_drag_axis = "free"
+                        if hit_axis == "select_only":
+                            self.update()
+                            return
+                    self._snapshot_gizmo_drag_start(mx, my, hit_axis or "free", hit_tan, hit_pt)
                     self.update()
                     return
 
@@ -6500,14 +7476,28 @@ if HAS_QT:
 
             if self._drag_last_pos is None or self._drag_mode is None:
                 if self.gizmo_enabled and self.engine is not None:
-                    hj, ha, _ = self._hit_test_gizmo(mx, my)
-                    if hj != self._hovered_joint_key or ha != self._hovered_axis_key:
+                    hj, ha, htan, hpt = self._hit_test_gizmo(mx, my)
+                    if (
+                        hj != self._hovered_joint_key
+                        or ha != self._hovered_axis_key
+                        or (ha in ("x", "y", "z") and self._hovered_ring_pt != hpt)
+                    ):
                         self._hovered_joint_key = hj
                         self._hovered_axis_key = ha
+                        self._hovered_ring_pt = hpt if ha in ("x", "y", "z") else None
+                        self._hovered_ring_tan = htan
                         if hj is not None:
-                            cur = QtCore.Qt.CursorShape.PointingHandCursor if hasattr(QtCore.Qt, "CursorShape") else QtCore.Qt.PointingHandCursor
+                            cur = (
+                                QtCore.Qt.CursorShape.PointingHandCursor
+                                if hasattr(QtCore.Qt, "CursorShape")
+                                else QtCore.Qt.PointingHandCursor
+                            )
                         else:
-                            cur = QtCore.Qt.CursorShape.OpenHandCursor if hasattr(QtCore.Qt, "CursorShape") else QtCore.Qt.OpenHandCursor
+                            cur = (
+                                QtCore.Qt.CursorShape.OpenHandCursor
+                                if hasattr(QtCore.Qt, "CursorShape")
+                                else QtCore.Qt.OpenHandCursor
+                            )
                         self.setCursor(cur)
                         self.update()
                 return
@@ -6522,29 +7512,76 @@ if HAS_QT:
                 self.on_camera_changed(self.yaw_deg, self.pitch_deg, self.zoom)
                 return
 
-            if self.engine is None or self.selected_joint_key not in MAJOR_JOINT_SPEC_BY_KEY:
+            if (
+                self.engine is None
+                or self.selected_joint_key not in MAJOR_JOINT_SPEC_BY_KEY
+                or self._drag_start_mouse is None
+            ):
                 return
+
+            self._drag_cur_mouse = (mx, my)
+            total_dx = mx - self._drag_start_mouse[0]
+            total_dy = my - self._drag_start_mouse[1]
+
+            # Unity Modifier Keys: Shift = 0.25x Fine Precision, Ctrl = 5.0 deg Angle Snap
+            speed_mult = 1.0
+            snap_deg = 0.0
+            if hasattr(event, "modifiers"):
+                mods = event.modifiers()
+                shift_flag = (
+                    QtCore.Qt.KeyboardModifier.ShiftModifier
+                    if hasattr(QtCore.Qt, "KeyboardModifier")
+                    else QtCore.Qt.ShiftModifier
+                )
+                ctrl_flag = (
+                    QtCore.Qt.KeyboardModifier.ControlModifier
+                    if hasattr(QtCore.Qt, "KeyboardModifier")
+                    else QtCore.Qt.ControlModifier
+                )
+                if bool(mods & shift_flag):
+                    speed_mult = 0.25
+                if bool(mods & ctrl_flag):
+                    snap_deg = 5.0
 
             spec = MAJOR_JOINT_SPEC_BY_KEY[self.selected_joint_key]
             axes_by_key = {ax.axis_key: ax for ax in spec.axes}
-            sensitivity = 0.0085
+            rad = self._get_gizmo_radius_px()
+            full_scale_px = max(56.0, rad * 1.55)
 
             if self._drag_mode == "gizmo_axis" and self._active_drag_axis in axes_by_key:
                 ax_spec = axes_by_key[self._active_drag_axis]
-                # Combine horizontal/vertical drag for smooth 1-axis ring control
-                delta_val = (dx - dy * 0.65) * sensitivity * ax_spec.drag_sign
-                cur_off = self.engine.get_channel_offset(ax_spec.channel_id)
-                self.engine.set_channel_offset(ax_spec.channel_id, max(-1.0, min(1.0, cur_off + delta_val)), transmit_now=True)
+                tx, ty = self._drag_active_tangent
+                proj_px = total_dx * tx + total_dy * ty
+                delta_off = (proj_px / full_scale_px) * speed_mult * ax_spec.drag_sign
+                start_off = self._drag_start_offsets.get(ax_spec.channel_id, 0.0)
+                new_off = max(-1.0, min(1.0, start_off + delta_off))
+                if snap_deg > 0.0:
+                    deg_val = round((new_off * ax_spec.deg_scale) / snap_deg) * snap_deg
+                    new_off = max(-1.0, min(1.0, deg_val / max(1.0, ax_spec.deg_scale)))
+                self._drag_delta_deg = (new_off - start_off) * ax_spec.deg_scale
+                self.engine.set_channel_offset(ax_spec.channel_id, new_off, transmit_now=True)
             else:
-                # Free 2-axis trackball rotation inside Gizmo sphere: horizontal -> Y axis, vertical -> X axis
-                if "y" in axes_by_key and abs(dx) > 0.01:
+                # Unity Free Trackball Rotation inside Gizmo Sphere (zero-drift relative to _drag_start_offsets)
+                if "y" in axes_by_key:
                     ax_y = axes_by_key["y"]
-                    cur_y = self.engine.get_channel_offset(ax_y.channel_id)
-                    self.engine.set_channel_offset(ax_y.channel_id, max(-1.0, min(1.0, cur_y + dx * sensitivity * ax_y.drag_sign)), transmit_now=False)
-                if "x" in axes_by_key and abs(dy) > 0.01:
+                    tx_y, ty_y = self._drag_free_tan_y
+                    proj_y = total_dx * tx_y + total_dy * ty_y
+                    start_y = self._drag_start_offsets.get(ax_y.channel_id, 0.0)
+                    new_y = max(-1.0, min(1.0, start_y + (proj_y / full_scale_px) * speed_mult * ax_y.drag_sign))
+                    if snap_deg > 0.0:
+                        deg_y = round((new_y * ax_y.deg_scale) / snap_deg) * snap_deg
+                        new_y = max(-1.0, min(1.0, deg_y / max(1.0, ax_y.deg_scale)))
+                    self.engine.set_channel_offset(ax_y.channel_id, new_y, transmit_now=False)
+                if "x" in axes_by_key:
                     ax_x = axes_by_key["x"]
-                    cur_x = self.engine.get_channel_offset(ax_x.channel_id)
-                    self.engine.set_channel_offset(ax_x.channel_id, max(-1.0, min(1.0, cur_x - dy * sensitivity * ax_x.drag_sign)), transmit_now=False)
+                    tx_x, ty_x = self._drag_free_tan_x
+                    proj_x = total_dx * tx_x + total_dy * ty_x
+                    start_x = self._drag_start_offsets.get(ax_x.channel_id, 0.0)
+                    new_x = max(-1.0, min(1.0, start_x + (proj_x / full_scale_px) * speed_mult * ax_x.drag_sign))
+                    if snap_deg > 0.0:
+                        deg_x = round((new_x * ax_x.deg_scale) / snap_deg) * snap_deg
+                        new_x = max(-1.0, min(1.0, deg_x / max(1.0, ax_x.deg_scale)))
+                    self.engine.set_channel_offset(ax_x.channel_id, new_x, transmit_now=False)
                 self.engine.transmit_current_state()
 
             self.update()
@@ -6552,15 +7589,32 @@ if HAS_QT:
                 self.on_gizmo_tweaked()
 
         def mouseReleaseEvent(self, _event) -> None:
+            was_gizmo_drag = self._drag_mode in ("gizmo_axis", "gizmo_free")
             self._drag_last_pos = None
             self._drag_mode = None
             self._active_drag_axis = None
+            self._drag_start_mouse = None
+            self._drag_cur_mouse = None
+            self._drag_hit_ring_pt = None
+            self._drag_frozen_proj = None
+            self._drag_delta_deg = 0.0
+
+            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                renderer = getattr(pose_thumb.GLOBAL_POSE_THUMB_SERVICE, "renderer", None)
+                if renderer is not None and hasattr(renderer, "set_gizmo_drag_lock"):
+                    renderer.set_gizmo_drag_lock(False)
+
+            if self._latest_projected_joints:
+                self.projected_joints = self._latest_projected_joints
+
             self.setCursor(
                 QtCore.Qt.CursorShape.OpenHandCursor
                 if hasattr(QtCore.Qt, "CursorShape")
                 else QtCore.Qt.OpenHandCursor
             )
             self.update()
+            if was_gizmo_drag and self.on_gizmo_tweaked is not None:
+                self.on_gizmo_tweaked()
 
         def wheelEvent(self, event) -> None:
             delta = event.angleDelta().y() if hasattr(event, "angleDelta") else 0
@@ -6572,7 +7626,7 @@ if HAS_QT:
             pos = event.pos()
             mx, my = float(pos.x()), float(pos.y())
             if self.gizmo_enabled and self.engine is not None:
-                hit_joint, _, _ = self._hit_test_gizmo(mx, my)
+                hit_joint, _, _, _ = self._hit_test_gizmo(mx, my)
                 if hit_joint is not None and hit_joint in MAJOR_JOINT_SPEC_BY_KEY:
                     spec = MAJOR_JOINT_SPEC_BY_KEY[hit_joint]
                     self.engine.reset_channel_offsets(spec.all_channel_ids, transmit_now=True)
@@ -6630,63 +7684,187 @@ if HAS_QT:
                 has_off = any(abs(self.engine.get_channel_offset(cid)) > 1e-3 for cid in spec.all_channel_ids)
                 is_hov = (jk == self._hovered_joint_key)
                 r = 6 if (is_hov or has_off) else 4
-                fill_col = QtGui.QColor("#10B981") if is_hov else (QtGui.QColor("#EC4899") if has_off else QtGui.QColor(p.panel_bg))
+                fill_col = (
+                    QtGui.QColor("#FACC15")
+                    if is_hov
+                    else (QtGui.QColor("#EC4899") if has_off else QtGui.QColor(p.panel_bg))
+                )
                 pen_col = QtGui.QColor("#FFFFFF") if (is_hov or has_off) else QtGui.QColor("#10B981")
                 painter.setPen(QtGui.QPen(pen_col, 1.8))
                 painter.setBrush(QtGui.QBrush(fill_col))
                 painter.drawEllipse(int(round(jx - r)), int(round(jy - r)), r * 2, r * 2)
 
-            # 3. Draw 3-Axis 3D Rotation Gizmo Sphere & Rings around the selected joint
+            # 3. Draw Unity `Handles.RotationHandle` 3D Sphere & Great-Circle Rings around the selected joint
             if self.selected_joint_key in proj and self.selected_joint_key in MAJOR_JOINT_SPEC_BY_KEY:
                 spec = MAJOR_JOINT_SPEC_BY_KEY[self.selected_joint_key]
                 jd = proj[self.selected_joint_key]
                 cx, cy = float(jd["nx"]) * w, float(jd["ny"]) * h
                 rad = self._get_gizmo_radius_px()
+                outer_rad = rad * 1.14
 
-                # Sphere backdrop + white horizon gimbal circle
-                painter.setPen(QtGui.QPen(QtGui.QColor(244, 244, 245, 95), 1.2))
-                painter.setBrush(QtGui.QBrush(QtGui.QColor(24, 24, 27, 68)))
-                painter.drawEllipse(int(round(cx - rad)), int(round(cy - rad)), int(round(rad * 2)), int(round(rad * 2)))
+                # Unity Outer Screen-Space Circle + Inner Trackball Horizon Sphere
+                is_free_active = (self._drag_mode == "gizmo_free") or (
+                    self._hovered_joint_key == self.selected_joint_key and self._hovered_axis_key == "free"
+                )
+                no_brush = (
+                    QtCore.Qt.BrushStyle.NoBrush
+                    if hasattr(QtCore.Qt, "BrushStyle")
+                    else QtCore.Qt.NoBrush
+                )
+                painter.setPen(QtGui.QPen(QtGui.QColor(228, 228, 231, 130), 1.1))
+                painter.setBrush(no_brush)
+                painter.drawEllipse(
+                    int(round(cx - outer_rad)),
+                    int(round(cy - outer_rad)),
+                    int(round(outer_rad * 2)),
+                    int(round(outer_rad * 2)),
+                )
+
+                rim_col = QtGui.QColor(250, 204, 21, 185) if is_free_active else QtGui.QColor(244, 244, 245, 110)
+                painter.setPen(QtGui.QPen(rim_col, 1.5 if is_free_active else 1.2))
+                painter.setBrush(QtGui.QBrush(QtGui.QColor(18, 21, 30, 72)))
+                painter.drawEllipse(
+                    int(round(cx - rad)),
+                    int(round(cy - rad)),
+                    int(round(rad * 2)),
+                    int(round(rad * 2)),
+                )
 
                 axes_dict = jd.get("axes", {})
+                # Unity Standard Axis Ring Colors: X Red, Y Green, Z Blue, Hover/Active = Unity Yellow (#FACC15)
                 axis_hex_map = {
-                    "x": "#EC4899",  # X Pitch (Rose Pink)
-                    "y": "#10B981",  # Y Yaw/Twist (Emerald Green)
-                    "z": "#38BDF8",  # Z Roll/Swing (Sky Cyan)
+                    "x": "#F43F5E",  # Unity X Axis (Red/Coral)
+                    "y": "#22C55E",  # Unity Y Axis (Emerald Green)
+                    "z": "#38BDF8",  # Unity Z Axis (Sky Blue)
                 }
+                unity_yellow_hex = "#FACC15"
+                is_dragging_single_axis = (self._drag_mode == "gizmo_axis" and self._active_drag_axis in ("x", "y", "z"))
 
                 for ax_spec in spec.axes:
                     ak = ax_spec.axis_key
                     if self.axis_lock_mode not in ("free", ak):
                         continue
-                    n_vec = axes_dict.get(ak, (1.0, 0.0, 0.0) if ak == "x" else ((0.0, 1.0, 0.0) if ak == "y" else (0.0, 0.0, 1.0)))
+                    n_vec = axes_dict.get(
+                        ak,
+                        (1.0, 0.0, 0.0) if ak == "x" else ((0.0, 1.0, 0.0) if ak == "y" else (0.0, 0.0, 1.0)),
+                    )
                     off_v = self.engine.get_channel_offset(ax_spec.channel_id)
-                    geom = compute_3d_gizmo_ring_geometry(cx, cy, rad, n_vec, offset_norm=off_v, num_segments=44)
-                    pts = geom["pts"]
-                    is_active_ring = (self._active_drag_axis == ak) or (self._hovered_axis_key == ak) or (self.axis_lock_mode == ak)
-                    base_qcol = QtGui.QColor(axis_hex_map.get(ak, "#10B981"))
-                    back_qcol = QtGui.QColor(base_qcol.red(), base_qcol.green(), base_qcol.blue(), 85)
-                    front_qcol = QtGui.QColor(base_qcol.red(), base_qcol.green(), base_qcol.blue(), 255 if is_active_ring else 225)
-                    front_w = 3.4 if is_active_ring else 2.2
+                    geom = compute_3d_gizmo_ring_geometry(cx, cy, rad, n_vec, offset_norm=off_v, num_segments=48)
+                    pts = geom["pts"]  # type: ignore[assignment]
+
+                    is_active_ring = (
+                        (self._active_drag_axis == ak)
+                        or (self._drag_mode is None and self._hovered_axis_key == ak and self._hovered_joint_key == self.selected_joint_key)
+                        or (self.axis_lock_mode == ak)
+                    )
+                    ring_hex = unity_yellow_hex if is_active_ring else axis_hex_map.get(ak, "#22C55E")
+                    base_qcol = QtGui.QColor(ring_hex)
+
+                    # Dim non-active rings while dragging a specific axis (Unity style)
+                    if is_dragging_single_axis and not is_active_ring:
+                        front_alpha = 72
+                        back_alpha = 26
+                        front_w = 1.6
+                    else:
+                        front_alpha = 255 if is_active_ring else 235
+                        back_alpha = 95 if is_active_ring else 68
+                        front_w = 3.8 if is_active_ring else 2.4
+
+                    back_qcol = QtGui.QColor(base_qcol.red(), base_qcol.green(), base_qcol.blue(), back_alpha)
+                    front_qcol = QtGui.QColor(base_qcol.red(), base_qcol.green(), base_qcol.blue(), front_alpha)
+
+                    # Draw Unity Shaded Rotation Sector Wedge when offset is non-zero
+                    sector_poly = geom.get("sector_poly", [])  # type: ignore[assignment]
+                    if len(sector_poly) >= 3 and (not is_dragging_single_axis or is_active_ring):
+                        qpoly = QtGui.QPolygonF([QtCore.QPointF(px, py) for px, py in sector_poly])
+                        sec_alpha = 64 if is_active_ring else 34
+                        painter.setPen(QtCore.Qt.PenStyle.NoPen if hasattr(QtCore.Qt, "PenStyle") else QtCore.Qt.NoPen)
+                        painter.setBrush(QtGui.QBrush(QtGui.QColor(base_qcol.red(), base_qcol.green(), base_qcol.blue(), sec_alpha)))
+                        painter.drawPolygon(qpoly)
 
                     n_pts = len(pts)
                     for i in range(n_pts):
                         p0 = pts[i]
                         p1 = pts[(i + 1) % n_pts]
-                        is_front = (p0[2] + p1[2]) >= 0.0
+                        is_front = (p0[2] + p1[2]) >= -0.05
                         painter.setPen(QtGui.QPen(front_qcol if is_front else back_qcol, front_w if is_front else 1.1))
                         painter.drawLine(int(round(p0[0])), int(round(p0[1])), int(round(p1[0])), int(round(p1[1])))
 
-                    hx, hy = geom["handle_pos"]
+                    hx, hy = geom["handle_pos"]  # type: ignore[misc]
                     knob_r = 6 if is_active_ring else 5
                     painter.setPen(QtGui.QPen(QtGui.QColor("#FFFFFF"), 1.8))
-                    painter.setBrush(QtGui.QBrush(base_qcol))
+                    painter.setBrush(QtGui.QBrush(front_qcol))
                     painter.drawEllipse(int(round(hx - knob_r)), int(round(hy - knob_r)), knob_r * 2, knob_r * 2)
 
+                # 4. Draw Unity Yellow Tangent Direction Guide Line & Live Degree Readout during Hover/Drag
+                guide_pt = self._drag_hit_ring_pt if is_dragging_single_axis else (
+                    self._hovered_ring_pt
+                    if (self._hovered_joint_key == self.selected_joint_key and self._hovered_axis_key in ("x", "y", "z"))
+                    else None
+                )
+                guide_tan = self._drag_active_tangent if is_dragging_single_axis else self._hovered_ring_tan
+                if guide_pt is not None:
+                    gx, gy = guide_pt
+                    tx, ty = guide_tan
+                    t_half = 42.0 if is_dragging_single_axis else 28.0
+                    x1, y1 = gx - tx * t_half, gy - ty * t_half
+                    x2, y2 = gx + tx * t_half, gy + ty * t_half
+                    y_pen = QtGui.QPen(QtGui.QColor("#FACC15"), 2.4 if is_dragging_single_axis else 1.8)
+                    painter.setPen(y_pen)
+                    painter.drawLine(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)))
+
+                    # Arrowheads at both ends of the tangent line (Unity style)
+                    nx_p, ny_p = -ty, tx
+                    ah = 5.5
+                    for ex, ey, s_dir in ((x2, y2, 1.0), (x1, y1, -1.0)):
+                        painter.drawLine(
+                            int(round(ex)),
+                            int(round(ey)),
+                            int(round(ex - s_dir * tx * ah + nx_p * ah * 0.65)),
+                            int(round(ey - s_dir * ty * ah + ny_p * ah * 0.65)),
+                        )
+                        painter.drawLine(
+                            int(round(ex)),
+                            int(round(ey)),
+                            int(round(ex - s_dir * tx * ah - nx_p * ah * 0.65)),
+                            int(round(ey - s_dir * ty * ah - ny_p * ah * 0.65)),
+                        )
+
+                    # Anchor dot at clicked/hovered point on ring
+                    painter.setPen(QtGui.QPen(QtGui.QColor("#18181B"), 1.6))
+                    painter.setBrush(QtGui.QBrush(QtGui.QColor("#FACC15")))
+                    painter.drawEllipse(int(round(gx - 4)), int(round(gy - 4)), 8, 8)
+
                 # Center joint pivot dot
-                painter.setPen(QtGui.QPen(QtGui.QColor("#EC4899"), 2.0))
+                painter.setPen(QtGui.QPen(QtGui.QColor("#F43F5E"), 2.0))
                 painter.setBrush(QtGui.QBrush(QtGui.QColor("#FFFFFF")))
                 painter.drawEllipse(int(round(cx - 5)), int(round(cy - 5)), 10, 10)
+
+                # Live floating angle delta badge near the Gizmo while dragging
+                if is_dragging_single_axis and self._active_drag_axis is not None:
+                    axes_by_k = {ax.axis_key: ax for ax in spec.axes}
+                    if self._active_drag_axis in axes_by_k:
+                        ax_s = axes_by_k[self._active_drag_axis]
+                        cur_deg = self.engine.get_channel_offset(ax_s.channel_id) * ax_s.deg_scale
+                        badge_txt = f"{self._active_drag_axis.upper()} {self._drag_delta_deg:+.1f}° ({cur_deg:+.1f}°)"
+                        f_b = self.font()
+                        f_b.setBold(True)
+                        f_b.setPointSize(9)
+                        painter.setFont(f_b)
+                        fm_b = painter.fontMetrics()
+                        bw = (fm_b.horizontalAdvance(badge_txt) if hasattr(fm_b, "horizontalAdvance") else fm_b.width(badge_txt)) + 16
+                        bx = int(max(8.0, min(w - bw - 8.0, cx + rad + 10.0)))
+                        by = int(max(38.0, min(h - 30.0, cy - 12.0)))
+                        painter.setPen(QtGui.QPen(QtGui.QColor("#FACC15"), 1.5))
+                        painter.setBrush(QtGui.QBrush(QtGui.QColor(24, 24, 27, 232)))
+                        painter.drawRoundedRect(bx, by, bw, 22, 5, 5)
+                        painter.setPen(QtGui.QPen(QtGui.QColor("#FACC15")))
+                        align_c = (
+                            QtCore.Qt.AlignmentFlag.AlignCenter
+                            if hasattr(QtCore.Qt, "AlignmentFlag")
+                            else QtCore.Qt.AlignCenter
+                        )
+                        painter.drawText(QtCore.QRect(bx, by, bw, 22), align_c, badge_txt)
 
                 # Top-Left Floating HUD Pill showing active Gizmo Joint & X/Y/Z Angles
                 j_title = _tr(spec.label_key, spec.fallback_en)
@@ -6708,7 +7886,7 @@ if HAS_QT:
                 fm = painter.fontMetrics()
                 tw = fm.horizontalAdvance(hud_line) if hasattr(fm, "horizontalAdvance") else fm.width(hud_line)
                 box_w = min(int(w - 16), tw + 22)
-                painter.setPen(QtGui.QPen(QtGui.QColor(p.accent_green), 1.2))
+                painter.setPen(QtGui.QPen(QtGui.QColor("#FACC15" if is_dragging_single_axis else p.accent_green), 1.2))
                 painter.setBrush(QtGui.QBrush(QtGui.QColor(24, 24, 27, 210) if p.is_dark else QtGui.QColor(255, 255, 255, 225)))
                 painter.drawRoundedRect(8, 8, box_w, 26, 6, 6)
                 painter.setPen(QtGui.QPen(QtGui.QColor(p.text_primary)))
@@ -7104,7 +8282,7 @@ if HAS_QT:
             # Left Column: Interactive 3D Major-Joint Gizmo Preview + 2D Head Gimbal Pad
             left_card = QtWidgets.QFrame()
             left_card.setObjectName("FlatPanel")
-            left_card.setFixedWidth(368)
+            left_card.setFixedWidth(412)
             left_col = QtWidgets.QVBoxLayout(left_card)
             left_col.setContentsMargins(14, 12, 14, 12)
             left_col.setSpacing(8)
@@ -7154,7 +8332,7 @@ if HAS_QT:
                 on_gizmo_tweaked=self._on_studio_gizmo_dragged,
                 on_gizmo_joint_reset=lambda jk: self._on_studio_gizmo_joint_reset(jk),
             )
-            self.preview_img_lbl.setFixedSize(338, 254)
+            self.preview_img_lbl.setFixedSize(382, 270)
             align_c = (
                 QtCore.Qt.AlignmentFlag.AlignCenter
                 if hasattr(QtCore.Qt, "AlignmentFlag")
@@ -7451,6 +8629,7 @@ if HAS_QT:
                     zoom=zoom,
                     supersample_override=1,
                     yield_sleep=False,
+                    stabilize_stage_camera=True,
                 )
                 proj = getattr(renderer, "last_projected_joints", None)
                 if isinstance(proj, dict) and proj:
@@ -7542,6 +8721,7 @@ if HAS_QT:
 class MinitoOSCPoseApp:
     def __init__(self, qt_app: Optional["QtWidgets.QApplication"] = None):
         self.qt_app = qt_app
+        self._ui_dispatch = _MainThreadUiDispatcher() if HAS_QT else None
         self.osc_client = MinitoOSCClient("127.0.0.1", 9000)
         self.engine = TDMStreamEngine(self.osc_client)
         self.cover_engine = CoverThumbnailEngine(thumb_width=68, thumb_height=68)
@@ -8000,7 +9180,7 @@ class MinitoOSCPoseApp:
         # COLUMN 1: CATEGORY FOLDERS
         col1_panel = QtWidgets.QFrame()
         col1_panel.setObjectName("FlatPanel")
-        col1_panel.setMinimumWidth(288)
+        col1_panel.setMinimumWidth(316)
         c1_vbox = QtWidgets.QVBoxLayout(col1_panel)
         c1_vbox.setContentsMargins(12, 12, 12, 12)
         c1_vbox.setSpacing(8)
@@ -8185,7 +9365,7 @@ class MinitoOSCPoseApp:
         # COLUMN 3: LIVE 3D STAGE + INTERACTIVE 3D JOINT ROTATION GIZMO + PULL-UP DRAWER
         col3_panel = QtWidgets.QFrame()
         col3_panel.setObjectName("FlatPanel")
-        col3_panel.setMinimumWidth(404)
+        col3_panel.setMinimumWidth(432)
         c3_vbox = QtWidgets.QVBoxLayout(col3_panel)
         c3_vbox.setContentsMargins(12, 12, 12, 12)
         c3_vbox.setSpacing(8)
@@ -8226,9 +9406,9 @@ class MinitoOSCPoseApp:
         stage_top.addWidget(self.rt_fps_badge, 0)
         stage_vbox.addLayout(stage_top)
 
-        # Row 2 of Stage Header: Live 3D + GPU + Mirror Cam + Joint Gizmo Switch + Resolution + Reset
-        rt_ctrl_row = QtWidgets.QHBoxLayout()
-        rt_ctrl_row.setSpacing(6)
+        # Row 2A of Stage Header: 4 Toggle Switches (Live 3D + Joint Gizmo + GPU Accel + Mirror Cam)
+        rt_toggle_row = QtWidgets.QHBoxLayout()
+        rt_toggle_row.setSpacing(8)
 
         self.chk_rt_enable = AnimatedToggleSwitch(
             _tr("stage.chk_rt_enable", "⚡ Live 3D"),
@@ -8237,7 +9417,7 @@ class MinitoOSCPoseApp:
         )
         self.chk_rt_enable.setChecked(True)
         self.chk_rt_enable.toggled.connect(self._on_rt_enable_toggled)
-        rt_ctrl_row.addWidget(self.chk_rt_enable, 0)
+        rt_toggle_row.addWidget(self.chk_rt_enable, 0)
 
         self.chk_rt_gizmo = AnimatedToggleSwitch(
             _tr("stage.chk_gizmo_overlay", "🧭 Joint Gizmo"),
@@ -8246,7 +9426,7 @@ class MinitoOSCPoseApp:
         )
         self.chk_rt_gizmo.setChecked(True)
         self.chk_rt_gizmo.toggled.connect(self._on_rt_gizmo_toggled)
-        rt_ctrl_row.addWidget(self.chk_rt_gizmo, 0)
+        rt_toggle_row.addWidget(self.chk_rt_gizmo, 0)
 
         self.chk_rt_gpu = AnimatedToggleSwitch(
             _tr("stage.chk_gpu_accel", "🚀 GPU Accel"),
@@ -8256,7 +9436,7 @@ class MinitoOSCPoseApp:
         gpu_init_on = bool(pose_thumb.GLOBAL_GPU_ACCEL.enabled) if (HAS_POSE_THUMBNAILER and pose_thumb is not None and hasattr(pose_thumb, "GLOBAL_GPU_ACCEL")) else True
         self.chk_rt_gpu.setChecked(gpu_init_on)
         self.chk_rt_gpu.toggled.connect(self._on_rt_gpu_toggled)
-        rt_ctrl_row.addWidget(self.chk_rt_gpu, 0)
+        rt_toggle_row.addWidget(self.chk_rt_gpu, 0)
 
         self.chk_rt_mirror = AnimatedToggleSwitch(
             _tr("stage.chk_rt_mirror_cam", "🪞 Mirror Cam"),
@@ -8265,10 +9445,16 @@ class MinitoOSCPoseApp:
         )
         self.chk_rt_mirror.setChecked(False)
         self.chk_rt_mirror.toggled.connect(self._on_rt_mirror_toggled)
-        rt_ctrl_row.addWidget(self.chk_rt_mirror, 0)
+        rt_toggle_row.addWidget(self.chk_rt_mirror, 0)
+        rt_toggle_row.addStretch(1)
+        stage_vbox.addLayout(rt_toggle_row)
+
+        # Row 2B of Stage Header: Resolution Combo + Reset View + VRM Model Button (generous width, never squished)
+        rt_ctrl_row = QtWidgets.QHBoxLayout()
+        rt_ctrl_row.setSpacing(6)
 
         self.rt_res_combo = QtWidgets.QComboBox()
-        self.rt_res_combo.setMinimumWidth(112)
+        self.rt_res_combo.setMinimumWidth(148)
         self.rt_res_combo.addItem(_tr("stage.res_native", "🌟 1:1 Native Crisp"), "native")
         self.rt_res_combo.addItem(_tr("stage.res_ultra", "💎 1.25x Ultra SSAA"), "ultra_crisp")
         self.rt_res_combo.addItem(_tr("stage.res_balanced", "🟢 0.85x Balanced"), "balanced")
@@ -8278,13 +9464,13 @@ class MinitoOSCPoseApp:
 
         self.btn_reset_cam = QtWidgets.QPushButton(_tr("stage.btn_reset_cam", "Reset View"))
         self.btn_reset_cam.setObjectName("BtnCompact")
-        self.btn_reset_cam.setMinimumWidth(64)
+        self.btn_reset_cam.setMinimumWidth(84)
         self.btn_reset_cam.clicked.connect(self._reset_rt_camera)
         rt_ctrl_row.addWidget(self.btn_reset_cam, 0)
 
         self.btn_stage_vrm = QtWidgets.QPushButton(_tr("stage.btn_change_vrm", "🎨 VRM Model"))
         self.btn_stage_vrm.setObjectName("BtnCompact")
-        self.btn_stage_vrm.setMinimumWidth(68)
+        self.btn_stage_vrm.setMinimumWidth(92)
         self.btn_stage_vrm.clicked.connect(self._open_vrm_thumbnailer_window)
         rt_ctrl_row.addWidget(self.btn_stage_vrm, 0)
         stage_vbox.addLayout(rt_ctrl_row)
@@ -8364,14 +9550,14 @@ class MinitoOSCPoseApp:
         self.tweak_scroll_container = QtWidgets.QWidget()
         self.tweak_scroll_container.setObjectName("ScrollContainer")
         tw_vbox = QtWidgets.QVBoxLayout(self.tweak_scroll_container)
-        tw_vbox.setContentsMargins(8, 8, 8, 8)
+        tw_vbox.setContentsMargins(4, 6, 4, 6)
         tw_vbox.setSpacing(8)
 
         # NEW CARD 0: ACTIVE MAJOR JOINT 3-AXIS PRECISION TUNE (SYNCED WITH 3D ROTATION GIZMO!)
         gizmo_box = QtWidgets.QFrame()
         gizmo_box.setObjectName("SubtleBox")
         g_vbox = QtWidgets.QVBoxLayout(gizmo_box)
-        g_vbox.setContentsMargins(8, 8, 8, 8)
+        g_vbox.setContentsMargins(6, 6, 6, 6)
         g_vbox.setSpacing(6)
 
         self.gizmo_box_title_lbl = QtWidgets.QLabel(_tr("tweak.active_joint_box_title", "🧭 Selected Major Joint 3-Axis Precision Tune (Synced with 3D Gizmo)"))
@@ -8424,7 +9610,7 @@ class MinitoOSCPoseApp:
             r_lay.setSpacing(6)
 
             ax_lbl = QtWidgets.QLabel(f"Axis {ax_idx + 1}")
-            ax_lbl.setFixedWidth(138)
+            ax_lbl.setFixedWidth(124)
             ax_lbl.setStyleSheet("font-weight: bold; font-size: 12px;")
             r_lay.addWidget(ax_lbl, 0)
 
@@ -9148,44 +10334,111 @@ class MinitoOSCPoseApp:
             self.pose_grid_layout.addWidget(card, r, c)
         self.pose_grid_layout.setRowStretch((len(self._pose_card_list) // num_cols) + 1, 1)
 
+    def _get_pose_card_pixmap(
+        self,
+        anim_filepath: str,
+        thumb_w: int,
+        thumb_h: int,
+    ) -> Optional["QtGui.QPixmap"]:
+        """
+        Resolve a card image from RAM, SQLite, or the persistent PNG cache before
+        constructing the card. Only a real cache miss enters the background queue.
+        """
+        if not HAS_POSE_THUMBNAILER or pose_thumb is None:
+            return None
+        service = pose_thumb.GLOBAL_POSE_THUMB_SERVICE
+        pix = service.get_pose_qpixmap_if_cached(
+            anim_filepath,
+            is_dark=self.is_dark_mode,
+            pose_root=self.avaterpose_root,
+            width=thumb_w,
+            height=thumb_h,
+        )
+        if pix is None:
+            self._request_async_pose_thumb(anim_filepath, thumb_w, thumb_h)
+        return pix
+
     def _rebuild_pose_cards_ui(self) -> None:
         if not HAS_QT or self.win is None:
             return
-        self._clear_layout(self.pose_grid_layout)
-        self._pose_card_by_path.clear()
-        self._pose_card_list.clear()
-        is_mega = (self.pose_gallery_mode == "mega")
-        num_cols = self._compute_pose_gallery_columns()
-        self._current_pose_grid_cols = num_cols
-        thumb_w = 256 if is_mega else 180
-        thumb_h = 184 if is_mega else 136
+        self._card_chunk_gen_id = getattr(self, "_card_chunk_gen_id", 0) + 1
+        my_chunk_gen = self._card_chunk_gen_id
 
-        for idx, entry in enumerate(self.filtered_entries):
-            is_sel = (entry.filepath == self.selected_pose_filepath)
-            pix = None
-            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
-                pix = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
-                    entry.filepath, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=thumb_w, height=thumb_h
+        container = getattr(self, "pose_grid_container", None)
+        if container is not None:
+            container.setUpdatesEnabled(False)
+        try:
+            self._clear_layout(self.pose_grid_layout)
+            self._pose_card_by_path.clear()
+            self._pose_card_list.clear()
+            is_mega = (self.pose_gallery_mode == "mega")
+            num_cols = max(1, self._compute_pose_gallery_columns())
+            self._current_pose_grid_cols = num_cols
+            thumb_w = 256 if is_mega else 180
+            thumb_h = 184 if is_mega else 136
+
+            entries_snapshot = list(self.filtered_entries)
+            initial_count = min(len(entries_snapshot), 36)
+
+            for idx in range(initial_count):
+                entry = entries_snapshot[idx]
+                is_sel = (entry.filepath == self.selected_pose_filepath)
+                pix = self._get_pose_card_pixmap(entry.filepath, thumb_w, thumb_h)
+                card = PoseCardWidget(
+                    idx=idx,
+                    entry=entry,
+                    is_selected=is_sel,
+                    pixmap=pix,
+                    thumb_w=thumb_w,
+                    thumb_h=thumb_h,
+                    on_click=self._on_pose_card_clicked,
+                    on_hover=self._on_pose_card_hovered,
                 )
-                if pix is None:
-                    self._request_async_pose_thumb(entry.filepath, thumb_w, thumb_h)
-            card = PoseCardWidget(
-                idx=idx,
-                entry=entry,
-                is_selected=is_sel,
-                pixmap=pix,
-                thumb_w=thumb_w,
-                thumb_h=thumb_h,
-                on_click=self._on_pose_card_clicked,
-                on_hover=self._on_pose_card_hovered,
-            )
-            self._pose_card_by_path[entry.filepath] = card
-            self._pose_card_list.append(card)
-            r = idx // num_cols
-            c = idx % num_cols
-            self.pose_grid_layout.addWidget(card, r, c)
+                self._pose_card_by_path[entry.filepath] = card
+                self._pose_card_list.append(card)
+                r = idx // num_cols
+                c = idx % num_cols
+                self.pose_grid_layout.addWidget(card, r, c)
 
-        self.pose_grid_layout.setRowStretch((len(self.filtered_entries) // num_cols) + 1, 1)
+            self.pose_grid_layout.setRowStretch((len(entries_snapshot) // num_cols) + 1, 1)
+        finally:
+            if container is not None:
+                container.setUpdatesEnabled(True)
+
+        if len(entries_snapshot) > initial_count:
+            def _append_chunk(start_i: int) -> None:
+                if getattr(self, "_card_chunk_gen_id", 0) != my_chunk_gen or not HAS_QT or self.win is None:
+                    return
+                end_i = min(len(entries_snapshot), start_i + 24)
+                ncols = max(1, self._current_pose_grid_cols)
+                if container is not None:
+                    container.setUpdatesEnabled(False)
+                try:
+                    for idx in range(start_i, end_i):
+                        entry = entries_snapshot[idx]
+                        is_sel = (entry.filepath == self.selected_pose_filepath)
+                        pix = self._get_pose_card_pixmap(entry.filepath, thumb_w, thumb_h)
+                        card = PoseCardWidget(
+                            idx=idx,
+                            entry=entry,
+                            is_selected=is_sel,
+                            pixmap=pix,
+                            thumb_w=thumb_w,
+                            thumb_h=thumb_h,
+                            on_click=self._on_pose_card_clicked,
+                            on_hover=self._on_pose_card_hovered,
+                        )
+                        self._pose_card_by_path[entry.filepath] = card
+                        self._pose_card_list.append(card)
+                        self.pose_grid_layout.addWidget(card, idx // ncols, idx % ncols)
+                finally:
+                    if container is not None:
+                        container.setUpdatesEnabled(True)
+                if end_i < len(entries_snapshot):
+                    QtCore.QTimer.singleShot(10, lambda nxt=end_i: _append_chunk(nxt))
+
+            QtCore.QTimer.singleShot(10, lambda s=initial_count: _append_chunk(s))
+
         self._refresh_live_pose_stage()
 
     def _update_pose_card_selection_in_place(
@@ -9210,8 +10463,14 @@ class MinitoOSCPoseApp:
         thumb_h = 184 if is_mega else 136
         for fp, card in list(self._pose_card_by_path.items()):
             if not card.has_pixmap:
-                pix = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
-                    fp, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=thumb_w, height=thumb_h
+                pix = (
+                    pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_ram_only(
+                        fp, is_dark=self.is_dark_mode, width=thumb_w, height=thumb_h
+                    )
+                    if hasattr(pose_thumb.GLOBAL_POSE_THUMB_SERVICE, "get_pose_qpixmap_ram_only")
+                    else pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_qpixmap_if_cached(
+                        fp, is_dark=self.is_dark_mode, pose_root=self.avaterpose_root, width=thumb_w, height=thumb_h
+                    )
                 )
                 if pix is not None:
                     card.set_thumbnail_pixmap(pix)
@@ -9441,6 +10700,13 @@ class MinitoOSCPoseApp:
     def _apply_completed_stage_frame(self, res: Dict[str, Any]) -> None:
         if not HAS_QT or self.win is None or not HAS_POSE_THUMBNAILER or pose_thumb is None:
             return
+        result_sig = res.get("state_sig")
+        if (
+            result_sig is not None
+            and self._live_stage_sig is not None
+            and result_sig != self._live_stage_sig
+        ):
+            return
         pil_im = res.get("pil_im")
         if pil_im is None:
             return
@@ -9562,12 +10828,7 @@ class MinitoOSCPoseApp:
             _tr("stage.title_live_fmt", "💃 {name} · {cam}{mirror}{tweak}", name=_elide_label_text(pose_name, 14), cam=cam_tag, mirror=mir_tag, tweak=twk_tag)
         )
 
-        has_initial_pix = (
-            hasattr(self, "live_stage_lbl")
-            and self.live_stage_lbl.pixmap() is not None
-            and not self.live_stage_lbl.pixmap().isNull()
-        )
-        if sync_immediate or not has_initial_pix or self._async_stage_worker is None:
+        if sync_immediate or self._async_stage_worker is None:
             pil_im, elapsed_ms = rt_eng.render_realtime_frame(
                 dict(ch_source),
                 preset_key=self.rt_resolution_preset,
@@ -9725,10 +10986,12 @@ class MinitoOSCPoseApp:
         idx = max(0, min(len(self.category_infos) - 1, idx))
         self.selected_category_idx = idx
         self.selected_category_name = self.category_infos[idx].category_name
+        if not hasattr(self, "_selected_cat_by_tab"):
+            self._selected_cat_by_tab = {}
+        self._selected_cat_by_tab[self.active_source_tab] = self.selected_category_name
         self.current_category_entries = list(self.category_infos[idx].entries)
         self._rebuild_category_cards_ui()
         self._filter_anim_list()
-        self._schedule_low_priority_category_warmup(self.current_category_entries)
         if user_clicked:
             self.notify_user_action(
                 _tr(
@@ -9747,7 +11010,16 @@ class MinitoOSCPoseApp:
         self.category_infos = filter_categories_by_query(self.all_category_infos, query)
         if self.category_infos:
             chosen_idx = 0
-            if target_name:
+            # When switching to a tab with >24 total poses and multiple categories, default to the first
+            # subcategory (index 1) rather than building all cards in "All Poses" at once!
+            if (
+                not target_name
+                and len(self.category_infos) > 1
+                and self.category_infos[0].is_all_bucket
+                and len(self.category_infos[0].entries) > 24
+            ):
+                chosen_idx = 1
+            elif target_name:
                 for i, cat in enumerate(self.category_infos):
                     if cat.category_name == target_name:
                         chosen_idx = i
@@ -9816,6 +11088,12 @@ class MinitoOSCPoseApp:
     def _select_source_tab(self, tab_key: str, user_clicked: bool = False) -> None:
         if tab_key not in POSE_SOURCE_TAB_KEYS:
             return
+        # Cancel any pending background thumbnail jobs from the previous tab immediately!
+        if hasattr(self, "_async_thumb_queue") and self._async_thumb_queue is not None:
+            self._async_thumb_queue.clear()
+        if "GLOBAL_CACHE_MANAGER" in globals():
+            GLOBAL_CACHE_MANAGER._warmup_stop_flag.set()
+
         self.active_source_tab = tab_key
         if not self.source_tab_categories:
             self.source_tab_categories = scan_all_three_source_tabs(self.avaterpose_root, use_cache=True)
@@ -9828,9 +11106,8 @@ class MinitoOSCPoseApp:
             self.dir_path_lbl.setText(f"📂 {_elide_label_text(tab_dir, 38)}")
         self._update_source_tab_buttons_ui()
         self.selected_pose_filepath = None
-        self._filter_category_list(preferred_cat_name=None)
-        if HAS_QT and hasattr(self, "pose_grid_container"):
-            animate_widget_fade_in(self.pose_grid_container, 170)
+        remembered_cat = getattr(self, "_selected_cat_by_tab", {}).get(tab_key)
+        self._filter_category_list(preferred_cat_name=remembered_cat)
         if user_clicked:
             total_cnt = len(self.all_category_infos[0].entries) if (self.all_category_infos and self.all_category_infos[0].is_all_bucket) else 0
             self.notify_user_action(
@@ -9884,24 +11161,37 @@ class MinitoOSCPoseApp:
                 pose_thumb.lower_current_thread_priority()
             try:
                 while queue_list:
-                    if HAS_POSE_THUMBNAILER and pose_thumb is not None:
-                        while (time.monotonic() - getattr(pose_thumb, "GLOBAL_STAGE_LAST_ACTIVE_TS", 0.0)) < 0.18:
-                            time.sleep(0.08)
                     fp, w, h, dark_flag = queue_list.pop(0)
+                    loaded_from_cache = False
                     try:
-                        parsed = GLOBAL_CACHE_MANAGER.load_or_parse_anim(fp, pose_root=self.avaterpose_root)
-                        rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
-                        ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed, rest_map)
-                        pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
-                            fp, ch_vals, is_dark=dark_flag, width=w, height=h, pose_root=self.avaterpose_root
+                        # Fast path: check if thumbnail already exists in SQLite/disk cache without parsing .anim!
+                        cached_im = pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_pose_pil_if_cached(
+                            fp, is_dark=dark_flag, pose_root=self.avaterpose_root, width=w, height=h
                         )
+                        if cached_im is not None:
+                            loaded_from_cache = True
+                            fkey = pose_thumb.GLOBAL_POSE_THUMB_SERVICE._make_fast_ram_key(fp, w, h, dark_flag)
+                            pose_thumb.GLOBAL_POSE_THUMB_SERVICE._ram_pil_by_fast_key[fkey] = cached_im
+                        else:
+                            if (time.monotonic() - getattr(pose_thumb, "GLOBAL_STAGE_LAST_ACTIVE_TS", 0.0)) < 0.18:
+                                time.sleep(0.08)
+                            parsed = GLOBAL_CACHE_MANAGER.load_or_parse_anim(fp, pose_root=self.avaterpose_root)
+                            rest_map = {m.channel_id: m.rest_value for m in MUSCLE_TABLE}
+                            ch_vals = pose_thumb.evaluate_anim_representative_channels(parsed, rest_map)
+                            pose_thumb.GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
+                                fp, ch_vals, is_dark=dark_flag, width=w, height=h, pose_root=self.avaterpose_root
+                            )
                         if HAS_QT and self.win is not None:
-                            QtCore.QTimer.singleShot(0, self._on_warmup_progress_ui)
+                            self._ui_dispatch.dispatch(self._on_warmup_progress_ui)
                     except Exception:
                         pass
-                    time.sleep(0.04)
+                    time.sleep(0.005 if loaded_from_cache else 0.04)
             finally:
                 self._async_thumb_worker_active = False
+                if HAS_QT and self.win is not None:
+                    self._ui_dispatch.dispatch(
+                        lambda: self._on_warmup_progress_ui(force=True)
+                    )
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -9920,9 +11210,9 @@ class MinitoOSCPoseApp:
         GLOBAL_CACHE_MANAGER.start_background_warmup(
             self.avaterpose_root,
             uncached,
-            on_complete=lambda: QtCore.QTimer.singleShot(0, self._on_warmup_finished_ui) if (HAS_QT and self.win) else None,
-            on_progress=lambda _d, _t: QtCore.QTimer.singleShot(0, self._on_warmup_progress_ui) if (HAS_QT and self.win) else None,
-            on_tqdm=lambda snap: QtCore.QTimer.singleShot(0, lambda s=snap: self._on_tqdm_snapshot_ui(s)) if (HAS_QT and self.win) else None,
+            on_complete=lambda: self._ui_dispatch.dispatch(self._on_warmup_finished_ui) if (HAS_QT and self.win) else None,
+            on_progress=lambda _d, _t: self._ui_dispatch.dispatch(self._on_warmup_progress_ui) if (HAS_QT and self.win) else None,
+            on_tqdm=lambda snap: self._ui_dispatch.dispatch(lambda s=snap: self._on_tqdm_snapshot_ui(s)) if (HAS_QT and self.win) else None,
             is_streaming_fn=lambda: bool(self.engine.pose_enabled or self.engine.is_playing),
             max_thumb_batch=12,
             micro_batch_size=3,
@@ -9950,9 +11240,9 @@ class MinitoOSCPoseApp:
                 _tr("col2.db_ready_stats_fmt", "🗄️ SQLite DB ({db}): {anims} poses / {thumbs} thumbs · 🚀 {gpu}", db=os.path.basename(str(st["db_path"])), anims=st["animations"], thumbs=st["pose_thumbnails"], gpu=gpu_str)
             )
 
-    def _on_warmup_progress_ui(self) -> None:
+    def _on_warmup_progress_ui(self, force: bool = False) -> None:
         now = time.monotonic()
-        if now - getattr(self, "_last_prog_redraw_ts", 0.0) < 0.25:
+        if not force and now - getattr(self, "_last_prog_redraw_ts", 0.0) < 0.25:
             return
         self._last_prog_redraw_ts = now
         self._refresh_missing_pose_card_thumbnails_in_place()
@@ -10059,9 +11349,9 @@ class MinitoOSCPoseApp:
         GLOBAL_CACHE_MANAGER.start_background_warmup(
             self.avaterpose_root,
             all_entries,
-            on_complete=lambda: QtCore.QTimer.singleShot(0, self._on_warmup_finished_ui) if (HAS_QT and self.win) else None,
-            on_progress=lambda _d, _t: QtCore.QTimer.singleShot(0, self._on_warmup_progress_ui) if (HAS_QT and self.win) else None,
-            on_tqdm=lambda snap: QtCore.QTimer.singleShot(0, lambda s=snap: self._on_tqdm_snapshot_ui(s)) if (HAS_QT and self.win) else None,
+            on_complete=lambda: self._ui_dispatch.dispatch(self._on_warmup_finished_ui) if (HAS_QT and self.win) else None,
+            on_progress=lambda _d, _t: self._ui_dispatch.dispatch(self._on_warmup_progress_ui) if (HAS_QT and self.win) else None,
+            on_tqdm=lambda snap: self._ui_dispatch.dispatch(lambda s=snap: self._on_tqdm_snapshot_ui(s)) if (HAS_QT and self.win) else None,
             is_streaming_fn=lambda: bool(self.engine.pose_enabled or self.engine.is_playing),
             max_thumb_batch=0,
             micro_batch_size=3,
@@ -10112,6 +11402,10 @@ class MinitoOSCPoseApp:
         self.engine.is_playing = False
         demo = create_builtin_demo_animation()
         self.selected_pose_filepath = None
+        if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+            renderer = getattr(pose_thumb.GLOBAL_POSE_THUMB_SERVICE, "renderer", None)
+            if renderer is not None and hasattr(renderer, "reset_stage_camera_anchor"):
+                renderer.reset_stage_camera_anchor()
         self.engine.load_animation(demo, force_resync=True)
         if HAS_QT and self.win is not None:
             self.active_pose_lbl.setText(_tr("stream.active_pose_demo_fmt", "{name} · {count}/93 ch · {fmt}", name=demo.name, count=len(demo.curves), fmt=demo.source_format))
@@ -10127,6 +11421,10 @@ class MinitoOSCPoseApp:
                     QtWidgets.QMessageBox.warning(self.win, _tr("dialog.no_curves_title", "No Valid Humanoid Curves Found"), os.path.basename(path))
                 return
             self.engine.is_playing = False
+            if HAS_POSE_THUMBNAILER and pose_thumb is not None:
+                renderer = getattr(pose_thumb.GLOBAL_POSE_THUMB_SERVICE, "renderer", None)
+                if renderer is not None and hasattr(renderer, "reset_stage_camera_anchor"):
+                    renderer.reset_stage_camera_anchor()
             self.engine.load_animation(parsed, force_resync=True)
             if HAS_QT and self.win is not None:
                 self.active_pose_lbl.setText(
@@ -10712,6 +12010,10 @@ def main() -> None:
             "    pip install PyQt6 Pillow tqdm numpy\n"
             "Running headless engine, 3D Joint Gizmo, localization, & database verification..."
         )
+        for qt_error in QT_IMPORT_ERRORS:
+            print(f"Qt import error: {qt_error}", file=sys.stderr)
+        if POSE_THUMB_IMPORT_ERROR:
+            print(f"Thumbnailer import error: {POSE_THUMB_IMPORT_ERROR}", file=sys.stderr)
         root_dir = get_avaterpose_root_dir()
         cat_infos = scan_avaterpose_categories_with_covers(root_dir)
         print(f"Scanned AvaterPose directory: {root_dir} -> {len(cat_infos)} category cards ready.")

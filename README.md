@@ -23,9 +23,11 @@ VRChat Humanoid Avatar Full-Body Pose & Animation OSC Controller (93-Channel Mus
 Minito_OSCPOSE/
 ├── minito_oscpose_sender.py      # Official GUI & OSC controller application
 ├── minito_pose_thumbnailer.py    # 3D VRM thumbnail & real-time stage renderer
-├── MinitoOSCPosePlugin.cs        # Unity NDMF / Modular Avatar 93-channel FX generator
+├── minitooscposeplugin.cs        # Unity NDMF / Modular Avatar 93-channel FX generator
 ├── minito_oscpose_icon.ico       # Application icon
-├── Minito_OSCPOSE_Guide.md       # Detailed usage & feature guide
+├── Minito_OSCPOSE_Guid_zh.md     # Detailed usage & feature guide
+├── Minito_OSCPOSE.spec           # Reproducible PyInstaller build
+├── build_release.ps1             # One-command Windows release build
 ├── lang/
 │   ├── zh_TW.json                # Traditional Chinese language pack
 │   └── en_US.json                # English language pack
@@ -38,6 +40,23 @@ Minito_OSCPOSE/
 ## Quick Start
 
 ```bash
-pip install PyQt6 Pillow tqdm numpy
+pip install -r requirements.txt
 python minito_oscpose_sender.py
 ```
+
+## Windows Release
+
+Download the latest portable executable from
+[GitHub Releases](https://github.com/mcpvplock09/Minito_OSCPOSE/releases).
+
+## Build Windows EXE
+
+```powershell
+pip install -r requirements-build.txt
+powershell -ExecutionPolicy Bypass -File .\build_release.ps1
+```
+
+The portable application is written to `dist/Minito_OSCPOSE/`, and the release
+script creates `dist/Minito_OSCPOSE_Portable_v1.0.0.zip`. The release build excludes
+optional PyTorch/CUDA packages; Qt OpenGL hardware rasterization and the CPU
+fallback remain available.

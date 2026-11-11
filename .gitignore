@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.build_venv/
+
+# PyInstaller
+build/
+dist/
+*.log
+
+# Runtime data and caches
+AvaterPose/
+AvatarPose/
+.minito_cache/
+minito_oscpose_config.json
+
+# User-provided avatars. The built-in proxy remains tracked below.
+fbx/*
+!fbx/Milfy_Standard_Proxy.vrm

@@ -1,0 +1,4 @@
+numpy>=1.24
+Pillow>=10.0
+PyQt6>=6.5
+tqdm>=4.65
