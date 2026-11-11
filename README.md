@@ -1,5 +1,7 @@
 # Minito_OSCPOSE
 
+[English](README.md) | [繁體中文](README.zh-TW.md)
+
 VRChat Humanoid Avatar Full-Body Pose & Animation OSC Controller (93-Channel Muscle & Root Pose Streaming, 3D VRM Stage Preview, 17-Joint 3D Rotation Gizmo, and Multi-Format `.anim` / `.vmd` / `.vpd` / Mixamo `.fbx` & `.bvh` Support).
 
 ## Core Features
@@ -10,12 +12,13 @@ VRChat Humanoid Avatar Full-Body Pose & Animation OSC Controller (93-Channel Mus
   - **MMDAnim (`.vmd`, `.vpd`)**: Parses MikuMikuDance binary `Vocaloid Motion Data 0002` (`.vmd`) and text `Vocaloid Pose Data` (`.vpd`) with Shift-JIS/CP932/UTF-8 bone decoding and automatic 35-degree MMD A-Pose to T-Pose arm compensation.
   - **AdobeMixamo (`.fbx`, `.bvh`, `.dae`)**: Built-in Kaydara Binary FBX (`v7100..v7700` 32/64-bit node reader with `zlib` decompression), ASCII FBX, and `.bvh` mocap parser mapping `mixamorig:` skeletons into 93 Humanoid channels.
 - **3-Category Folder & 3-Tab Pose Selection UI**:
-  - Automatically organizes `<AvatarPose>/UnityAnim`, `<AvatarPose>/MMDAnim`, and `<AvatarPose>/AdobeMixamo`.
+  - Automatically organizes `<AvaterPose>/UnityAnim`, `<AvaterPose>/MMDAnim`, and `<AvaterPose>/AdobeMixamo`.
   - Dedicated **`UnityAnim` / `MMDAnim` / `AdobeMixamo`** tabs in the UI with live category/pose counters and format badges (`ANIM`, `VMD`, `VPD`, `FBX`, `BVH`, `DAE`).
 - **17-Joint Fine-Tuning & Interactive 3D Rotation Gizmo**:
   - Real-time 3D VRM stage preview with interactive X/Y/Z 3D rotation rings (`#EC4899` Pitch, `#10B981` Yaw/Roll, `#38BDF8` Tilt) across 17 major humanoid joints (`Head`, `Neck`, `Chest`, `Spine`, `Hips`, `L/R Shoulder & UpperArm`, `L/R Elbow`, `L/R Wrist`, `L/R Thigh`, `L/R Knee`, `L/R Ankle & Toes`).
   - Natural neck/upper-chest follow-through and one-click Left/Right full-body symmetry copy & pose mirroring.
 - **External Localization (`lang/`)**: Runtime switching between Traditional Chinese (`lang/zh_TW.json`) and English (`lang/en_US.json`) with zero hardcoded CJK strings in Python source files.
+- **High-Performance 3D Preview**: The main stage uses offscreen OpenGL triangle rasterization with a CPU fallback. Pose thumbnails use a persistent cache that is loaded before gallery cards are first painted.
 
 ## Directory Structure
 
