@@ -60,6 +60,6 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 ```
 
 The portable application is written to `dist/Minito_OSCPOSE/`, and the release
-script creates `dist/Minito_OSCPOSE_Portable_v3.1.0.zip`. The release build excludes
+script creates `dist/Minito_OSCPOSE_Portable_v3.1.1.zip`. The release build excludes
 optional PyTorch/CUDA packages; Qt OpenGL hardware rasterization and the CPU
 fallback remain available.

@@ -61,7 +61,7 @@ if (-not (Test-Path -LiteralPath $exePath)) {
 $file = Get-Item -LiteralPath $exePath
 $hash = Get-FileHash -LiteralPath $exePath -Algorithm SHA256
 $portableDir = Split-Path -Parent $exePath
-$zipPath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Portable_v3.1.0.zip"
+$zipPath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Portable_v3.1.1.zip"
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force
 }

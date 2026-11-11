@@ -58,4 +58,4 @@ pip install -r requirements-build.txt
 powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 ```
 
-可攜式應用程式會輸出至 `dist/Minito_OSCPOSE/`，建置腳本同時建立 `dist/Minito_OSCPOSE_Portable_v3.1.0.zip`。Release 建置不包含選用的 PyTorch／CUDA 套件，但仍保留 Qt OpenGL 硬體光柵化與 CPU 回退。
+可攜式應用程式會輸出至 `dist/Minito_OSCPOSE/`，建置腳本同時建立 `dist/Minito_OSCPOSE_Portable_v3.1.1.zip`。Release 建置不包含選用的 PyTorch／CUDA 套件，但仍保留 Qt OpenGL 硬體光柵化與 CPU 回退。

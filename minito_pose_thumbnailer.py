@@ -34,6 +34,7 @@ import struct
 import sys
 import threading
 import time
+from array import array as _array
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
@@ -613,6 +614,16 @@ class OffscreenOpenGLVMRasterizer:
         """Create the thread-local offscreen context before the first visible frame."""
         return self._get_context_state() is not None
 
+    def prepare_gpu_skinning(self, uc: Dict[str, object]) -> bool:
+        """Precompile the skinning shader for a mesh without rendering a frame."""
+        if not HAS_NUMPY or len(uc.get("slot_node_indices", ())) > 240:
+            return False
+        state = self._get_context_state()
+        if state is None:
+            return False
+        bone_count = len(uc.get("slot_node_indices", ()))
+        return self._ensure_skin_program(state, bone_count) is not None
+
     @staticmethod
     def _nested_enum(owner: object, enum_name: str, value_name: str, fallback: object = None) -> object:
         nested = getattr(owner, enum_name, None)
@@ -724,6 +735,204 @@ class OffscreenOpenGLVMRasterizer:
         return fbo
 
     @staticmethod
+    def _ensure_skin_program(state: Dict[str, object], bone_count: int) -> Optional[object]:
+        program = state.get("skin_program")
+        if program is not None and int(state.get("skin_program_bone_count", 0)) == bone_count:
+            return program
+        try:
+            vertex_source = """
+                #version 120
+                attribute vec4 a_position;
+                attribute vec3 a_normal;
+                attribute vec4 a_joints;
+                attribute vec4 a_weights;
+                attribute vec3 a_color;
+
+                uniform mat4 u_bones[__BONE_COUNT__];
+                uniform vec3 u_light;
+                uniform vec2 u_center;
+                uniform vec2 u_size;
+                uniform float u_fit;
+                uniform float u_x_sign;
+                uniform float u_z_center;
+                uniform float u_z_span;
+
+                varying vec3 v_color;
+
+                void main() {
+                    ivec4 ji = ivec4(a_joints + 0.5);
+                    mat4 skin =
+                        a_weights.x * u_bones[ji.x] +
+                        a_weights.y * u_bones[ji.y] +
+                        a_weights.z * u_bones[ji.z] +
+                        a_weights.w * u_bones[ji.w];
+                    vec4 camera_position = skin * a_position;
+                    vec2 screen_position = u_size * 0.5 +
+                        (camera_position.xy - u_center) * u_fit * vec2(u_x_sign, -1.0);
+                    float z_normalized = clamp(
+                        (camera_position.z - u_z_center) / max(u_z_span, 0.00001) + 0.5,
+                        0.0,
+                        1.0
+                    );
+                    gl_Position = vec4(
+                        screen_position.x / u_size.x * 2.0 - 1.0,
+                        1.0 - screen_position.y / u_size.y * 2.0,
+                        1.0 - 2.0 * z_normalized,
+                        1.0
+                    );
+
+                    mat3 normal_matrix = mat3(
+                        skin[0].xyz,
+                        skin[1].xyz,
+                        skin[2].xyz
+                    );
+                    vec3 view_normal = normal_matrix * a_normal;
+                    float normal_length = max(length(view_normal), 0.000001);
+                    float facing = view_normal.z < 0.0 ? -1.0 : 1.0;
+                    float ndotl = dot(view_normal, u_light) * facing / normal_length;
+                    float half_lambert = clamp(ndotl * 0.5 + 0.5, 0.0, 1.0);
+                    float ramp = clamp((half_lambert - 0.25) / 0.45, 0.0, 1.0);
+                    float smooth_ramp = ramp * ramp * (3.0 - 2.0 * ramp);
+                    v_color = a_color * (0.83 + 0.20 * smooth_ramp);
+                }
+            """.replace("__BONE_COUNT__", str(int(bone_count)))
+            fragment_source = """
+                #version 120
+                varying vec3 v_color;
+                void main() {
+                    gl_FragColor = vec4(v_color, 1.0);
+                }
+            """
+            program = QtOpenGL.QOpenGLShaderProgram()
+            shader_type = QtOpenGL.QOpenGLShader.ShaderTypeBit
+            if not program.addShaderFromSourceCode(shader_type.Vertex, vertex_source):
+                raise RuntimeError(program.log())
+            if not program.addShaderFromSourceCode(shader_type.Fragment, fragment_source):
+                raise RuntimeError(program.log())
+            for location, name in enumerate(("a_position", "a_normal", "a_joints", "a_weights", "a_color")):
+                program.bindAttributeLocation(name, location)
+            if not program.link():
+                raise RuntimeError(program.log())
+            state["skin_program"] = program
+            state["skin_program_bone_count"] = int(bone_count)
+            state.pop("skin_program_error", None)
+            return program
+        except Exception as exc:
+            state["skin_program_error"] = f"{type(exc).__name__}: {exc}"
+            return None
+
+    def render_gpu_skinned_vrm(
+        self,
+        uc: Dict[str, object],
+        slot_cam_mats: "np.ndarray",
+        center: "np.ndarray",
+        fit_scale: float,
+        z_center: float,
+        z_span: float,
+        width: int,
+        height: int,
+        bg_rgba: "np.ndarray",
+        light_dir: "np.ndarray",
+        mirror_view: bool = False,
+    ) -> Optional["np.ndarray"]:
+        """Skin and rasterize the unified mesh entirely on the GPU."""
+        if not HAS_NUMPY or len(slot_cam_mats) > 240:
+            return None
+        state = self._get_context_state()
+        if state is None:
+            return None
+        program = self._ensure_skin_program(state, len(slot_cam_mats))
+        if program is None:
+            return None
+        try:
+            fbo = self._ensure_framebuffer(state, width, height)
+            if fbo is None:
+                return None
+            positions = uc.get("pos_h")
+            normals = uc.get("norm")
+            joints = uc.get("gpu_joints")
+            weights = uc.get("gpu_weights")
+            colors = uc.get("vertex_rgb_unit")
+            indices = uc.get("tri_indices_opengl")
+            if any(value is None for value in (positions, normals, joints, weights, colors, indices)):
+                return None
+
+            palette = np.zeros((len(slot_cam_mats), 4, 4), dtype=np.float32)
+            palette[:, :3, :] = slot_cam_mats
+            palette[:, 3, 3] = 1.0
+            palette_values = palette.reshape(-1).tolist()
+            bone_matrices = [
+                QtGui.QMatrix4x4(*palette_values[index * 16:(index + 1) * 16])
+                for index in range(len(slot_cam_mats))
+            ]
+
+            functions = state["functions"]
+            fbo.bind()
+            functions.glViewport(0, 0, int(width), int(height))
+            functions.glClearColor(0.0, 0.0, 0.0, 0.0)
+            functions.glEnable(self.GL_DEPTH_TEST)
+            functions.glDepthFunc(self.GL_LEQUAL)
+            functions.glDisable(self.GL_CULL_FACE)
+            functions.glDisable(self.GL_BLEND)
+            functions.glDisable(self.GL_DITHER)
+            functions.glDisable(self.GL_TEXTURE_2D)
+            functions.glClear(self.GL_COLOR_BUFFER_BIT | self.GL_DEPTH_BUFFER_BIT)
+            functions.glDisableClientState(self.GL_VERTEX_ARRAY)
+            functions.glDisableClientState(self.GL_COLOR_ARRAY)
+
+            program.bind()
+            program.setUniformValueArray("u_bones", bone_matrices)
+            program.setUniformValue("u_light", QtGui.QVector3D(*(float(v) for v in light_dir)))
+            program.setUniformValue("u_center", QtGui.QVector2D(float(center[0]), float(center[1])))
+            program.setUniformValue("u_size", QtGui.QVector2D(float(width), float(height)))
+            program.setUniformValue("u_fit", float(fit_scale))
+            program.setUniformValue("u_x_sign", -1.0 if mirror_view else 1.0)
+            program.setUniformValue("u_z_center", float(z_center))
+            program.setUniformValue("u_z_span", float(z_span))
+
+            attributes = (
+                (0, 4, positions),
+                (1, 3, normals),
+                (2, 4, joints),
+                (3, 4, weights),
+                (4, 3, colors),
+            )
+            for location, component_count, values in attributes:
+                array_values = np.ascontiguousarray(values, dtype=np.float32)
+                functions.glEnableVertexAttribArray(location)
+                functions.glVertexAttribPointer(
+                    location,
+                    component_count,
+                    self.GL_FLOAT,
+                    False,
+                    0,
+                    int(array_values.ctypes.data),
+                )
+            functions.glDrawElements(
+                self.GL_TRIANGLES,
+                int(len(indices)),
+                self.GL_UNSIGNED_INT,
+                indices,
+            )
+            for location in range(5):
+                functions.glDisableVertexAttribArray(location)
+            program.release()
+
+            image = fbo.toImage()
+            fbo.release()
+            decoded = self._qimage_raw_rgba_premultiplied(image)
+            if decoded is None:
+                return None
+            pixels, rgba_order = decoded
+            if not rgba_order:
+                pixels[:, :, :3] = pixels[:, :, :3][:, :, ::-1]
+            return self._composite_premultiplied(pixels, bg_rgba)
+        except Exception as exc:
+            self._tls.last_error = f"{type(exc).__name__}: {exc}"
+            state["retry_at"] = time.monotonic() + 2.0
+            return None
+
+    @staticmethod
     def _qimage_raw_rgba_premultiplied(image: object) -> Optional[Tuple["np.ndarray", bool]]:
         format_enum = getattr(QtGui.QImage, "Format", QtGui.QImage)
         rgba_premul = getattr(format_enum, "Format_RGBA8888_Premultiplied", None)
@@ -811,9 +1020,13 @@ class OffscreenOpenGLVMRasterizer:
             positions[:, 2] = (positions[:, 2] - np.float32(z_min)) * np.float32(1.0 / z_span)
 
             functions = state["functions"]
-            indices = uc.get("tri_indices_flat")
+            indices = uc.get("tri_indices_opengl")
             if indices is None:
-                return None
+                flat_indices = uc.get("tri_indices_flat")
+                if flat_indices is None:
+                    return None
+                indices = _array("I")
+                indices.frombytes(flat_indices.tobytes())
             fbo.bind()
             functions.glViewport(0, 0, int(width), int(height))
             functions.glClearColor(0.0, 0.0, 0.0, 0.0)
@@ -833,7 +1046,12 @@ class OffscreenOpenGLVMRasterizer:
             functions.glOrtho(0.0, float(width), float(height), 0.0, -1.0, 1.0)
             functions.glMatrixMode(self.GL_MODELVIEW)
             functions.glLoadIdentity()
-            functions.glDrawElements(self.GL_TRIANGLES, int(len(indices)), self.GL_UNSIGNED_INT, indices)
+            functions.glDrawElements(
+                self.GL_TRIANGLES,
+                int(len(indices)),
+                self.GL_UNSIGNED_INT,
+                indices,
+            )
             functions.glDisableClientState(self.GL_VERTEX_ARRAY)
             functions.glDisableClientState(self.GL_COLOR_ARRAY)
             image = fbo.toImage()
@@ -846,7 +1064,8 @@ class OffscreenOpenGLVMRasterizer:
             if not rgba_order:
                 pixels[:, :, :3] = pixels[:, :, :3][:, :, ::-1]
             return self._composite_premultiplied(pixels, bg_rgba)
-        except Exception:
+        except Exception as exc:
+            self._tls.last_error = f"{type(exc).__name__}: {exc}"
             state["retry_at"] = time.monotonic() + 2.0
             return None
 
@@ -2453,17 +2672,26 @@ class VRMModel:
 
         # Build global transform slot table:
         # Slots 0..J-1: skin joints across skins; followed by unskinned node slots
-        skin_slot_offset: Dict[int, int] = {}
+        skin_slot_indices: Dict[int, "np.ndarray"] = {}
         skin_joint_nodes: List[Tuple[int, "np.ndarray"]] = []
+        slot_lookup: Dict[Tuple[int, bytes], int] = {}
         for s_idx, sk in enumerate(self.skins):
             joints = sk.get("joints", [])
             ibms = self.skin_ibms.get(s_idx)
             if not joints or ibms is None:
                 continue
-            skin_slot_offset[s_idx] = len(skin_joint_nodes)
+            slots: List[int] = []
             for j_slot, node_idx in enumerate(joints):
                 ibm = ibms[j_slot] if j_slot < len(ibms) else np.eye(4, dtype=np.float32)
-                skin_joint_nodes.append((int(node_idx), ibm.astype(np.float32)))
+                ibm_f32 = np.ascontiguousarray(ibm, dtype=np.float32)
+                key = (int(node_idx), ibm_f32.tobytes())
+                slot_idx = slot_lookup.get(key)
+                if slot_idx is None:
+                    slot_idx = len(skin_joint_nodes)
+                    slot_lookup[key] = slot_idx
+                    skin_joint_nodes.append((int(node_idx), ibm_f32))
+                slots.append(slot_idx)
+            skin_slot_indices[s_idx] = np.asarray(slots, dtype=np.int32)
 
         node_only_slot: Dict[int, int] = {}
         identity_ibm = np.eye(4, dtype=np.float32)
@@ -2557,10 +2785,11 @@ class VRMModel:
             else:
                 tri_rgb_f32 = np.repeat((bc_rgb * 255.0)[None, :], len(tris), axis=0).astype(np.float32)
 
-            if prim.skin_index is not None and prim.skin_index in skin_slot_offset and prim.joints is not None and prim.weights is not None:
-                base_slot = skin_slot_offset[prim.skin_index]
+            if prim.skin_index is not None and prim.skin_index in skin_slot_indices and prim.joints is not None and prim.weights is not None:
+                skin_slots = skin_slot_indices[prim.skin_index]
                 n_skin_j = len(self.skins[prim.skin_index].get("joints", []))
-                j_clipped = np.clip(prim.joints, 0, max(0, n_skin_j - 1)) + base_slot
+                local_joints = np.clip(prim.joints, 0, max(0, n_skin_j - 1))
+                j_clipped = skin_slots[local_joints]
                 w_arr = prim.weights
                 # Sort the 4 bone weights per vertex descending so w0 is always the dominant bone!
                 w_order = np.argsort(-w_arr, axis=1)
@@ -2658,6 +2887,23 @@ class VRMModel:
         u_w3_s = np.ascontiguousarray(u_w3[order][:, None], dtype=np.float32)
         u_tris_s = np.ascontiguousarray(inv_order[u_tris], dtype=np.int32)
         u_vertex_rgb_s = np.ascontiguousarray(vertex_rgb[order], dtype=np.float32)
+        u_gpu_joints = np.ascontiguousarray(
+            np.column_stack([u_j0_s, u_j1_s, u_j2_s, u_j3_s]),
+            dtype=np.float32,
+        )
+        u_gpu_weights = np.ascontiguousarray(
+            np.column_stack([
+                u_w0_s[:, 0],
+                u_w1_s[:, 0],
+                u_w2_s[:, 0],
+                u_w3_s[:, 0],
+            ]),
+            dtype=np.float32,
+        )
+        opengl_indices = _array("I")
+        opengl_indices.frombytes(
+            np.ascontiguousarray(u_tris_s.reshape(-1), dtype=np.uint32).tobytes()
+        )
 
         tier_s = tier[order]
         t0_end = int(np.searchsorted(tier_s, 1))
@@ -2705,6 +2951,9 @@ class VRMModel:
             "tri_t1": np.ascontiguousarray(u_tris_s[:, 1]),
             "tri_t2": np.ascontiguousarray(u_tris_s[:, 2]),
             "tri_indices_flat": np.ascontiguousarray(u_tris_s.reshape(-1), dtype=np.uint32),
+            "tri_indices_opengl": opengl_indices,
+            "gpu_joints": u_gpu_joints,
+            "gpu_weights": u_gpu_weights,
             "vertex_rgb_unit": u_vertex_rgb_s,
             "tri_rgb_f32": u_tri_rgb_f32,
             "tri_z_bias": u_tri_z_bias,
@@ -3808,18 +4057,42 @@ class VRMPoseThumbnailRenderer:
             world_floor_ref = cam_rot.T @ raw_floor_cam
             span_x = max(bind_h * 0.68, float(raw_max_pt[0] - raw_min_pt[0]) * 1.12)
             span_y = max(bind_h * 1.06, float(raw_max_pt[1] - raw_min_pt[1]) * 1.10)
+            depth_span = max(
+                bind_h * 1.8,
+                float(raw_max_pt[2] - raw_min_pt[2]) * 1.35,
+            )
             anc = {
                 "vrm_id": id(vrm),
                 "world_center_ref": world_center_ref,
                 "world_floor_ref": world_floor_ref,
                 "span_x": span_x,
                 "span_y": span_y,
+                "depth_span": depth_span,
             }
             self._stage_world_anchor = anc
 
         center_cam = cam_rot @ anc["world_center_ref"]
         floor_cam = cam_rot @ anc["world_floor_ref"]
         return center_cam, float(anc["span_x"]), float(anc["span_y"]), float(floor_cam[1])
+
+    @staticmethod
+    def _build_slot_camera_matrices(
+        vrm: VRMModel,
+        global_mats: Dict[int, "np.ndarray"],
+        cam_rot: "np.ndarray",
+    ) -> "np.ndarray":
+        uc = vrm.unified_cache
+        if uc is None:
+            return np.zeros((0, 3, 4), dtype=np.float32)
+        eye4 = np.eye(4, dtype=np.float32)
+        slot_nodes = uc["slot_node_indices"]
+        slot_ibms = uc["slot_ibms"]
+        g_stack = np.stack(
+            [global_mats.get(int(node_idx), eye4) for node_idx in slot_nodes],
+            axis=0,
+        )
+        slot_world_mats = g_stack @ slot_ibms
+        return np.einsum("ij,njk->nik", cam_rot, slot_world_mats[:, :3, :])
 
     def render_pose_pil_image(
         self,
@@ -3919,28 +4192,51 @@ class VRMPoseThumbnailRenderer:
             uc = vrm._build_unified_render_cache()
 
         if uc is not None and uc.get("n_tris", 0) > 0:
-            cam_pos, tri_shade, vertex_shade = GLOBAL_GPU_ACCEL.skin_and_shade_unified_vrm(
-                vrm,
-                global_mats,
-                cam_rot,
-                light_dir,
-                return_vertex_shade=True,
-            )
             anchor_ready = bool(
                 stabilize_stage_camera
                 and self._stage_world_anchor is not None
                 and self._stage_world_anchor.get("vrm_id") == id(vrm)
             )
-            if anchor_ready:
-                raw_min_pt = None
-                raw_max_pt = None
+            if (
+                stabilize_stage_camera
+                and not anchor_ready
+                and GLOBAL_GPU_ACCEL.enabled
+                and GLOBAL_OFFSCREEN_GL_RASTERIZER.is_supported()
+            ):
+                GLOBAL_OFFSCREEN_GL_RASTERIZER.prepare_gpu_skinning(uc)
+            gpu_skinning_ready = bool(
+                anchor_ready
+                and GLOBAL_GPU_ACCEL.enabled
+                and GLOBAL_OFFSCREEN_GL_RASTERIZER.is_supported()
+                and len(uc["slot_node_indices"]) <= 240
+            )
+            cam_pos = None
+            tri_shade = None
+            vertex_shade = None
+            slot_cam_mats = None
+            raw_min_pt = None
+            raw_max_pt = None
+
+            if gpu_skinning_ready:
+                center, span_x, span_y, floor_cam_y = self._resolve_stage_camera_framing(
+                    vrm, cam_rot, None, None, True
+                )
+                fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
+                slot_cam_mats = self._build_slot_camera_matrices(vrm, global_mats, cam_rot)
             else:
+                cam_pos, tri_shade, vertex_shade = GLOBAL_GPU_ACCEL.skin_and_shade_unified_vrm(
+                    vrm,
+                    global_mats,
+                    cam_rot,
+                    light_dir,
+                    return_vertex_shade=True,
+                )
                 raw_min_pt = cam_pos.min(axis=0)
                 raw_max_pt = cam_pos.max(axis=0)
-            center, span_x, span_y, floor_cam_y = self._resolve_stage_camera_framing(
-                vrm, cam_rot, raw_min_pt, raw_max_pt, stabilize_stage_camera
-            )
-            fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
+                center, span_x, span_y, floor_cam_y = self._resolve_stage_camera_framing(
+                    vrm, cam_rot, raw_min_pt, raw_max_pt, stabilize_stage_camera
+                )
+                fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
 
             if stabilize_stage_camera:
                 try:
@@ -3981,7 +4277,32 @@ class VRMPoseThumbnailRenderer:
             )
 
             bg_rgba = np.asarray(canvas, dtype=np.uint8)
-            if GLOBAL_GPU_ACCEL.enabled and stabilize_stage_camera:
+            if gpu_skinning_ready and slot_cam_mats is not None:
+                depth_span = float(self._stage_world_anchor.get("depth_span", max(0.01, vrm.bind_char_height * 1.8)))
+                hardware_image = GLOBAL_OFFSCREEN_GL_RASTERIZER.render_gpu_skinned_vrm(
+                    uc,
+                    slot_cam_mats,
+                    center,
+                    fit_scale,
+                    float(center[2]),
+                    depth_span,
+                    sw,
+                    sh,
+                    bg_rgba,
+                    light_dir,
+                    mirror_view=mirror_view,
+                )
+                if hardware_image is not None:
+                    return Image.fromarray(hardware_image, mode="RGBA")
+                cam_pos, tri_shade, vertex_shade = GLOBAL_GPU_ACCEL.skin_and_shade_unified_vrm(
+                    vrm,
+                    global_mats,
+                    cam_rot,
+                    light_dir,
+                    return_vertex_shade=True,
+                )
+
+            if GLOBAL_GPU_ACCEL.enabled and stabilize_stage_camera and cam_pos is not None:
                 hardware_image = GLOBAL_OFFSCREEN_GL_RASTERIZER.render_unified_vrm(
                     uc,
                     cam_pos,
@@ -3997,6 +4318,9 @@ class VRMPoseThumbnailRenderer:
                     return Image.fromarray(hardware_image, mode="RGBA")
 
             x_dir_sign = -1.0 if mirror_view else 1.0
+            if cam_pos is None or tri_shade is None:
+                self._render_fallback_mannequin(draw, ch_values, sw, sh, is_dark)
+                return canvas
             scr_x = np.float32(sw * 0.5) + (cam_pos[:, 0] - np.float32(center[0])) * np.float32(fit_scale * x_dir_sign)
             scr_y = np.float32(sh * 0.5) - (cam_pos[:, 1] - np.float32(center[1])) * np.float32(fit_scale)
             scr_z = cam_pos[:, 2]
