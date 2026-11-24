@@ -1,0 +1,2559 @@
+{
+  "entries": {
+    "mixamo_cheerful_wave.fbx": {
+      "canonical": {
+        "curves": {
+          "1": {
+            "attribute": "Spine Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.14270899980184099,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "13": {
+            "attribute": "Head Nod Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.10503899035739044,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "14": {
+            "attribute": "Head Tilt Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.29006673916015213,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "15": {
+            "attribute": "Head Turn Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.2540178841616786,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "16": {
+            "attribute": "Left Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.55,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "17": {
+            "attribute": "Left Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.09523809523809523,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "18": {
+            "attribute": "Left Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "19": {
+            "attribute": "Left Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.9696969696969697,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "2": {
+            "attribute": "Spine Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.193060449414111,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "20": {
+            "attribute": "Left Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "24": {
+            "attribute": "Right Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.29561674365430535,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "25": {
+            "attribute": "Right Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.13730395371830864,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "26": {
+            "attribute": "Right Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.036876267237960024,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "27": {
+            "attribute": "Right Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.6060606060606061,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "28": {
+            "attribute": "Right Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "3": {
+            "attribute": "Spine Twist Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.18791666459410836,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.36363636363636365,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "35": {
+            "attribute": "Left Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.13333333333333336,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "36": {
+            "attribute": "Left Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -9.354572592539755e-18,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "37": {
+            "attribute": "Left Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.5647058823529412,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "38": {
+            "attribute": "Left Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "4": {
+            "attribute": "Chest Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.12462672549758178,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "43": {
+            "attribute": "Right Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.2631578947368421,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "44": {
+            "attribute": "Right Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.35555555555555546,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "45": {
+            "attribute": "Right Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.6470588235294118,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "46": {
+            "attribute": "Right Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                -0.3344663989886153,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "47": {
+            "attribute": "Right Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.4485076621574686,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "5": {
+            "attribute": "Chest Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.16681243069898505,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "6": {
+            "attribute": "Chest Twist Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.1862369906547152,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "90": {
+            "attribute": "Root Pitch (Forward/Backward Tilt)",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "91": {
+            "attribute": "Root Roll (Side Tilt)",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "92": {
+            "attribute": "Root Yaw (Horizontal Heading)",
+            "keyframes": [
+              [
+                0.0,
+                -0.04444444444444447,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "Root Height Offset (Vertical Shift)",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 0.0167,
+        "name": "mixamo_cheerful_wave",
+        "sample_rate": 30.0,
+        "source_format": "Adobe Mixamo (.fbx)"
+      },
+      "input_sha256": "c65401ef7eaa41edb8ac192f2ea05867a31789e7a189f783003a66fa9df25353"
+    },
+    "mixamo_rhythm_groove.bvh": {
+      "canonical": {
+        "curves": {
+          "1": {
+            "attribute": "Spine Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.1795500226987191,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.1795500226987191,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.1795500226987191,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "13": {
+            "attribute": "Head Nod Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.10688161849505433,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.10688161849505433,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.10688161849505433,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "14": {
+            "attribute": "Head Tilt Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.3117309699383092,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.3117309699383092,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.3117309699383092,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "15": {
+            "attribute": "Head Turn Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.26893572392167453,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.26893572392167453,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.26893572392167453,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "16": {
+            "attribute": "Left Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.3274000876991836,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.55,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.3274000876991836,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "17": {
+            "attribute": "Left Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.13859878686648922,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.1428571428571429,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.13859878686648922,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "18": {
+            "attribute": "Left Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.032367707664423886,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.032367707664423886,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "19": {
+            "attribute": "Left Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.6363636363636362,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.9393939393939394,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.6363636363636362,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "2": {
+            "attribute": "Spine Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.21346731579401182,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.21346731579401182,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.21346731579401182,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "20": {
+            "attribute": "Left Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "24": {
+            "attribute": "Right Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.55,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.3274000876991836,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.55,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "25": {
+            "attribute": "Right Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.1428571428571429,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.13859878686648922,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.1428571428571429,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "26": {
+            "attribute": "Right Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.032367707664423886,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "27": {
+            "attribute": "Right Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.9393939393939394,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.6363636363636362,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.9393939393939394,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "28": {
+            "attribute": "Right Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.0,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "3": {
+            "attribute": "Spine Twist Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.24917200873045267,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.24917200873045267,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.24917200873045267,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.23474844502955977,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.16825528064664383,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.23474844502955977,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "35": {
+            "attribute": "Left Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.24054163907320977,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.28212113201394845,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.24054163907320977,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "36": {
+            "attribute": "Left Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.12667802035551667,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.15653497522402812,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.12667802035551667,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "37": {
+            "attribute": "Left Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.2294117647058822,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.03382352941176481,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.2294117647058822,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "38": {
+            "attribute": "Left Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.0,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "4": {
+            "attribute": "Chest Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.15082016521361843,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.15082016521361843,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.15082016521361843,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "43": {
+            "attribute": "Right Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.16825528064664383,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.23474844502955977,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.16825528064664383,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "44": {
+            "attribute": "Right Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.28212113201394845,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.24054163907320977,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.28212113201394845,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "45": {
+            "attribute": "Right Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.15653497522402812,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.12667802035551667,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.15653497522402812,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "46": {
+            "attribute": "Right Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.03382352941176481,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.2294117647058822,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.03382352941176481,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "47": {
+            "attribute": "Right Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.0,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "5": {
+            "attribute": "Chest Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.14917529227150578,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.14917529227150578,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.14917529227150578,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "6": {
+            "attribute": "Chest Twist Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.18426379694045464,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.18426379694045464,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.18426379694045464,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "90": {
+            "attribute": "Root Pitch (Forward/Backward Tilt)",
+            "keyframes": [
+              [
+                0.0,
+                0.0038558088588964874,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.0038558088588964874,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0038558088588964874,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "91": {
+            "attribute": "Root Roll (Side Tilt)",
+            "keyframes": [
+              [
+                0.0,
+                -0.02188568787737258,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.02188568787737258,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                -0.02188568787737258,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "92": {
+            "attribute": "Root Yaw (Horizontal Heading)",
+            "keyframes": [
+              [
+                0.0,
+                0.055422946856044444,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                -0.055422946856044444,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.055422946856044444,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "Root Height Offset (Vertical Shift)",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.5,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 1.0,
+        "name": "mixamo_rhythm_groove",
+        "sample_rate": 2.0,
+        "source_format": "Adobe Mixamo (.bvh)"
+      },
+      "input_sha256": "cf1898e4b558bfb2ec09afffa8505c2f44f1c496c821187c67233880e10c8978"
+    },
+    "mixamo_static_ascii.fbx": {
+      "canonical": {
+        "curves": {
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.7368421052631581,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "35": {
+            "attribute": "Left Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -3.533949646070574e-17,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "36": {
+            "attribute": "Left Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.7058823529411764,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "43": {
+            "attribute": "Right Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.8421052631578947,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "44": {
+            "attribute": "Right Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "45": {
+            "attribute": "Right Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.23529411764705882,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "Root Height Offset (Vertical Shift)",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 0.0167,
+        "name": "mixamo_static_ascii",
+        "sample_rate": 30.0,
+        "source_format": "Adobe Mixamo (.fbx)"
+      },
+      "input_sha256": "8cfe484f336c4c4c4b4518d260862cbe986e8137c9718749619a3d59ce12abf8"
+    },
+    "mmd_energetic_stage.vmd": {
+      "canonical": {
+        "curves": {
+          "1": {
+            "attribute": "Spine Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.2706432251048036,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "13": {
+            "attribute": "Head Nod Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.06561059769304572,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "14": {
+            "attribute": "Head Tilt Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.3403302711103962,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "15": {
+            "attribute": "Head Turn Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.31725185723909743,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "16": {
+            "attribute": "Left Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.2626912273795626,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "17": {
+            "attribute": "Left Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.18109702781074938,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "18": {
+            "attribute": "Left Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.05526144099825319,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "19": {
+            "attribute": "Left Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.5151515077921842,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "2": {
+            "attribute": "Spine Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.23307004514825316,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "20": {
+            "attribute": "Left Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "24": {
+            "attribute": "Right Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.6065588246888246,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "25": {
+            "attribute": "Right Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.14250787753395894,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "26": {
+            "attribute": "Right Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.009334844091754264,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "27": {
+            "attribute": "Right Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.9393939422262298,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "28": {
+            "attribute": "Right Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "3": {
+            "attribute": "Spine Twist Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.4284201413364403,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.25576577992473454,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "35": {
+            "attribute": "Left Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.1966106264877213,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "36": {
+            "attribute": "Left Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.9071320605207385,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "37": {
+            "attribute": "Left Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                -0.10588233446227513,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "38": {
+            "attribute": "Left Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "4": {
+            "attribute": "Chest Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.14523511729056762,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "43": {
+            "attribute": "Right Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.34672448157246744,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "44": {
+            "attribute": "Right Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.24054165319569176,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "45": {
+            "attribute": "Right Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.1292564088531039,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "46": {
+            "attribute": "Right Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.31323527782202243,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "47": {
+            "attribute": "Right Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "5": {
+            "attribute": "Chest Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.13051060044960733,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "6": {
+            "attribute": "Chest Twist Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.21318181906631867,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "Root Height Offset (Vertical Shift)",
+            "keyframes": [
+              [
+                0.0,
+                -0.00666246869959634,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 0.0167,
+        "name": "mmd_energetic_stage",
+        "sample_rate": 30.0,
+        "source_format": "MMD Motion (.vmd)"
+      },
+      "input_sha256": "84eeda2cc7798e0cdde50b1a19f411150448d4601426ce9e61d517f49d5f3c83"
+    },
+    "mmd_kawaii_heart.vpd": {
+      "canonical": {
+        "curves": {
+          "1": {
+            "attribute": "Spine Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.2182173465584263,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "13": {
+            "attribute": "Head Nod Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.10373585313921141,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "14": {
+            "attribute": "Head Tilt Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.40042852321746875,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "15": {
+            "attribute": "Head Turn Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.21252447469238575,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "16": {
+            "attribute": "Left Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.5988187069861636,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "17": {
+            "attribute": "Left Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.12809279620973152,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "18": {
+            "attribute": "Left Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.1258249303123715,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "19": {
+            "attribute": "Left Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.9393948117426555,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "2": {
+            "attribute": "Spine Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.2567948378174915,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "20": {
+            "attribute": "Left Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "24": {
+            "attribute": "Right Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.3211422274864034,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "25": {
+            "attribute": "Right Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.08028254843541342,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "26": {
+            "attribute": "Right Upper Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.15649959020205925,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "27": {
+            "attribute": "Right Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.6060606726930473,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "28": {
+            "attribute": "Right Lower Leg Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "3": {
+            "attribute": "Spine Twist Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.2911382724644699,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.028229262083163644,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "35": {
+            "attribute": "Left Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.3322097532171956,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "36": {
+            "attribute": "Left Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.8124367517731954,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "37": {
+            "attribute": "Left Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                -0.38529476630817616,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "38": {
+            "attribute": "Left Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "43": {
+            "attribute": "Right Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                0.028229262083163644,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "44": {
+            "attribute": "Right Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.3322097532171956,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "45": {
+            "attribute": "Right Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.8124367517731954,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "46": {
+            "attribute": "Right Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                -0.38529476630817616,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "47": {
+            "attribute": "Right Forearm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "Root Height Offset (Vertical Shift)",
+            "keyframes": [
+              [
+                0.0,
+                -0.005698080066482092,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 0.0167,
+        "name": "mmd_kawaii_heart",
+        "sample_rate": 30.0,
+        "source_format": "MMD Pose (.vpd)"
+      },
+      "input_sha256": "0f7b73d2d5e338219232a5f151d068628fad6704ec14a448ef2f02f7262f49dd"
+    },
+    "unity_cute_peace.anim": {
+      "canonical": {
+        "curves": {
+          "1": {
+            "attribute": "Spine Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.05,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "14": {
+            "attribute": "Head Tilt Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.18,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "15": {
+            "attribute": "Head Turn Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.12,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "16": {
+            "attribute": "Left Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.55,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "19": {
+            "attribute": "Left Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "24": {
+            "attribute": "Right Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.55,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "27": {
+            "attribute": "Right Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.5,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "37": {
+            "attribute": "Left Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.85,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "43": {
+            "attribute": "Right Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.15,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "44": {
+            "attribute": "Right Arm Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.55,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "45": {
+            "attribute": "Right Arm Twist In-Out",
+            "keyframes": [
+              [
+                0.0,
+                0.65,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "46": {
+            "attribute": "Right Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                -0.6,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "5": {
+            "attribute": "Chest Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.1,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "70": {
+            "attribute": "RightHand.Thumb.1 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.5,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "72": {
+            "attribute": "RightHand.Thumb.2 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.6,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "74": {
+            "attribute": "RightHand.Index.1 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                0.7,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "75": {
+            "attribute": "RightHand.Index.Spread",
+            "keyframes": [
+              [
+                0.0,
+                0.35,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "76": {
+            "attribute": "RightHand.Index.2 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                0.7,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "77": {
+            "attribute": "RightHand.Index.3 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                0.7,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "78": {
+            "attribute": "RightHand.Middle.1 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                0.7,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "79": {
+            "attribute": "RightHand.Middle.Spread",
+            "keyframes": [
+              [
+                0.0,
+                -0.35,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "80": {
+            "attribute": "RightHand.Middle.2 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                0.7,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "81": {
+            "attribute": "RightHand.Middle.3 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                0.7,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "82": {
+            "attribute": "RightHand.Ring.1 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.8,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "84": {
+            "attribute": "RightHand.Ring.2 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.85,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "85": {
+            "attribute": "RightHand.Ring.3 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.8,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "86": {
+            "attribute": "RightHand.Little.1 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.8,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "88": {
+            "attribute": "RightHand.Little.2 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.85,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "89": {
+            "attribute": "RightHand.Little.3 Stretched",
+            "keyframes": [
+              [
+                0.0,
+                -0.8,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "90": {
+            "attribute": "RootPitch",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "91": {
+            "attribute": "RootRoll",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "92": {
+            "attribute": "RootYaw",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "RootHeight",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 0.0167,
+        "name": "Cute_Peace_Pose",
+        "sample_rate": 60.0,
+        "source_format": "Float/EditorCurves"
+      },
+      "input_sha256": "40b2931a6ff551744dd55e6924bf96d2b5b3ae763d560f716ab5fd19ae14a3c2"
+    },
+    "unity_json_pose.json": {
+      "canonical": {
+        "curves": {
+          "1": {
+            "attribute": "Spine Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                -0.1,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.2,
+                0.1,
+                0.1
+              ],
+              [
+                2.0,
+                -0.1,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.5,
+                0.0,
+                0.0
+              ],
+              [
+                2.0,
+                0.3,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "90": {
+            "attribute": "RootPitch",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "91": {
+            "attribute": "RootRoll",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "92": {
+            "attribute": "RootYaw",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "RootHeight",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.20000000000000004,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 2.0,
+        "name": "Unity_JSON_Regression",
+        "sample_rate": 30.0,
+        "source_format": "JSON Pose"
+      },
+      "input_sha256": "2d65816ded025d9f7b1a0de50c364b49eb1fda33756b699ef7f5b5ab8eca2cb3"
+    },
+    "unity_model_hip_sway.anim": {
+      "canonical": {
+        "curves": {
+          "14": {
+            "attribute": "Head Tilt Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.12,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "16": {
+            "attribute": "Left Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.65,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "19": {
+            "attribute": "Left Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.75,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "2": {
+            "attribute": "Spine Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                -0.18,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "24": {
+            "attribute": "Right Upper Leg Front-Back",
+            "keyframes": [
+              [
+                0.0,
+                0.55,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "25": {
+            "attribute": "Right Upper Leg In-Out",
+            "keyframes": [
+              [
+                0.0,
+                -0.12,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "27": {
+            "attribute": "Right Lower Leg Stretch",
+            "keyframes": [
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "34": {
+            "attribute": "Left Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.45,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "37": {
+            "attribute": "Left Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.5,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "43": {
+            "attribute": "Right Arm Down-Up",
+            "keyframes": [
+              [
+                0.0,
+                -0.5,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "46": {
+            "attribute": "Right Forearm Stretch",
+            "keyframes": [
+              [
+                0.0,
+                0.9,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "5": {
+            "attribute": "Chest Left-Right",
+            "keyframes": [
+              [
+                0.0,
+                0.15,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "90": {
+            "attribute": "RootPitch",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "91": {
+            "attribute": "RootRoll",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "92": {
+            "attribute": "RootYaw",
+            "keyframes": [
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "93": {
+            "attribute": "RootHeight",
+            "keyframes": [
+              [
+                0.0,
+                -0.006666666666666672,
+                0.0,
+                0.0
+              ]
+            ]
+          }
+        },
+        "duration": 0.0167,
+        "name": "Model_Hip_Sway",
+        "sample_rate": 60.0,
+        "source_format": "Float/EditorCurves"
+      },
+      "input_sha256": "2102bc9296d4fd48bc06127311a008df187ac6117eed21ec1995ff0947de99d9"
+    }
+  },
+  "manifest_version": 1
+}

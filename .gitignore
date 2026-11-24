@@ -14,6 +14,19 @@ AvaterPose/
 AvatarPose/
 .minito_cache/
 minito_oscpose_config.json
+settings.json
+minito_oscpose_startup_error.log
+
+# Design previews, local test corpora and benchmark artifacts
+.smyw/
+tests/corpus.local/
+tests/golden/local/
+perf-results/
+
+# Temporary avatar and Unity fixtures. Keep these local: they are not part of
+# the distributable application or Unity receiver package.
+AvaterEMO/
+unity_test_assets/
 
 # User-provided avatars. The built-in proxy remains tracked below.
 fbx/*

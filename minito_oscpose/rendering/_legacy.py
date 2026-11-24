@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Minito_OSCPOSE - Standalone VRM (.vrm / .glb) Pose Thumbnail Generator
-======================================================================
-File: `minito_pose_thumbnailer.py`
-Placement:
-  Place in the SAME folder as `minito_oscpose_sender.py`.
-  - Can be imported and called directly by `minito_oscpose_sender.py` (and bundled together by PyInstaller).
-  - Can also be launched as a standalone GUI or CLI batch tool (`python minito_pose_thumbnailer.py`).
+Minito_OSCPOSE - VRM (.vrm / .glb) pose thumbnail and stage rendering engine.
+================================================================================
+Extracted from the legacy thumbnailer module into ``minito_oscpose.rendering``.
+The Qt window that used to live here was removed; GUI entry points live in
+``minito_oscpose.ui``.
 
 Key Fixes for Watertight High-Poly VRM Rendering (e.g. Standard VRM):
   1. Zero Triangle Skipping (`tri_stride = 1`): Renders 100% of the VRM mesh's triangles — never skips
@@ -234,13 +232,9 @@ class GPUAccelerator:
 
     def _load_saved_pref(self) -> None:
         try:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            cfg_path = os.path.join(base_dir, "minito_oscpose_config.json")
-            if os.path.isfile(cfg_path):
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-                if isinstance(cfg, dict) and "gpu_acceleration" in cfg:
-                    self.enabled = bool(cfg["gpu_acceleration"])
+            from minito_oscpose.config import ConfigStore
+
+            self.enabled = bool(ConfigStore().load().render.gpu_acceleration)
         except Exception:
             pass
 
@@ -249,17 +243,12 @@ class GPUAccelerator:
             self.enabled = bool(enabled)
         if persist:
             try:
-                base_dir = get_application_base_dir()
-                cfg_path = os.path.join(base_dir, "minito_oscpose_config.json")
-                data = {}
-                if os.path.isfile(cfg_path):
-                    with open(cfg_path, "r", encoding="utf-8") as f:
-                        loaded = json.load(f)
-                    if isinstance(loaded, dict):
-                        data = loaded
-                data["gpu_acceleration"] = bool(self.enabled)
-                with open(cfg_path, "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=True, indent=2)
+                from minito_oscpose.config import ConfigStore
+
+                store = ConfigStore()
+                store.load()
+                store.data.render.gpu_acceleration = bool(self.enabled)
+                store.save()
             except Exception:
                 pass
 
@@ -1156,24 +1145,10 @@ DEFAULT_PROXY_VRM_FILENAME = "Milfy_Standard_Proxy.vrm"
 
 
 def get_application_base_dir() -> str:
-    """
-    Resolves the local directory next to the `.exe` (when packaged by PyInstaller)
-    or `.py` script (when running from source).
-    """
-    env_base = os.environ.get("MINITO_APP_BASE_DIR", "").strip()
-    if env_base:
-        return os.path.abspath(env_base)
+    """Delegate to the package-level portable path resolver."""
+    from minito_oscpose.paths import get_application_base_dir as _resolve
 
-    if getattr(sys, "frozen", False) and getattr(sys, "executable", None):
-        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-        norm_exe = exe_dir.replace("\\", "/")
-        if sys.platform == "darwin" and ".app/Contents/MacOS" in norm_exe:
-            bundle_parent = os.path.abspath(os.path.join(exe_dir, "..", "..", ".."))
-            if os.path.isdir(bundle_parent):
-                return bundle_parent
-        return exe_dir
-
-    return os.path.dirname(os.path.abspath(__file__))
+    return str(_resolve())
 
 
 
@@ -1188,15 +1163,14 @@ class _ThumbnailerI18n:
     def reload(self, lang_code: Optional[str] = None) -> None:
         base_dir = get_application_base_dir()
         if lang_code is None:
-            cfg_path = os.path.join(base_dir, "minito_oscpose_config.json")
-            if os.path.isfile(cfg_path):
-                try:
-                    with open(cfg_path, "r", encoding="utf-8") as f:
-                        cfg = json.load(f)
-                    if isinstance(cfg, dict) and cfg.get("language"):
-                        lang_code = str(cfg["language"]).strip()
-                except Exception:
-                    pass
+            try:
+                from minito_oscpose.config import ConfigStore
+
+                saved = ConfigStore().load().ui.language
+                if saved and saved != "auto":
+                    lang_code = saved
+            except Exception:
+                pass
         if lang_code:
             self.lang_code = lang_code
 
@@ -3277,6 +3251,45 @@ def map_93_channels_to_vrm_node_rotations(
     return world_deltas, (0.0, root_height_m, 0.0)
 
 
+def apply_eye_look_overrides(
+    vrm: VRMModel,
+    overrides: Dict[int, Tuple[float, float, float, float]],
+    eye_yaw_deg: float,
+    eye_pitch_deg: float,
+) -> None:
+    """
+    Adds a shared gaze delta to both Humanoid eye bones.
+
+    Angles follow VRChat's native eye-tracking convention: positive yaw looks
+    right and positive pitch looks down. The rotation is expressed in character
+    world space and conjugated by each eye's bind rotation in the VRM solver.
+    """
+    yaw_deg = max(-35.0, min(35.0, float(eye_yaw_deg)))
+    pitch_deg = max(-30.0, min(30.0, float(eye_pitch_deg)))
+    left_eye = vrm.human_bones.get("leftEye")
+    right_eye = vrm.human_bones.get("rightEye")
+    if (left_eye is None and right_eye is None) or (
+        abs(yaw_deg) < 1e-6 and abs(pitch_deg) < 1e-6
+    ):
+        return
+
+    fz = float(getattr(vrm, "forward_sign_z", -1.0))
+    rh = float(getattr(vrm, "forward_sign_z", -1.0)) * float(
+        getattr(vrm, "left_sign_x", fz)
+    )
+    yaw_rad = math.radians(yaw_deg)
+    pitch_rad = math.radians(pitch_deg)
+    target = (
+        math.sin(yaw_rad) * rh,
+        -math.sin(pitch_rad),
+        math.cos(yaw_rad) * math.cos(pitch_rad) * fz,
+    )
+    gaze_delta = _quat_from_two_unit_vecs((0.0, 0.0, fz), target)
+    for eye_node in (left_eye, right_eye):
+        if eye_node is not None:
+            overrides[int(eye_node)] = gaze_delta
+
+
 # ==============================================================================
 # 6. WATERTIGHT PER-PIXEL Z-BUFFER + HYBRID SIMPLEX / INTEGER-GRID RENDERER
 # ==============================================================================
@@ -3879,6 +3892,10 @@ class RealtimeVRMStageEngine:
         pitch_offset_deg: float = 0.0,
         zoom: float = 1.0,
         mirror_view: bool = False,
+        eye_yaw_deg: float = 0.0,
+        eye_pitch_deg: float = 0.0,
+        pan_x_px: float = 0.0,
+        pan_y_px: float = 0.0,
     ) -> Tuple["Image.Image", float]:
         global GLOBAL_STAGE_LAST_ACTIVE_TS
         t_start = time.perf_counter()
@@ -3914,6 +3931,10 @@ class RealtimeVRMStageEngine:
             yield_sleep=False,
             mirror_view=mirror_view,
             stabilize_stage_camera=True,
+            eye_yaw_deg=eye_yaw_deg,
+            eye_pitch_deg=eye_pitch_deg,
+            pan_x_px=pan_x_px,
+            pan_y_px=pan_y_px,
         )
         if (rw, rh) != (out_w, out_h):
             pil_rgba = pil_rgba.resize((out_w, out_h), Image.Resampling.BILINEAR)
@@ -3929,11 +3950,13 @@ class VRMPoseThumbnailRenderer:
 
     def __init__(self, vrm_path: Optional[str] = None, lazy_load: bool = False):
         self._lock = threading.RLock()
+        self._projection_tls = threading.local()
         self._preferred_vrm_path: Optional[str] = vrm_path
         self.vrm_path: Optional[str] = None
         self.vrm_model: Optional[VRMModel] = None
         self._rt_engine: Optional[RealtimeVRMStageEngine] = None
         self._mask_overlay_cache: Dict[Tuple[int, int, int, bool, int], Tuple["Image.Image", "Image.Image"]] = {}
+        self._gizmo_axis_cache: Dict[Tuple[int, int], Dict[Tuple[int, str], Tuple[float, float, float]]] = {}
         self._stage_world_anchor: Optional[Dict[str, object]] = None
         self._gizmo_drag_locked: bool = False
         self._load_error: Optional[str] = None
@@ -3961,6 +3984,7 @@ class VRMPoseThumbnailRenderer:
             self.vrm_model = None
             self._rt_engine = None
             self._stage_world_anchor = None
+            self._gizmo_axis_cache.clear()
             if self.vrm_path and os.path.isfile(self.vrm_path):
                 try:
                     self.vrm_model = VRMModel(self.vrm_path)
@@ -4109,6 +4133,10 @@ class VRMPoseThumbnailRenderer:
         yield_sleep: Optional[bool] = None,
         mirror_view: bool = False,
         stabilize_stage_camera: bool = False,
+        eye_yaw_deg: float = 0.0,
+        eye_pitch_deg: float = 0.0,
+        pan_x_px: float = 0.0,
+        pan_y_px: float = 0.0,
     ) -> "Image.Image":
         if not HAS_PIL:
             raise RuntimeError("Pillow (PIL) is required to render pose thumbnails.")
@@ -4138,6 +4166,10 @@ class VRMPoseThumbnailRenderer:
                 yield_sleep=do_yield,
                 mirror_view=mirror_view,
                 stabilize_stage_camera=stabilize_stage_camera,
+                eye_yaw_deg=eye_yaw_deg,
+                eye_pitch_deg=eye_pitch_deg,
+                pan_x_px=pan_x_px,
+                pan_y_px=pan_y_px,
             )
         else:
             self._render_fallback_mannequin(draw, ch_values, sw, sh, is_dark)
@@ -4162,8 +4194,13 @@ class VRMPoseThumbnailRenderer:
         yield_sleep: bool = False,
         mirror_view: bool = False,
         stabilize_stage_camera: bool = False,
+        eye_yaw_deg: float = 0.0,
+        eye_pitch_deg: float = 0.0,
+        pan_x_px: float = 0.0,
+        pan_y_px: float = 0.0,
     ) -> "Image.Image":
         overrides, hips_offset = map_93_channels_to_vrm_node_rotations(vrm, ch_values)
+        apply_eye_look_overrides(vrm, overrides, eye_yaw_deg, eye_pitch_deg)
         global_mats = vrm.compute_global_node_matrices(overrides, hips_pos_offset=hips_offset)
 
         fz = vrm.forward_sign_z
@@ -4238,6 +4275,12 @@ class VRMPoseThumbnailRenderer:
                 )
                 fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
 
+            x_dir_sign = -1.0 if mirror_view else 1.0
+            if abs(pan_x_px) > 1e-6 or abs(pan_y_px) > 1e-6:
+                center = np.array(center, dtype=np.float32, copy=True)
+                center[0] -= np.float32(pan_x_px / max(1e-6, fit_scale * x_dir_sign))
+                center[1] += np.float32(pan_y_px / max(1e-6, fit_scale))
+
             if stabilize_stage_camera:
                 try:
                     self._compute_joint_screen_dict_from_mats(
@@ -4253,6 +4296,8 @@ class VRMPoseThumbnailRenderer:
                         ch_values=ch_values,
                         overrides=overrides,
                         stabilize_stage_camera=True,
+                        pan_x_px=pan_x_px,
+                        pan_y_px=pan_y_px,
                     )
                 except Exception:
                     pass
@@ -4503,6 +4548,8 @@ class VRMPoseThumbnailRenderer:
         zoom: float = 1.0,
         mirror_view: bool = False,
         stabilize_stage_camera: bool = True,
+        pan_x_px: float = 0.0,
+        pan_y_px: float = 0.0,
     ) -> Dict[str, Dict[str, object]]:
         """
         Projects all major humanoid joints into normalized `[0.0, 1.0]` screen coordinates
@@ -4562,6 +4609,8 @@ class VRMPoseThumbnailRenderer:
                 ch_values=ch_values,
                 overrides=overrides,
                 stabilize_stage_camera=stabilize_stage_camera,
+                pan_x_px=pan_x_px,
+                pan_y_px=pan_y_px,
             )
         except Exception:
             return self._fallback_projected_joints(mirror_view=mirror_view)
@@ -4580,19 +4629,41 @@ class VRMPoseThumbnailRenderer:
         ch_values: Optional[Dict[int, float]] = None,
         overrides: Optional[Dict[int, Tuple[float, float, float, float]]] = None,
         stabilize_stage_camera: bool = True,
+        pan_x_px: float = 0.0,
+        pan_y_px: float = 0.0,
     ) -> Dict[str, Dict[str, object]]:
         center, span_x, span_y, _ = self._resolve_stage_camera_framing(
             vrm, cam_rot, min_pt, max_pt, stabilize_stage_camera
         )
         fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
         x_dir_sign = -1.0 if mirror_view else 1.0
+        if abs(pan_x_px) > 1e-6 or abs(pan_y_px) > 1e-6:
+            center = np.array(center, dtype=np.float32, copy=True)
+            center[0] -= np.float32(pan_x_px / max(1e-6, fit_scale * x_dir_sign))
+            center[1] += np.float32(pan_y_px / max(1e-6, fit_scale))
 
         exact_axes: Dict[Tuple[int, str], Tuple[float, float, float]] = {}
         if overrides is not None:
             try:
-                exact_axes = self._compute_exact_gizmo_axis_normals(
-                    vrm, ch_values, overrides, global_mats, cam_rot, mirror_view=mirror_view
+                cache_key: Tuple[int, int] = (
+                    id(vrm),
+                    hash(
+                        (
+                            mirror_view,
+                            tuple(round(float(v), 5) for v in cam_rot.reshape(-1)),
+                            tuple(
+                                (int(k), round(float(v), 4))
+                                for k, v in sorted((ch_values or {}).items())
+                            ),
+                        )
+                    ),
                 )
+                exact_axes = self._gizmo_axis_cache.get(cache_key, {})
+                if not exact_axes:
+                    exact_axes = self._compute_exact_gizmo_axis_normals(
+                        vrm, ch_values, overrides, global_mats, cam_rot, mirror_view=mirror_view
+                    )
+                    self._gizmo_axis_cache[cache_key] = exact_axes
             except Exception:
                 exact_axes = {}
 
@@ -4612,8 +4683,8 @@ class VRMPoseThumbnailRenderer:
 
             sx = sw * 0.5 + float(p_cam[0] - center[0]) * fit_scale * x_dir_sign
             sy = sh * 0.5 - float(p_cam[1] - center[1]) * fit_scale
-            nx = max(0.03, min(0.97, sx / float(max(1, sw))))
-            ny = max(0.03, min(0.97, sy / float(max(1, sh))))
+            nx = sx / float(max(1, sw))
+            ny = sy / float(max(1, sh))
 
             def _norm_col(col_idx: int) -> Tuple[float, float, float]:
                 vx = float(r_cam[0, col_idx]) * x_dir_sign
@@ -4641,7 +4712,13 @@ class VRMPoseThumbnailRenderer:
             }
 
         self.last_projected_joints = out
+        self._projection_tls.last_projected_joints = out
         return out
+
+    def get_last_projected_joints_for_current_thread(self) -> Optional[Dict[str, Dict[str, object]]]:
+        """Returns the joint projection produced by this render thread's latest frame."""
+        proj = getattr(self._projection_tls, "last_projected_joints", None)
+        return proj if isinstance(proj, dict) else None
 
     @staticmethod
     def _fallback_projected_joints(mirror_view: bool = False) -> Dict[str, Dict[str, object]]:
@@ -5174,19 +5251,14 @@ class PoseThumbnailService:
         resolved = os.path.abspath(vrm_path)
         self.renderer.reload_vrm_model(resolved)
         self.clear_memory_cache()
-        cfg_path = os.path.join(get_application_base_dir(), "minito_oscpose_config.json")
-        cfg = {}
-        if os.path.isfile(cfg_path):
-            try:
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-            except Exception:
-                cfg = {}
-        cfg["vrm_model_path"] = resolved
         try:
-            with open(cfg_path, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except OSError:
+            from minito_oscpose.config import ConfigStore
+
+            store = ConfigStore()
+            store.load()
+            store.data.render.vrm_path = resolved
+            store.save()
+        except Exception:
             pass
         return resolved
 
@@ -5567,7 +5639,7 @@ def batch_generate_thumbnails_for_directory(
     for dirpath, dirnames, filenames in os.walk(pose_root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for fn in sorted(filenames):
-            if fn.lower().endswith((".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh", ".dae")):
+            if fn.lower().endswith((".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh")):
                 anim_files.append(os.path.join(dirpath, fn))
 
     total = len(anim_files)
@@ -5613,498 +5685,3 @@ def batch_generate_thumbnails_for_directory(
     return generated
 
 
-class MinitoThumbnailerWindow:
-    """
-    Flat PyQt Dialog (Dark/Light + Mint Green & Rose Pink Theme) for managing
-    the `fbx/*.vrm` base model, previewing high-res VRM pose renders,
-    inspecting SQLite database stats, and running `tqdm`-tracked low-priority batch thumbnail generation!
-    """
-
-    def __init__(
-        self,
-        parent=None,
-        pose_root: Optional[str] = None,
-        parse_anim_fn: Optional[Callable[[str], object]] = None,
-        rest_values_by_ch: Optional[Dict[int, float]] = None,
-        on_thumbnails_updated: Optional[Callable[[], None]] = None,
-        is_dark: bool = True,
-        master=None,
-    ):
-        self.is_dark = is_dark
-        self.pose_root = pose_root or os.path.join(get_application_base_dir(), "AvaterPose")
-        self.parse_anim_fn = parse_anim_fn
-        self.rest_values_by_ch = rest_values_by_ch or {}
-        self.on_thumbnails_updated = on_thumbnails_updated
-        self._batch_stop_event = threading.Event()
-        self._batch_running = False
-        self.dialog = None
-
-        if not HAS_QT:
-            return
-
-        effective_parent = parent if parent is not None else master
-        self.dialog = QtWidgets.QDialog(effective_parent)
-        self.dialog.setWindowTitle(_tr("thumb_win.window_title", "Minito_OSCPOSE // VRM 3D Thumbnail Generator & SQLite Database Manager"))
-        self.dialog.resize(920, 560)
-        self.dialog.setMinimumSize(780, 480)
-        self._apply_flat_stylesheet()
-        self._build_qt_ui()
-        self._render_sample_preview()
-        self.dialog.show()
-
-    def _apply_flat_stylesheet(self) -> None:
-        if not HAS_QT or self.dialog is None:
-            return
-        if self.is_dark:
-            # desktop-app-ui-standards-v2 Dark Mode Palette (60-30-10 Rule)
-            bg = "#18181B"
-            panel = "#27272A"
-            card = "#1F1F23"
-            hover = "#323238"
-            border = "#3F3F46"
-            text_pri = "#F4F4F5"
-            text_sec = "#A1A1AA"
-            mint = "#10B981"
-            mint_hover = "#059669"
-            mint_press = "#047857"
-            mint_fg = "#FFFFFF"
-            pink = "#EC4899"
-            pink_hover = "#DB2777"
-            pink_press = "#BE185D"
-        else:
-            # desktop-app-ui-standards-v2 Light Mode Palette (60-30-10 Rule)
-            bg = "#F8FAFC"
-            panel = "#FFFFFF"
-            card = "#F8FAFC"
-            hover = "#F1F5F9"
-            border = "#E2E8F0"
-            text_pri = "#0F172A"
-            text_sec = "#64748B"
-            mint = "#10B981"
-            mint_hover = "#059669"
-            mint_press = "#047857"
-            mint_fg = "#FFFFFF"
-            pink = "#EC4899"
-            pink_hover = "#DB2777"
-            pink_press = "#BE185D"
-
-        self.dialog.setStyleSheet(f"""
-            QDialog {{
-                background-color: {bg};
-                color: {text_pri};
-                font-family: "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC", sans-serif;
-                font-size: 13px;
-            }}
-            QFrame#FlatCard {{
-                background-color: {panel};
-                border: 1px solid {border};
-                border-radius: 8px;
-            }}
-            QFrame#StatusFooter {{
-                background-color: {panel};
-                border: 1px solid {border};
-                border-radius: 6px;
-            }}
-            QLabel {{
-                color: {text_pri};
-                background: transparent;
-                font-size: 13px;
-            }}
-            QLabel#MutedLabel {{
-                color: {text_sec};
-                font-size: 12px;
-            }}
-            QLabel#MintBadge {{
-                color: {mint};
-                font-weight: bold;
-                font-size: 12px;
-            }}
-            QPushButton {{
-                background-color: {card};
-                color: {text_pri};
-                border: 1px solid {border};
-                border-radius: 6px;
-                min-height: 34px;
-                padding: 5px 14px;
-                font-weight: bold;
-                font-size: 13px;
-            }}
-            QPushButton:hover {{
-                background-color: {hover};
-                border: 1px solid {mint};
-            }}
-            QPushButton:pressed {{
-                background-color: {border};
-            }}
-            QPushButton:disabled {{
-                color: {text_sec};
-                border-color: {border};
-            }}
-            QPushButton#BtnMint {{
-                background-color: {mint};
-                color: {mint_fg};
-                border: 1px solid {mint};
-            }}
-            QPushButton#BtnMint:hover {{
-                background-color: {mint_hover};
-                border-color: {mint_hover};
-            }}
-            QPushButton#BtnMint:pressed {{
-                background-color: {mint_press};
-            }}
-            QPushButton#BtnPink {{
-                background-color: {pink};
-                color: #FFFFFF;
-                border: 1px solid {pink};
-            }}
-            QPushButton#BtnPink:hover {{
-                background-color: {pink_hover};
-                border-color: {pink_hover};
-            }}
-            QPushButton#BtnPink:pressed {{
-                background-color: {pink_press};
-            }}
-            QCheckBox {{
-                color: {text_pri};
-                spacing: 8px;
-                min-height: 28px;
-                font-size: 13px;
-                font-weight: bold;
-            }}
-            QCheckBox::indicator {{
-                width: 16px;
-                height: 16px;
-                border: 1px solid {border};
-                border-radius: 4px;
-                background-color: {card};
-            }}
-            QCheckBox::indicator:checked {{
-                background-color: {mint};
-                border-color: {mint};
-            }}
-            QProgressBar {{
-                background-color: {card};
-                border: 1px solid {border};
-                border-radius: 6px;
-                min-height: 18px;
-                text-align: center;
-                color: {text_pri};
-                font-weight: bold;
-                font-size: 11px;
-            }}
-            QProgressBar::chunk {{
-                background-color: {mint};
-                border-radius: 5px;
-            }}
-        """)
-
-    def _build_qt_ui(self) -> None:
-        root_layout = QtWidgets.QVBoxLayout(self.dialog)
-        root_layout.setContentsMargins(16, 16, 16, 16)
-        root_layout.setSpacing(12)
-
-        # Header Card (Surface Elevation)
-        hdr_card = QtWidgets.QFrame()
-        hdr_card.setObjectName("FlatCard")
-        hdr_layout = QtWidgets.QVBoxLayout(hdr_card)
-        hdr_layout.setContentsMargins(16, 12, 16, 12)
-        hdr_layout.setSpacing(6)
-
-        title_lbl = QtWidgets.QLabel(_tr("thumb_win.header_title", "Minito_OSCPOSE // VRM 3D Pose Thumbnailer · GPU Accel & SQLite WAL Database"))
-        title_lbl.setStyleSheet("font-size: 16px; font-weight: bold;")
-        hdr_layout.addWidget(title_lbl)
-
-        self.vrm_status_lbl = QtWidgets.QLabel(_tr("thumb_win.vrm_status_fmt", "📦 Active VRM Model: {summary}", summary="..."))
-        self.vrm_status_lbl.setObjectName("MutedLabel")
-        hdr_layout.addWidget(self.vrm_status_lbl)
-
-        self.gpu_status_lbl = QtWidgets.QLabel(
-            _tr("thumb_win.gpu_status_fmt", "🚀 Render Accelerator: {backend} ({device})", backend=GLOBAL_GPU_ACCEL.backend_name, device=GLOBAL_GPU_ACCEL.device_label)
-        )
-        self.gpu_status_lbl.setObjectName("MintBadge")
-        hdr_layout.addWidget(self.gpu_status_lbl)
-
-        self.db_status_lbl = QtWidgets.QLabel(self._format_db_status())
-        self.db_status_lbl.setObjectName("MintBadge")
-        hdr_layout.addWidget(self.db_status_lbl)
-
-        root_layout.addWidget(hdr_card)
-
-        # Body Horizontal Split (8pt Grid)
-        body_layout = QtWidgets.QHBoxLayout()
-        body_layout.setSpacing(12)
-
-        # Left Settings Card
-        left_card = QtWidgets.QFrame()
-        left_card.setObjectName("FlatCard")
-        left_layout = QtWidgets.QVBoxLayout(left_card)
-        left_layout.setContentsMargins(16, 16, 16, 16)
-        left_layout.setSpacing(12)
-
-        sec1 = QtWidgets.QLabel(_tr("thumb_win.sec1_title", "01 // Base VRM Avatar Setup (Auto-scans fbx/ directory)"))
-        sec1.setStyleSheet("font-weight: bold; font-size: 15px;")
-        left_layout.addWidget(sec1)
-
-        btn_row = QtWidgets.QHBoxLayout()
-        btn_row.setSpacing(8)
-        self.btn_open_fbx = QtWidgets.QPushButton(_tr("thumb_win.btn_open_fbx", "📂 Open fbx/ Folder"))
-        self.btn_open_fbx.clicked.connect(self._open_fbx_folder)
-        self.btn_choose_vrm = QtWidgets.QPushButton(_tr("thumb_win.btn_choose_vrm", "💃 Select .vrm File..."))
-        self.btn_choose_vrm.setObjectName("BtnPink")
-        self.btn_choose_vrm.clicked.connect(self._choose_vrm_file)
-        self.btn_rescan = QtWidgets.QPushButton(_tr("thumb_win.btn_rescan_fbx", "🔄 Rescan fbx/"))
-        self.btn_rescan.clicked.connect(self._rescan_fbx_vrm)
-        btn_row.addWidget(self.btn_open_fbx)
-        btn_row.addWidget(self.btn_choose_vrm)
-        btn_row.addWidget(self.btn_rescan)
-        left_layout.addLayout(btn_row)
-
-        sec2 = QtWidgets.QLabel(_tr("thumb_win.sec2_title", "02 // GPU-Accelerated Batch Thumbnail Generation & SQLite Cache"))
-        sec2.setStyleSheet("font-weight: bold; font-size: 15px;")
-        left_layout.addWidget(sec2)
-
-        self.chk_gpu_accel = QtWidgets.QCheckBox(_tr("thumb_win.chk_gpu_accel", "🚀 Enable GPU Hardware Acceleration (Accelerates Live 3D Stage & Batch Thumbnails)"))
-        self.chk_gpu_accel.setChecked(GLOBAL_GPU_ACCEL.enabled)
-        self.chk_gpu_accel.toggled.connect(self._on_gpu_toggled)
-        left_layout.addWidget(self.chk_gpu_accel)
-
-        self.chk_low_prio = QtWidgets.QCheckBox(_tr("thumb_win.chk_low_prio", "🐢 Low-Priority Batch Mode (Protects 45Hz OSC stream & UI smoothness)"))
-        self.chk_low_prio.setChecked(True)
-        left_layout.addWidget(self.chk_low_prio)
-
-        self.chk_sidecar = QtWidgets.QCheckBox(_tr("thumb_win.chk_sidecar", "Also export <pose>.preview.png (340x256) next to each .anim file"))
-        self.chk_sidecar.setChecked(False)
-        left_layout.addWidget(self.chk_sidecar)
-
-        self.progress_bar = QtWidgets.QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(0)
-        left_layout.addWidget(self.progress_bar)
-
-        self.progress_lbl = QtWidgets.QLabel(_tr("thumb_win.progress_ready", "📊 tqdm Progress Ready: Click Start below to batch-render 3D thumbnails in background."))
-        self.progress_lbl.setWordWrap(True)
-        self.progress_lbl.setObjectName("MutedLabel")
-        left_layout.addWidget(self.progress_lbl)
-
-        left_layout.addStretch(1)
-
-        act_row = QtWidgets.QHBoxLayout()
-        act_row.setSpacing(8)
-        self.btn_start = QtWidgets.QPushButton(_tr("thumb_win.btn_start", "⚡ Batch Generate / Update All Thumbnails"))
-        self.btn_start.setObjectName("BtnMint")
-        self.btn_start.clicked.connect(self._run_batch_generation)
-        self.btn_stop = QtWidgets.QPushButton(_tr("thumb_win.btn_stop", "⏹ Stop"))
-        self.btn_stop.clicked.connect(self._stop_batch_generation)
-        act_row.addWidget(self.btn_start, 1)
-        act_row.addWidget(self.btn_stop, 0)
-        left_layout.addLayout(act_row)
-
-        body_layout.addWidget(left_card, 3)
-
-        # Right Preview Card
-        right_card = QtWidgets.QFrame()
-        right_card.setObjectName("FlatCard")
-        right_card.setFixedWidth(372)
-        right_layout = QtWidgets.QVBoxLayout(right_card)
-        right_layout.setContentsMargins(16, 16, 16, 16)
-        right_layout.setSpacing(8)
-
-        prv_title = QtWidgets.QLabel(_tr("thumb_win.preview_title", "3D VRM Pose Large Preview (340x256)"))
-        prv_title.setStyleSheet("font-weight: bold; font-size: 14px;")
-        right_layout.addWidget(prv_title)
-
-        self.preview_lbl = QtWidgets.QLabel(_tr("stage.loading_text", "⏳ Rendering 3D VRM Stage…"))
-        align_center = (
-            QtCore.Qt.AlignmentFlag.AlignCenter
-            if hasattr(QtCore.Qt, "AlignmentFlag")
-            else QtCore.Qt.AlignCenter
-        )
-        self.preview_lbl.setAlignment(align_center)
-        self.preview_lbl.setFixedSize(340, 256)
-        right_layout.addWidget(self.preview_lbl)
-        right_layout.addStretch(1)
-
-        body_layout.addWidget(right_card, 0)
-        root_layout.addLayout(body_layout, 1)
-
-        # Persistent Status Bar Footer
-        status_bar = QtWidgets.QFrame()
-        status_bar.setObjectName("StatusFooter")
-        status_row = QtWidgets.QHBoxLayout(status_bar)
-        status_row.setContentsMargins(12, 6, 12, 6)
-        status_row.setSpacing(8)
-        self.status_dot_lbl = QtWidgets.QLabel("●")
-        self.status_dot_lbl.setStyleSheet("color: #10B981; font-size: 14px; font-weight: bold;")
-        status_row.addWidget(self.status_dot_lbl, 0)
-        self.status_msg_lbl = QtWidgets.QLabel(_tr("thumb_win.progress_ready", "Ready"))
-        self.status_msg_lbl.setObjectName("MutedLabel")
-        status_row.addWidget(self.status_msg_lbl, 1)
-        root_layout.addWidget(status_bar, 0)
-
-        # Apply PointingHandCursor to interactive controls
-        if hasattr(QtCore.Qt, "CursorShape") or hasattr(QtCore.Qt, "PointingHandCursor"):
-            cur_shape = QtCore.Qt.CursorShape.PointingHandCursor if hasattr(QtCore.Qt, "CursorShape") else QtCore.Qt.PointingHandCursor
-            for w in self.dialog.findChildren((QtWidgets.QPushButton, QtWidgets.QCheckBox)):
-                w.setCursor(cur_shape)
-
-    def _set_dialog_status(self, msg: str, color_hex: str = "#10B981") -> None:
-        if not HAS_QT or self.dialog is None:
-            return
-        stamp = time.strftime("%H:%M:%S")
-        if hasattr(self, "status_dot_lbl"):
-            self.status_dot_lbl.setStyleSheet(f"color: {color_hex}; font-size: 14px; font-weight: bold;")
-        if hasattr(self, "status_msg_lbl"):
-            self.status_msg_lbl.setText(f"[{stamp}] {msg}")
-
-    def _on_gpu_toggled(self, checked: bool) -> None:
-        GLOBAL_GPU_ACCEL.set_enabled(bool(checked), persist=True)
-        msg = _tr("status.gpu_on", "Enabled GPU hardware acceleration") if checked else _tr("status.gpu_off", "Switched to CPU vector rendering")
-        self._set_dialog_status(msg, "#10B981" if checked else "#EC4899")
-
-    def _format_db_status(self) -> str:
-        st = GLOBAL_POSE_DB.get_stats(self.pose_root)
-        return (
-            f"🗄️ SQLite DB ({os.path.basename(str(st['db_path']))}): "
-            f"{st['animations']} poses · {st['pose_thumbnails']} thumbs · "
-            f"{st['cover_thumbnails']} covers ({float(st['size_kb']):.1f} KB)"
-        )
-
-    def _render_sample_preview(self) -> None:
-        if not HAS_QT or not HAS_PIL:
-            return
-        summary = GLOBAL_POSE_THUMB_SERVICE.renderer.get_model_summary()
-        self.vrm_status_lbl.setText(_tr("thumb_win.vrm_status_fmt", "📦 Active VRM Model: {summary}", summary=summary))
-        sample_ch = {
-            1: 0.05, 5: 0.10, 14: -0.18, 15: 0.12,
-            16: 0.55, 19: 1.0, 24: 0.55, 27: 1.0,
-            34: -0.50, 37: 0.85, 43: 0.35, 44: 0.40, 46: -0.45,
-        }
-        img = GLOBAL_POSE_THUMB_SERVICE.renderer.render_pose_pil_image(
-            sample_ch, width=340, height=256, is_dark=self.is_dark, corner_radius=10
-        )
-        pix = pil_to_qpixmap(img)
-        if pix is not None:
-            self.preview_lbl.setPixmap(pix)
-            self.preview_lbl.setText("")
-
-    def _open_fbx_folder(self) -> None:
-        fbx_dir = get_fbx_model_dir(create_if_missing=True)
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(fbx_dir)  # type: ignore[attr-defined]
-            elif sys.platform == "darwin":
-                import subprocess
-                subprocess.Popen(["open", fbx_dir])
-            else:
-                import subprocess
-                subprocess.Popen(["xdg-open", fbx_dir])
-            self._set_dialog_status(fbx_dir, "#10B981")
-        except Exception as exc:
-            self._set_dialog_status(str(exc), "#EF4444")
-
-    def _choose_vrm_file(self) -> None:
-        if not HAS_QT:
-            return
-        fbx_dir = get_fbx_model_dir(create_if_missing=True)
-        picked, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self.dialog,
-            _tr("thumb_win.btn_choose_vrm", "Select VRM Base Model (.vrm / .glb)"),
-            fbx_dir,
-            "VRM / glTF Binary Models (*.vrm *.glb);;All Files (*.*)",
-        )
-        if not picked:
-            return
-        GLOBAL_POSE_THUMB_SERVICE.set_vrm_model_path(picked)
-        self._render_sample_preview()
-        self._set_dialog_status(os.path.basename(picked), "#10B981")
-
-    def _rescan_fbx_vrm(self) -> None:
-        GLOBAL_POSE_THUMB_SERVICE.renderer.reload_vrm_model()
-        GLOBAL_POSE_THUMB_SERVICE.clear_memory_cache()
-        self._render_sample_preview()
-        self._set_dialog_status(GLOBAL_POSE_THUMB_SERVICE.renderer.get_model_summary(), "#10B981")
-
-    def _stop_batch_generation(self) -> None:
-        self._batch_stop_event.set()
-        if HAS_QT:
-            msg = _tr("thumb_win.status_stopped", "⏹ Background thumbnail generation stopped.")
-            self.progress_lbl.setText(msg)
-            self._set_dialog_status(msg, "#EF4444")
-
-    def _run_batch_generation(self) -> None:
-        if self._batch_running:
-            return
-        if self.parse_anim_fn is None:
-            try:
-                import minito_oscpose_sender as sender
-                self.parse_anim_fn = sender.parse_unity_anim_file
-                self.rest_values_by_ch = {m.channel_id: m.rest_value for m in sender.MUSCLE_TABLE}
-            except ImportError:
-                return
-
-        self._batch_running = True
-        self._batch_stop_event.clear()
-        if hasattr(self, "btn_start"):
-            self.btn_start.setEnabled(False)
-        self.progress_bar.setValue(0)
-        msg = _tr("thumb_win.status_running", "⏳ Generating 3D VRM thumbnails in background worker...")
-        self.progress_lbl.setText(msg)
-        self._set_dialog_status(msg, "#EC4899")
-
-        export_sidecar = bool(self.chk_sidecar.isChecked())
-        low_prio = bool(self.chk_low_prio.isChecked())
-
-        def _bg_worker() -> None:
-            try:
-                batch_generate_thumbnails_for_directory(
-                    self.pose_root,
-                    parse_anim_fn=self.parse_anim_fn,
-                    rest_values_by_ch=self.rest_values_by_ch,
-                    export_sidecar_png=export_sidecar,
-                    force_rebuild=True,
-                    low_priority=low_prio,
-                    micro_batch_size=3,
-                    stop_event=self._batch_stop_event,
-                )
-            finally:
-                self._batch_running = False
-                if HAS_QT and self.dialog is not None:
-                    QtCore.QTimer.singleShot(0, self._on_batch_done_ui)
-
-        threading.Thread(target=_bg_worker, daemon=True).start()
-
-    def _on_batch_done_ui(self) -> None:
-        if not HAS_QT or self.dialog is None:
-            return
-        if hasattr(self, "btn_start"):
-            self.btn_start.setEnabled(True)
-        self.progress_bar.setValue(100)
-        self.db_status_lbl.setText(self._format_db_status())
-        msg = _tr("thumb_win.status_done", "✅ All 3D VRM pose thumbnails generated and stored in SQLite database!")
-        self.progress_lbl.setText(msg)
-        self._set_dialog_status(msg, "#10B981")
-        if self.on_thumbnails_updated:
-            self.on_thumbnails_updated()
-
-
-def main() -> None:
-    if not HAS_QT:
-        fbx_dir = get_fbx_model_dir(create_if_missing=True)
-        proxy_path = os.path.join(fbx_dir, DEFAULT_PROXY_VRM_FILENAME)
-        build_milfy_proxy_vrm_file(proxy_path)
-        GLOBAL_POSE_THUMB_SERVICE.renderer.reload_vrm_model()
-        print(f"Headless VRM Thumbnailer ready. Active VRM in fbx/: {GLOBAL_POSE_THUMB_SERVICE.renderer.vrm_path}")
-        print(f"Model summary: {GLOBAL_POSE_THUMB_SERVICE.renderer.get_model_summary()}")
-        return
-
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
-    win = MinitoThumbnailerWindow()
-    if win.dialog is not None:
-        if hasattr(app, "exec"):
-            sys.exit(app.exec())
-        else:
-            sys.exit(app.exec_())
-
-
-if __name__ == "__main__":
-    main()

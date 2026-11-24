@@ -34,8 +34,11 @@ if (-not $SkipDependencyInstall) {
 }
 
 $requiredFiles = @(
-    "minito_oscpose_sender.py",
-    "minito_pose_thumbnailer.py",
+    "start.py",
+    "minito_oscpose\__init__.py",
+    "minito_oscpose\core\stream.py",
+    "minito_oscpose\formats\_legacy.py",
+    "minito_oscpose\rendering\_legacy.py",
     "minito_oscpose_icon.ico",
     "version_info.txt",
     "Minito_OSCPOSE.spec",
@@ -58,10 +61,23 @@ if (-not (Test-Path -LiteralPath $exePath)) {
     throw "Expected executable was not produced: $exePath"
 }
 
+$unityPackageBuilder = Join-Path $ProjectDir "build_unitypackage.ps1"
+& powershell -NoProfile -ExecutionPolicy Bypass -File $unityPackageBuilder
+if ($LASTEXITCODE -ne 0) {
+    throw "Unity package build failed with exit code $LASTEXITCODE"
+}
+$unityPackagePath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Unity_v3.1.1.unitypackage"
+if (-not (Test-Path -LiteralPath $unityPackagePath -PathType Leaf)) {
+    throw "Expected Unity package was not produced: $unityPackagePath"
+}
+
 $file = Get-Item -LiteralPath $exePath
 $hash = Get-FileHash -LiteralPath $exePath -Algorithm SHA256
 $portableDir = Split-Path -Parent $exePath
-$zipPath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Portable_v3.1.1.zip"
+$portableUnityDir = Join-Path $portableDir "Unity"
+New-Item -ItemType Directory -Path $portableUnityDir -Force | Out-Null
+Copy-Item -LiteralPath $unityPackagePath -Destination (Join-Path $portableUnityDir (Split-Path -Leaf $unityPackagePath)) -Force
+$zipPath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Portable_v4.0.0.zip"
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force
 }
@@ -72,5 +88,6 @@ Write-Host ""
 Write-Host "Built: $($file.FullName)"
 Write-Host "Size:  $([math]::Round($file.Length / 1MB, 2)) MB"
 Write-Host "EXE SHA256: $($hash.Hash)"
+Write-Host "UnityPackage: $unityPackagePath"
 Write-Host "ZIP:   $zipPath"
 Write-Host "ZIP SHA256: $($zipHash.Hash)"

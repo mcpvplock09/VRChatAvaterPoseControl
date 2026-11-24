@@ -46,57 +46,6 @@ using nadena.dev.modular_avatar.core;
 
 namespace Minito.OSCPose
 {
-    /// <summary>
-    /// Component attached to a child GameObject of the VRChat Avatar.
-    /// Processed non-destructively by <see cref="MinitoOSCPoseNDMFPlugin"/> during NDMF build.
-    /// </summary>
-    [AddComponentMenu("Minito OSCPOSE/Minito OSC Pose Receiver (MA + NDMF)")]
-    [DisallowMultipleComponent]
-    public class MinitoOSCPoseReceiver : MonoBehaviour, IEditorOnly
-    {
-        [Header("1. 參數同步設定 (Parameter Synchronization)")]
-        [Tooltip("是否在安裝時啟用 VRChat 網路參數同步 (分時多工傳輸 TDM)。\n" +
-                 "• 勾選 (啟用同步): 透過 Index + Value 分時多工同步全身、手指、躺臥旋轉與高度，僅佔用 27 ~ 43 bits 同步空間，其他玩家也能看到動作。\n" +
-                 "• 不勾選 (僅本地): 所有參數設為 Local Only (佔用 0 bits 網路空間)，支援 TDM 與直連高速串流。")]
-        public bool enableParameterSync = true;
-
-        [Tooltip("分時多工 (TDM) 並行匯流排通道數 (1 ~ 4)。\n" +
-                 "• 1 組匯流排 = 27 bits (含高度轉盤同步)\n" +
-                 "• 2 組匯流排 = 43 bits (推薦：兼顧極低記憶體佔用與雙倍更新率)\n" +
-                 "• 4 組匯流排 = 75 bits")]
-        [Range(1, 4)]
-        public int tdmBusCount = 2;
-
-        [Header("2. 骨骼、躺臥旋轉與手指範圍設定")]
-        [Tooltip("包含雙手 20 根手指骨骼肌肉 (共 40 個手指肌肉通道，索引 55..94)。")]
-        public bool includeFingerMuscles = true;
-
-        [Tooltip("選單『高度調整 (Height)』轉盤的最大上下調整幅度 (公尺)。預設 1.5 公尺。")]
-        [Range(0.5f, 3.0f)]
-        public float maxMenuHeightOffset = 1.5f;
-
-        [Header("3. Avatar Pose System & FaceEmo 整合設定")]
-        [Tooltip("自動透過 Modular Avatar Menu Installer 在 Expression Menu 建立『OSC 動作開關』、『暫停串流』、『高度調整轉盤』與『重置高度』。")]
-        public bool installExpressionMenu = true;
-
-        [Tooltip("維持啟用狀態於重進世界時 (Saved Parameter)。建議關閉以免進場時意外鎖住動作。")]
-        public bool saveEnableParameter = false;
-
-        /// <summary>
-        /// Calculates the exact VRChat synced parameter bit usage based on current settings.
-        /// </summary>
-        public int GetEstimatedSyncedBits()
-        {
-            if (!enableParameterSync)
-            {
-                return 0;
-            }
-            // Enable (1 bit Bool) + Freeze (1 bit Bool) + ResetHeight (1 bit Bool) + Height (8 bit Float)
-            // + tdmBusCount * (Index 8-bit Int + Value 8-bit Float)
-            return 11 + (tdmBusCount * 16);
-        }
-    }
-
 #if UNITY_EDITOR
     // ========================================================================
     // HUMANOID MUSCLE & ROOT CHANNEL METADATA (Channels 1..93)
@@ -223,63 +172,6 @@ namespace Minito.OSCPose
             EditorGUILayout.HelpBox(syncSummary, receiver.enableParameterSync ? MessageType.None : MessageType.Warning);
 
             serializedObject.ApplyModifiedProperties();
-        }
-
-        [MenuItem("Tools/Minito_OSCPOSE/安裝 Minito_OSCPOSE 至選取的 Avatar...", priority = 10)]
-        public static void InstallToSelectedAvatar()
-        {
-            GameObject selected = Selection.activeGameObject;
-            VRCAvatarDescriptor avatar = selected != null ? selected.GetComponentInParent<VRCAvatarDescriptor>() : null;
-
-            if (avatar == null)
-            {
-                EditorUtility.DisplayDialog(
-                    "Minito_OSCPOSE 安裝提示",
-                    "請先在 Hierarchy 選取你的 VRChat Avatar (需包含 VRCAvatarDescriptor)！",
-                    "確定");
-                return;
-            }
-
-            int choice = EditorUtility.DisplayDialogComplex(
-                "Minito_OSCPOSE 安裝設定 - 參數同步選擇",
-                "請選擇是否啟用 VRChat 參數網路同步 (Parameter Sync)：\n\n" +
-                "• 【啟用同步 (TDM 分時多工)】：使用 Index + Value 分時多工傳輸，包含全身、手指、躺臥方向與選單高度轉盤共 93 個通道，僅佔用 43 bits (2 組匯流排)，房間內其他玩家皆可看到動作與高度調整。\n\n" +
-                "• 【不啟用同步 (僅本地端)】：所有參數設為 Local Only，佔用 0 bits 同步空間，僅自己視角可見。",
-                "啟用參數同步 (推薦, 43 bits)",
-                "取消安裝",
-                "不啟用同步 (0 bits 本地)");
-
-            if (choice == 1)
-            {
-                return;
-            }
-
-            bool enableSync = (choice == 0);
-
-            MinitoOSCPoseReceiver existing = avatar.GetComponentInChildren<MinitoOSCPoseReceiver>(true);
-            GameObject hostObj;
-            if (existing != null)
-            {
-                hostObj = existing.gameObject;
-                Undo.RecordObject(existing, "Configure Minito_OSCPOSE");
-                existing.enableParameterSync = enableSync;
-                existing.includeFingerMuscles = true;
-                existing.installExpressionMenu = true;
-            }
-            else
-            {
-                hostObj = new GameObject("Minito_OSCPOSE");
-                Undo.RegisterCreatedObjectUndo(hostObj, "Install Minito_OSCPOSE");
-                hostObj.transform.SetParent(avatar.transform, false);
-                var receiver = hostObj.AddComponent<MinitoOSCPoseReceiver>();
-                receiver.enableParameterSync = enableSync;
-                receiver.tdmBusCount = 2;
-                receiver.includeFingerMuscles = true;
-                receiver.installExpressionMenu = true;
-            }
-
-            Selection.activeGameObject = hostObj;
-            EditorGUIUtility.PingObject(hostObj);
         }
 
         [MenuItem("Tools/Minito_OSCPOSE/將 Project 選取的動畫或資料夾匯出至 AvaterPose...", priority = 25)]
@@ -414,6 +306,14 @@ namespace Minito.OSCPose
                     if (receivers == null || receivers.Length == 0)
                     {
                         return;
+                    }
+
+                    if (receivers.Length > 1)
+                    {
+                        throw new InvalidOperationException(
+                            "Minito_OSCPOSE found more than one receiver under this Avatar. " +
+                            "Keep exactly one Minito_OSCPOSE prefab or installation marker."
+                        );
                     }
 
                     BuildReceiverForAvatar(ctx, receivers[0]);

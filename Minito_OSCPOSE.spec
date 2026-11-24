@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 a = Analysis(
-    ['minito_oscpose_sender.py'],
-    pathex=[],
+    ['start.py'],
+    pathex=['.'],
     binaries=[],
     datas=[
         ('lang', 'lang'),
@@ -11,6 +11,8 @@ a = Analysis(
     hiddenimports=[
         'PyQt6.QtOpenGL',
         'PyQt6.QtOpenGLWidgets',
+        'minito_oscpose.formats._legacy',
+        'minito_oscpose.rendering._legacy',
     ],
     hookspath=[],
     hooksconfig={},

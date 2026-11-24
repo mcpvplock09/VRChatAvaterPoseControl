@@ -1,0 +1,19 @@
+{
+  "name": "Unity_JSON_Regression",
+  "duration": 2.0,
+  "sample_rate": 30.0,
+  "curves": {
+    "Spine Front-Back": [
+      {"time": 0.0, "value": -0.10},
+      {"time": 1.0, "value": 0.20, "in_slope": 0.10, "out_slope": 0.10},
+      {"time": 2.0, "value": -0.10}
+    ],
+    "Left Arm Down-Up": [
+      {"time": 0.0, "value": -0.50},
+      {"time": 2.0, "value": 0.30}
+    ],
+    "RootQ.w": [1.0, 0.9],
+    "RootT.y": [0.95, 1.25]
+  }
+}
+
