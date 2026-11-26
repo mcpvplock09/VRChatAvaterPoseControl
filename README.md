@@ -145,7 +145,7 @@ VRChatAvaterPoseControl/
 │   └── AdobeMixamo/
 │       └── Waves/
 │           └── Cheerful Wave.fbx
-└── pmx/
+└── VRM/
     └── 8590256991748008892.vrm
 ```
 
@@ -423,7 +423,7 @@ VRChatAvaterPoseControl/
 ├── unity/VRChatAvaterPoseControlTests/
 ├── tests/                        # 單元、Golden、OSC 與 UI Smoke
 ├── docs/                         # 使用指南與 Release Notes
-├── pmx/                          # 發佈用 AvatarSample_A VRM
+├── VRM/                          # 發佈用 AvatarSample_A VRM
 ├── lang/                         # 繁體中文與英文介面語系
 ├── build_release.ps1
 ├── build_unitypackage.ps1
@@ -475,7 +475,7 @@ VRChatAvaterPoseControl/
 
 ## 第三方模型與授權
 
-Release 使用的 `pmx/8590256991748008892.vrm` 是 VRoid Hub 的
+Release 使用的 `VRM/8590256991748008892.vrm` 是 VRoid Hub 的
 [AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)。
 
 - 不是 CC0，著作權未放棄。
@@ -537,7 +537,7 @@ AI 協作程式碼仍可能出現：
 
 ### v4.2.3 - 2026-11-27
 
-- 將 VRM 模型目錄由 `fbx/` 改為 `pmx/`；`.fbx` 仍保留為 Mixamo 動畫格式。
+- 將 VRM 模型目錄由 `fbx/` 改為 `VRM/`；`.fbx` 仍保留為 Mixamo 動畫格式。
 - 新增目錄回歸測試，確認程式不再從舊 `fbx/` 模型目錄載入 VRM。
 - 專案採用 `GPL-3.0-only`，加入完整 GPLv3 `LICENSE`。
 - Windows 可攜包會附上 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與三語 README。
@@ -600,5 +600,5 @@ PyQt6 使用 GPLv3 開源授權；本專案沒有購買商業授權，因此不�
 專有授權。其他第三方套件保留各自授權，詳見
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-`pmx/8590256991748008892.vrm` 仍依 VRoid Hub 的模型條件提供，**不適用本專案的
+`VRM/8590256991748008892.vrm` 仍依 VRoid Hub 的模型條件提供，**不適用本專案的
 GPLv3 授權**，也不是 CC0。

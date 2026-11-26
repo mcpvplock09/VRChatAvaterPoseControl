@@ -1138,7 +1138,7 @@ def pil_to_qpixmap(pil_img: "Image.Image") -> Optional["QtGui.QPixmap"]:
 
 
 # ==============================================================================
-# 1. PYINSTALLER-AWARE PATHS & `pmx/` VRM MODEL DISCOVERY
+# 1. PYINSTALLER-AWARE PATHS & `VRM/` MODEL DISCOVERY
 # ==============================================================================
 
 DEFAULT_PROXY_VRM_FILENAME = "Milfy_Standard_Proxy.vrm"
@@ -1213,28 +1213,28 @@ def _tr(key: str, default_en: str, **kwargs: object) -> str:
     return GLOBAL_THUMB_I18N.tr(key, default_en, **kwargs)
 
 
-def get_pmx_model_dir(base_dir: Optional[str] = None, create_if_missing: bool = True) -> str:
+def get_vrm_model_dir(base_dir: Optional[str] = None, create_if_missing: bool = True) -> str:
     """
-    Returns `<local_dir>/pmx` where the user places their `.vrm` base model (e.g., avatar.vrm).
-    Also checks PyInstaller `_MEIPASS/pmx` if bundled with `--add-data`.
+    Returns `<local_dir>/VRM` where the user places their `.vrm` base model (e.g., avatar.vrm).
+    Also checks PyInstaller `_MEIPASS/VRM` if bundled with `--add-data`.
     """
     root = os.path.abspath(base_dir) if base_dir else get_application_base_dir()
-    local_pmx = os.path.join(root, "pmx")
-    if os.path.isdir(local_pmx):
-        return local_pmx
+    local_vrm = os.path.join(root, "VRM")
+    if os.path.isdir(local_vrm):
+        return local_vrm
 
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        bundled_pmx = os.path.join(meipass, "pmx")
-        if os.path.isdir(bundled_pmx) and not create_if_missing:
-            return bundled_pmx
+        bundled_vrm = os.path.join(meipass, "VRM")
+        if os.path.isdir(bundled_vrm) and not create_if_missing:
+            return bundled_vrm
 
     if create_if_missing:
         try:
-            os.makedirs(local_pmx, exist_ok=True)
+            os.makedirs(local_vrm, exist_ok=True)
         except OSError:
             pass
-    return local_pmx
+    return local_vrm
 
 
 def discover_vrm_model_path(
@@ -1243,14 +1243,14 @@ def discover_vrm_model_path(
     auto_create_proxy: bool = True,
 ) -> Optional[str]:
     """
-    Finds the best `.vrm` (or `.glb`) model inside `<base_dir>/pmx/`:
+    Finds the best `.vrm` (or `.glb`) model inside `<base_dir>/VRM/`:
       1. `preferred_path` if explicitly provided and exists.
       2. Saved `"vrm_model_path"` in `apc_config.json` (or legacy
          `minito_oscpose_config.json`) if valid.
-      3. Any user `.vrm` / `.glb` file in `pmx/`, always preferring user-supplied
+      3. Any user `.vrm` / `.glb` file in `VRM/`, always preferring user-supplied
          models over the generated fallback proxy.
-      4. If no `.vrm` file exists in `pmx/` yet and `auto_create_proxy=True`,
-         generates `pmx/Milfy_Standard_Proxy.vrm`.
+      4. If no `.vrm` file exists in `VRM/` yet and `auto_create_proxy=True`,
+         generates `VRM/Milfy_Standard_Proxy.vrm`.
     """
     if preferred_path and os.path.isfile(preferred_path):
         return os.path.abspath(preferred_path)
@@ -1275,17 +1275,17 @@ def discover_vrm_model_path(
     if saved_vrm and os.path.isfile(saved_vrm) and os.path.basename(saved_vrm) != DEFAULT_PROXY_VRM_FILENAME:
         return os.path.abspath(saved_vrm)
 
-    target_pmx_dir = (
-        get_pmx_model_dir(create_if_missing=auto_create_proxy)
+    target_vrm_dir = (
+        get_vrm_model_dir(create_if_missing=auto_create_proxy)
         if not model_dir
         else os.path.abspath(model_dir)
     )
-    search_dirs = [target_pmx_dir]
+    search_dirs = [target_vrm_dir]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        mp_pmx = os.path.join(meipass, "pmx")
-        if os.path.isdir(mp_pmx) and mp_pmx not in search_dirs:
-            search_dirs.append(mp_pmx)
+        mp_vrm = os.path.join(meipass, "VRM")
+        if os.path.isdir(mp_vrm) and mp_vrm not in search_dirs:
+            search_dirs.append(mp_vrm)
 
     user_candidates: List[str] = []
     proxy_candidates: List[str] = []
@@ -1322,8 +1322,8 @@ def discover_vrm_model_path(
         return p_cand
 
     if auto_create_proxy:
-        os.makedirs(target_pmx_dir, exist_ok=True)
-        proxy_path = os.path.join(target_pmx_dir, DEFAULT_PROXY_VRM_FILENAME)
+        os.makedirs(target_vrm_dir, exist_ok=True)
+        proxy_path = os.path.join(target_vrm_dir, DEFAULT_PROXY_VRM_FILENAME)
         try:
             build_milfy_proxy_vrm_file(proxy_path)
             if os.path.isfile(proxy_path):
@@ -1526,13 +1526,13 @@ def trs_to_mat4(
 
 
 # ==============================================================================
-# 3. BUILT-IN MILFY-PROPORTIONED VRM 0.x GENERATOR (`pmx/Milfy_Standard_Proxy.vrm`)
-#    Generates a smooth, continuous, multi-joint skinned anime mesh when `pmx/` is empty!
+# 3. BUILT-IN MILFY-PROPORTIONED VRM 0.x GENERATOR (`VRM/Milfy_Standard_Proxy.vrm`)
+#    Generates a smooth, continuous, multi-joint skinned anime mesh when `VRM/` is empty!
 # ==============================================================================
 
 def build_milfy_proxy_vrm_file(output_path: str) -> str:
     """
-    Generates a standards-compliant binary `.vrm` (VRM 0.x / GLB 2.0) model inside `pmx/`
+    Generates a standards-compliant binary `.vrm` (VRM 0.x / GLB 2.0) model inside `VRM/`
     modeled after stylized anime proportions (~1.38m height, 52 Humanoid bones,
     smoothly multi-joint-weighted continuous tubular limbs, anime head/eyes/hair, and MToon colors).
     """

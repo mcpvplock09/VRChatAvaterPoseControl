@@ -119,7 +119,7 @@ VRChatAvaterPoseControl/
 │   ├── UnityAnim/
 │   ├── MMDAnim/
 │   └── AdobeMixamo/
-└── pmx/
+└── VRM/
     └── 8590256991748008892.vrm
 ```
 
@@ -325,7 +325,7 @@ VRChatAvaterPoseControl/
 ├── unity/VRChatAvaterPoseControl/ # NDMF + Modular Avatar Receiver
 ├── tests/
 ├── docs/
-├── pmx/                          # 公開用サンプル VRM
+├── VRM/                          # 公開用サンプル VRM
 ├── lang/
 ├── build_release.ps1
 ├── build_unitypackage.ps1
@@ -360,7 +360,7 @@ VRChatAvaterPoseControl/
 
 ## サードパーティモデル
 
-Release の `pmx/8590256991748008892.vrm` は VRoid Hub の
+Release の `VRM/8590256991748008892.vrm` は VRoid Hub の
 [AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)
 です。
 
@@ -402,7 +402,7 @@ VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実�
 
 ### v4.2.3 - 2026-11-27
 
-- VRM モデルフォルダーを `fbx/` から `pmx/` へ変更しました。`.fbx` は
+- VRM モデルフォルダーを `fbx/` から `VRM/` へ変更しました。`.fbx` は
   Adobe Mixamo のアニメーション形式として引き続き対応します。
 - 旧 `fbx/` モデルフォルダーを読み込まないことを確認する回帰テストを追加。
 - プロジェクトを `GPL-3.0-only` とし、完全な GPLv3 `LICENSE` を追加。
@@ -448,5 +448,5 @@ PyQt6 は GPLv3 のオープンソース条件で使用しており、PyQt の�
 いません。その他の依存関係は各自のライセンスに従います。詳細は
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
 
-VRoid サンプル `pmx/8590256991748008892.vrm` は VRoid Hub の利用条件に従い、
+VRoid サンプル `VRM/8590256991748008892.vrm` は VRoid Hub の利用条件に従い、
 **本プロジェクトの GPLv3 ライセンスの対象外**です。CC0 でもありません。

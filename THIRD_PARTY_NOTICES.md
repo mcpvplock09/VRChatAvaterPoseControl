@@ -23,7 +23,7 @@ https://github.com/mcpvplock09/VRChatAvaterPoseControl
 
 ## VRoid sample avatar: AvatarSample_A
 
-- Project filename: `pmx/8590256991748008892.vrm`
+- Project filename: `VRM/8590256991748008892.vrm`
 - Source model: AvatarSample_A from VRoid Hub
 - Source page:
   https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604

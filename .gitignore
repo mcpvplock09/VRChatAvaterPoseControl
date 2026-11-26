@@ -35,4 +35,5 @@ unity_test_assets/
 # allowlisted for the release package.
 fbx/
 pmx/*
-!pmx/8590256991748008892.vrm
+VRM/*
+!VRM/8590256991748008892.vrm

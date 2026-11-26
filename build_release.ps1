@@ -47,7 +47,7 @@ $requiredFiles = @(
     "LICENSE",
     "version_info.txt",
     "VRChatAvaterPoseControl.spec",
-    "pmx\8590256991748008892.vrm",
+    "VRM\8590256991748008892.vrm",
     "THIRD_PARTY_NOTICES.md"
 )
 

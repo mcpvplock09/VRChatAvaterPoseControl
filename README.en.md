@@ -127,7 +127,7 @@ VRChatAvaterPoseControl/
 │   └── AdobeMixamo/
 │       └── Waves/
 │           └── Cheerful Wave.fbx
-└── pmx/
+└── VRM/
     └── 8590256991748008892.vrm
 ```
 
@@ -350,7 +350,7 @@ VRChatAvaterPoseControl/
 ├── unity/VRChatAvaterPoseControlTests/
 ├── tests/                        # unit, golden, OSC, gaze, and UI smoke tests
 ├── docs/                         # guide and release notes
-├── pmx/                          # released sample VRM
+├── VRM/                          # released sample VRM
 ├── lang/                         # en_US and zh_TW UI catalogues
 ├── build_release.ps1
 ├── build_unitypackage.ps1
@@ -390,7 +390,7 @@ not the same as a Force Text `.anim`.
 
 The release includes
 [AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)
-as `pmx/8590256991748008892.vrm`.
+as `VRM/8590256991748008892.vrm`.
 
 - It is not CC0; copyright is not waived.
 - Current conditions allow personal/corporate use, redistribution, and alteration.
@@ -433,7 +433,7 @@ specific Avatar and world stack.
 
 ### v4.2.3 - 2026-11-27
 
-- Moved VRM models from `fbx/` to `pmx/`; `.fbx` remains an Adobe Mixamo
+- Moved VRM models from `fbx/` to `VRM/`; `.fbx` remains an Adobe Mixamo
   animation format.
 - Added regression coverage to ensure the model loader does not use the legacy
   `fbx/` directory.
@@ -489,5 +489,5 @@ PyQt6 is used under its GPLv3 open-source option; no PyQt commercial license is
 held by this project. Third-party components retain their own licenses; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The VRoid sample `pmx/8590256991748008892.vrm` remains governed by its VRoid Hub
+The VRoid sample `VRM/8590256991748008892.vrm` remains governed by its VRoid Hub
 conditions. It is **not covered by this project's GPLv3 license** and is not CC0.

@@ -21,7 +21,7 @@ from apc.rendering import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-BUNDLED_SAMPLE_VRM = ROOT / "pmx" / "8590256991748008892.vrm"
+BUNDLED_SAMPLE_VRM = ROOT / "VRM" / "8590256991748008892.vrm"
 
 
 class MirrorMappingTests(unittest.TestCase):
