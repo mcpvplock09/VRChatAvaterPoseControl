@@ -5,20 +5,32 @@ from pathlib import Path
 
 import pytest
 
-from minito_oscpose.config import AppSettings, ConfigStore
-from minito_oscpose.i18n import Translator
+from apc.config import AppSettings, ConfigStore
+from apc.i18n import Translator
 
 
 def test_config_roundtrip_and_atomic_write(tmp_path):
     store = ConfigStore(tmp_path / "settings.json")
     store.load()
     store.data.osc.port = 9001
+    store.data.osc.output_port = 9011
+    store.data.gaze.yaw_deg = 12.5
+    store.data.gaze.preview_yaw_limit_deg = 12.0
+    store.data.gaze.preview_pitch_limit_deg = 9.0
+    store.data.gaze.force_override = True
+    store.data.gaze.lume_optic = True
     store.data.stage.quality_cap = "ultra_crisp"
     store.data.stage.tuning_sensitivity = 0.75
     store.save()
 
     reloaded = ConfigStore(tmp_path / "settings.json").load()
     assert reloaded.osc.port == 9001
+    assert reloaded.osc.output_port == 9011
+    assert reloaded.gaze.yaw_deg == pytest.approx(12.5)
+    assert reloaded.gaze.preview_yaw_limit_deg == pytest.approx(12.0)
+    assert reloaded.gaze.preview_pitch_limit_deg == pytest.approx(9.0)
+    assert reloaded.gaze.force_override is True
+    assert reloaded.gaze.lume_optic is True
     assert reloaded.stage.quality_cap == "ultra_crisp"
     assert reloaded.stage.tuning_sensitivity == pytest.approx(0.75)
 
@@ -26,8 +38,32 @@ def test_config_roundtrip_and_atomic_write(tmp_path):
 def test_config_starts_fresh_and_ignores_legacy(tmp_path):
     store = ConfigStore(tmp_path / "settings.json")
     store.load()
-    assert store.data.schema_version == 1
+    assert store.data.schema_version == 2
     assert store.data.stage.resolution == "auto"
+    assert store.data.gaze.heartbeat_hz == 30
+    assert store.data.osc.output_port == 9001
+
+
+def test_config_imports_explicit_legacy_settings(tmp_path):
+    legacy = tmp_path / "minito_oscpose_config.json"
+    legacy.write_text(
+        json.dumps(
+            {
+                "osc": {"port": 9123, "output_port": 9124},
+                "gaze": {"heartbeat_hz": 45},
+                "vrm_model_path": "C:/avatars/model.vrm",
+            }
+        ),
+        encoding="utf-8",
+    )
+    target = tmp_path / "new" / "settings.json"
+    store = ConfigStore(target, legacy_paths=[legacy])
+    loaded = store.load()
+    assert loaded.osc.port == 9123
+    assert loaded.osc.output_port == 9124
+    assert loaded.gaze.heartbeat_hz == 45
+    assert loaded.render.vrm_path == "C:/avatars/model.vrm"
+    assert target.is_file()
 
 
 def test_translator_falls_back_to_english():

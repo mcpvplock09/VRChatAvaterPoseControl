@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from minito_oscpose.formats import parse_animation
+from apc.formats import parse_animation
 
 from tests.canonical import canonical_json
 

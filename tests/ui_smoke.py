@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("APC_DISABLE_POSE_THUMB_GENERATION", "1")
 
 try:
     from PyQt6.QtTest import QTest
@@ -26,7 +27,7 @@ except ImportError:  # pragma: no cover - skipped on headless-only environments
 class StageFirstUiSmoke(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory()
+        cls._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.app = QApplication.instance() or QApplication([])
 
     @classmethod
@@ -34,12 +35,14 @@ class StageFirstUiSmoke(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_window_builds_loads_static_pose_and_unity_handles(self):
-        from minito_oscpose.config import ConfigStore
-        from minito_oscpose.ui.controller import MainController
-        from minito_oscpose.ui.main_window import MainWindow
-        from minito_oscpose.ui.joints import MAJOR_JOINT_SPEC_BY_KEY
+        from apc.config import ConfigStore
+        from apc.ui.controller import MainController
+        from apc.ui.main_window import MainWindow
+        from apc.ui.joints import MAJOR_JOINT_SPEC_BY_KEY
 
         store = ConfigStore(Path(self._tmp.name) / "settings.json")
+        store.load()
+        store.save()
         controller = MainController(store)
         window = MainWindow(controller)
         window.show()
@@ -47,6 +50,41 @@ class StageFirstUiSmoke(unittest.TestCase):
         self.assertTrue(hasattr(window, "stream_bar"))
         self.assertTrue(hasattr(window, "stage_toolbar"))
         self.assertTrue(hasattr(window, "playback_bar"))
+        self.assertFalse(window.workbench_drawer.isVisible())
+        self.assertFalse(hasattr(window, "tweak_summary_label"))
+        window._toggle_workbench()
+        self.app.processEvents()
+        self.assertTrue(window.workbench_drawer.isVisible())
+        self.assertIn("▼", window.workbench_toggle_button.text())
+        window._close_workbench()
+        self.assertFalse(window.workbench_drawer.isVisible())
+        self.assertTrue(hasattr(window, "gaze_studio_button"))
+        window._open_gaze_studio()
+        QTest.qWait(100)
+        self.assertIsNotNone(window._gaze_studio_ref)
+        self.assertTrue(hasattr(window._gaze_studio_ref, "lock_button"))
+        self.assertTrue(hasattr(window._gaze_studio_ref, "force_check"))
+        self.assertTrue(hasattr(window._gaze_studio_ref, "lume_check"))
+        self.assertTrue(hasattr(window._gaze_studio_ref, "preview"))
+        self.assertTrue(window._gaze_studio_ref.preview_timer.isActive())
+        self.assertTrue(window._gaze_studio_ref.detection_timer.isActive())
+        self.assertAlmostEqual(
+            window._gaze_studio_ref.preview_yaw_limit_slider.value(),
+            100,
+        )
+        self.assertAlmostEqual(
+            window._gaze_studio_ref.preview_pitch_limit_slider.value(),
+            100,
+        )
+        from apc.core.gaze import MAX_EYE_PITCH_DEG, MAX_EYE_YAW_DEG
+        from apc.ui.windows.gaze_studio import pointer_to_gaze_angles
+
+        self.assertEqual(
+            pointer_to_gaze_angles(1.0, 1.0),
+            (MAX_EYE_YAW_DEG, MAX_EYE_PITCH_DEG),
+        )
+        window._gaze_studio_ref.close()
+        QTest.qWait(50)
         category_model = window.library_pane.category_panel.view.model()
         self.assertGreater(category_model.rowCount(), 0)
         self.assertIsNotNone(window.library_pane.category_panel.delegate.palette)
@@ -126,6 +164,8 @@ class StageFirstUiSmoke(unittest.TestCase):
 
         controller.set_language("zh_TW")
         self.app.processEvents()
+        self.assertEqual(window.brand_label.text(), "VRChatAvaterPoseControl")
+        self.assertEqual(window.gaze_studio_button.text(), "視線控制")
         self.assertEqual(window.library_pane.title_label.text(), "姿勢資料庫")
         self.assertEqual(window.dock.tabText(0), "姿勢微調")
 
@@ -208,7 +248,7 @@ class StageFirstUiSmoke(unittest.TestCase):
             )
         )
         QTest.qWait(900)
-        self.assertEqual(studio.windowTitle(), "Minito_OSCPOSE // 姿勢工作台")
+        self.assertEqual(studio.windowTitle(), "APC · 姿勢工作台")
         self.assertEqual(studio.tabs.tabText(0), "頭部 / 手腕")
         self.assertEqual(studio._action_buttons["reset_joint"].text(), "重設關節")
         self.assertGreaterEqual(len(studio.gizmo.projected), 19)
@@ -230,7 +270,7 @@ class StageFirstUiSmoke(unittest.TestCase):
 
         controller.set_language("en_US")
         QTest.qWait(50)
-        self.assertEqual(studio.windowTitle(), "Minito_OSCPOSE // Pose Studio")
+        self.assertEqual(studio.windowTitle(), "APC · Pose Studio")
         self.assertEqual(studio.tabs.tabText(0), "Head / Wrists")
         self.assertEqual(studio._action_buttons["reset_joint"].text(), "Reset Joint")
         controller.set_language("zh_TW")
@@ -238,15 +278,6 @@ class StageFirstUiSmoke(unittest.TestCase):
 
         studio.close()
         QTest.qWait(50)
-        window._open_face_studio()
-        self.assertIsNotNone(window._face_studio_ref)
-        self.assertTrue(window._face_studio_ref.isVisible())
-        self.assertEqual(
-            window._face_studio_ref.windowTitle(),
-            "Minito_OSCPOSE // 臉部工作台",
-        )
-        self.assertEqual(window._face_studio_ref.coming_label.text(), "即將推出")
-
         window.resize(1200, 900)
         QTest.qWait(100)
         self.assertFalse(window.library_pane._wide)
@@ -274,7 +305,7 @@ class StageFirstUiSmoke(unittest.TestCase):
     def test_stage_geometry_maps_letterboxed_image(self):
         from PyQt6.QtCore import QRectF, QSize
         from PyQt6.QtWidgets import QWidget
-        from minito_oscpose.ui.stage import StageGeometry, StageViewport
+        from apc.ui.stage import StageGeometry, StageViewport
 
         widget = QWidget()
         widget.resize(400, 200)
@@ -287,12 +318,102 @@ class StageFirstUiSmoke(unittest.TestCase):
         back_depth = StageViewport.depth_from_camera_z(-1.0, 0.0, 2.0)
         self.assertLess(front_depth, back_depth)
 
+    def test_numeric_pose_cards_reflect_selection_state(self):
+        from apc.i18n import Translator
+        from apc.library.models import PoseFileEntry
+        from apc.ui.library_pane import PoseLibraryPane
+
+        pane = PoseLibraryPane(Translator(language="zh_TW"))
+        first = PoseFileEntry("1", "/tmp/category/1.anim", "Category")
+        second = PoseFileEntry("1", "/tmp/other/1.anim", "Other")
+        self.assertEqual(pane._pose_card_title(first), "未選擇")
+        pane._current_pose_path = first.filepath
+        self.assertEqual(pane._pose_card_title(first), "已選擇：1")
+        self.assertEqual(pane._pose_card_title(second), "未選擇")
+        pose = PoseFileEntry("Standing", "/tmp/category/Standing.anim", "Category")
+        self.assertEqual(pane._pose_card_title(pose), "Standing")
+        pane.deleteLater()
+
+    def test_pose_load_auto_sends_when_stream_is_enabled(self):
+        from apc.config import ConfigStore
+        from apc.core.osc import ApcOSCClient
+        from apc.ui.controller import MainController
+
+        class RecordingTransport:
+            def __init__(self):
+                self.packets = []
+                self.sock = None
+
+            def send_packet(self, packet, target=None):
+                self.packets.append(packet)
+
+        transport = RecordingTransport()
+        controller = MainController(
+            ConfigStore(Path(self._tmp.name) / "osc-settings.json"),
+            osc_client=ApcOSCClient(transport=transport),
+        )
+        try:
+            controller.set_stream_enabled(True)
+            transport.packets.clear()
+            controller.load_pose(
+                str(
+                    Path(__file__).resolve().parent
+                    / "fixtures"
+                    / "inputs"
+                    / "unity_cute_peace.anim"
+                ),
+                autoplay=False,
+            )
+            QTest.qWait(100)
+            self.assertTrue(transport.packets)
+        finally:
+            controller.shutdown()
+
+    def test_library_thumbnail_task_generates_missing_preview(self):
+        import shutil
+
+        from PyQt6.QtWidgets import QApplication
+        from apc.ui.library_pane import (
+            _ThumbnailBridge,
+            _ThumbnailTask,
+        )
+
+        library = Path(self._tmp.name) / "thumbnail-library"
+        category = library / "UnityAnim" / "Generated"
+        category.mkdir(parents=True)
+        pose_path = category / "Generated.anim"
+        shutil.copyfile(
+            Path(__file__).resolve().parent / "fixtures" / "inputs" / "unity_cute_peace.anim",
+            pose_path,
+        )
+        previous = os.environ.pop("APC_DISABLE_POSE_THUMB_GENERATION", None)
+        results = []
+        try:
+            bridge = _ThumbnailBridge()
+            bridge.loaded.connect(
+                lambda _generation, path, is_dark, payload: results.append(
+                    (path, is_dark, payload)
+                )
+            )
+            _ThumbnailTask(
+                bridge,
+                0,
+                str(pose_path),
+                True,
+                str(library),
+            ).run()
+            self.assertTrue(results)
+            self.assertIsNotNone(results[0][2])
+        finally:
+            if previous is not None:
+                os.environ["APC_DISABLE_POSE_THUMB_GENERATION"] = previous
+
     def test_library_renders_real_cover_image(self):
         import shutil
 
-        from minito_oscpose.config import ConfigStore
-        from minito_oscpose.ui.controller import MainController
-        from minito_oscpose.ui.main_window import MainWindow
+        from apc.config import ConfigStore
+        from apc.ui.controller import MainController
+        from apc.ui.main_window import MainWindow
 
         library = Path(self._tmp.name) / "covered-library" / "AvaterPose"
         category = library / "UnityAnim" / "Covered"

@@ -1,0 +1,22 @@
+{
+  "name": "APC.Editor",
+  "rootNamespace": "APC",
+  "references": [
+    "APC.Runtime",
+    "VRC.SDKBase",
+    "VRC.SDK3A",
+    "nadena.dev.ndmf",
+    "nadena.dev.modular-avatar.core"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

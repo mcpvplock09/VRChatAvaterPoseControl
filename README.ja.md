@@ -1,0 +1,427 @@
+<p align="center">
+  <img src="apc_logo.png" width="180" alt="VRChatAvaterPoseControl logo">
+</p>
+
+<h1 align="center">VRChatAvaterPoseControl</h1>
+
+<p align="center">
+  Unity、MMD、Mixamo のモーションを VRChat Humanoid の 93 チャンネル姿勢へ変換し、<br>
+  プレビュー、調整、視線制御、OSC 配信を 1 つの画面で行います。
+</p>
+
+<p align="center">
+  <a href="README.md">繁體中文</a> |
+  <a href="README.en.md">English</a> |
+  <strong>日本語</strong>
+</p>
+
+> 本プロジェクトは Gemini と DeepSeek の支援を利用して開発されています。
+> 公開機能は人間による確認とテストを行っています。詳細は
+> [AI Assistance](#ai-assistance) を参照してください。
+
+## プロジェクト概要
+
+**VRChatAvaterPoseControl**（略称 **APC**）は、モーション形式の変換、VRM 上での
+確認、姿勢調整、VRChat への OSC 配信をまとめる Windows デスクトップアプリです。
+
+対応入力：
+
+- Unity `.anim` / `.json`
+- MikuMikuDance `.vmd` / `.vpd`
+- Mixamo `.fbx` / `.bvh`
+
+読み込んだデータは、89 個の Unity Humanoid 筋肉チャンネルと Root の Pitch、
+Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
+
+任意の Unity Receiver を導入すると、NDMF と Modular Avatar が Avatar Build 時に
+パラメーター、FX/Action アニメーター、ゲーム内メニューを生成します。
+
+## 主な機能
+
+| 機能 | 内容 |
+| --- | --- |
+| モーション入力 | Unity、MMD、Mixamo の計 6 形式 |
+| 姿勢制御 | 89 Humanoid 筋肉＋4 Root、指 40 チャンネルを含む |
+| OSC | `APC/...` の直接パラメーターと TDM 同期バス |
+| 3D ステージ | VRM/GLB、GPU 加速、自動画質、ソフトウェア描画フォールバック |
+| ポーズライブラリ | Unity/MMD/Mixamo タブ、検索、並べ替え、カバー、サムネイル |
+| 調整機能 | 17 関節 Gizmo、93 チャンネル、左右ミラー、`.anim` 出力 |
+| 視線制御 | VRChat 標準 `/tracking/eye` の持続ロック、FaceEmo 用安全オーバーライド |
+| Lume Optic | **開発者専用・実験的**なブレンドシェイプ互換機能 |
+| 言語 | アプリ UI は繁体字中国語と英語。README は中国語・英語・日本語 |
+
+## 必要環境
+
+### ポータブル版
+
+- Windows 10 / Windows 11 64-bit
+- VRChat へ配信する場合は VRChat と Avatar 3.0 プロジェクト
+- Unity 2022.3
+- VRChat Avatars SDK 3.5.0 以上
+- NDMF 1.14.1 以上、2.0 未満
+- Modular Avatar 1.17.1 以上、2.0 未満
+
+ポータブル版には Python が含まれます。
+
+### ソースから実行
+
+- Python 3.10 以上
+- PyQt6 が動作する 64-bit デスクトップ環境
+- `requirements.txt` の依存パッケージ
+
+## 初回セットアップ
+
+### 1. Release をダウンロード
+
+[GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
+から次を取得します。
+
+- `VRChatAvaterPoseControl_Portable_v4.2.2.zip`
+- `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
+
+デスクトップ版 4.2.2 と Unity Receiver 3.1.1 を組み合わせます。
+
+### 2. 検証と展開
+
+1. `SHA256SUMS.txt` でダウンロードファイルを確認します。
+2. 書き込み可能なフォルダーへ ZIP を展開します。
+3. フォルダー全体を保持し、EXE だけを移動しません。
+
+```powershell
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.2.zip -Algorithm SHA256
+```
+
+EXE には Authenticode 署名がありません。SmartScreen が表示された場合、
+配布元と SHA-256 を確認してください。
+
+### 3. アプリを起動
+
+```text
+VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
+```
+
+初回起動時に `AvaterPose` と `settings.json` が作成されます。書き込みできない
+場合は `%APPDATA%\VRChatAvaterPoseControl` が使用されます。
+
+`AvaterPose` の綴りは旧版から引き継いだ仕様です。
+
+### 4. モーションを配置
+
+```text
+VRChatAvaterPoseControl/
+├── VRChatAvaterPoseControl.exe
+├── AvaterPose/
+│   ├── UnityAnim/
+│   ├── MMDAnim/
+│   └── AdobeMixamo/
+└── fbx/
+    └── 8590256991748008892.vrm
+```
+
+- `UnityAnim`: `.anim`, `.json`
+- `MMDAnim`: `.vmd`, `.vpd`
+- `AdobeMixamo`: `.fbx`, `.bvh`
+
+カテゴリには `cover.jpg`、`cover.jpeg`、`cover.png` を使用できます。個別の
+ポーズには `<pose-name>.preview.png` を置けます。
+
+### 5. スキャンと読み込み
+
+1. 左側で入力タブを選びます。
+2. スキャンまたは更新を押します。
+3. カテゴリを選びます。
+4. ポーズをダブルクリックします。
+5. 中央の 3D ステージで結果を確認します。
+
+最初の解析とサムネイル生成には時間がかかる場合があります。
+
+### 6. VRM を選択
+
+Release には VRoid の `AvatarSample_A`
+（`8590256991748008892.vrm`）が含まれます。
+
+別のモデルを使う場合は `VRM` を押して `.vrm` または `.glb` を選択し、必要に応じ
+て `Fit` を押します。
+
+### 7. 姿勢を調整
+
+| 操作 | 動作 |
+| --- | --- |
+| 左クリック | 関節を選択 |
+| 左ドラッグ | 回転リングを調整 |
+| Shift + ドラッグ | 微調整 |
+| Ctrl + ドラッグ | 5 度単位 |
+| 右ドラッグ / Alt + 左ドラッグ | 視点回転 |
+| 中ドラッグ | パン |
+| ホイール | ズーム |
+| `F` | Fit |
+| `R` | 視点リセット |
+| `G` | Gizmo 切替 |
+| `X/Y/Z` | 軸ロック |
+| `P` | Pose Studio |
+| `E` | Gaze Control |
+
+Pose Studio では全 93 チャンネル、関節リセット、左右ミラー、Unity `.anim`
+出力を利用できます。
+
+### 8. OSC 設定
+
+通常は次の設定を使用します。
+
+```text
+Host: 127.0.0.1
+Port: 9000
+```
+
+1. `Playback` を開きます。
+2. `Apply Target` を押します。
+3. `Enable OSC Stream` を有効にします。
+4. VRChat の Avatar メニューを開きます。
+5. `APC` に入り、`OSC 動作開關 (Enable)` を有効にします。
+
+メニューには Freeze、Height、Reset Height、対応時の Gaze Override があります。
+
+### 9. Unity Receiver
+
+1. Unity 2022.3 で VRChat Avatar プロジェクトを開きます。
+2. VRChat Creator Companion で Avatars SDK、NDMF、Modular Avatar を導入します。
+3. `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage` を Import します。
+4. Avatar または子オブジェクトを選びます。
+5. `Tools > APC > Install or Remove Prefab` を開きます。
+6. `Install Prefab` を押します。
+7. NDMF で Build し、VRChat SDK でアップロードします。
+
+1 つの Avatar に APC Receiver は 1 個だけ配置してください。削除する場合は同じ
+ウィンドウから Uninstall し、再度 Build します。
+
+### 10. 終了
+
+Freeze で一時固定できます。VRChat 側の APC Enable を切ると姿勢を解放できます。
+最後にデスクトップ側の OSC 配信を停止し、アプリを通常終了してください。
+
+## 配信と同期
+
+- `APC/Muscle/*`: ローカルで高速な直接更新
+- `APC/OSC/Index`、`APC/OSC/Value`: 同期パラメーターバス経由の TDM 更新
+
+既定では 2 本の TDM バスと指チャンネルを使用します。Receiver Component で
+変更できます。
+
+## 視線制御
+
+`E` キーで Gaze Control を開きます。
+
+- ロック中は VRChat 標準 `/tracking/eye/CenterPitchYaw` を 30 Hz で送信します。
+- 目の開閉データは送信しません。
+- Yaw の正値は右、Pitch の正値は下です。
+- ソフトウェア上の範囲は Yaw `±50°`、Pitch `±40°` です。
+- `Game Yaw` / `Game Pitch` で Avatar の Eye Look 角度へ対応付けます。
+- FaceEmo が Eye Tracking を使う場合は標準視線をそのまま利用できます。
+- FaceEmo がアニメーションで目を制御する場合は、初期 weight 0 の安全な
+  Override を選択できます。
+- VRChat OSC 出力は既定で UDP `9001` を監視します。
+
+### 開発者専用: Lume Optic
+
+**Lume Optic 制御は開発者専用・実験的な機能です。通常利用には必要ありません。**
+
+`EyeLook` ブレンドシェイプの mapping を開発・検証する場合だけ使用してください。
+通常は標準 Eye Look を優先します。
+
+開発者スイッチは local-only の `APC/Gaze/LumeOptic` を送信し、シェイプのみを
+制御するレイヤーを有効にします。`MA MMD Layer Control` により MMD ワールドから
+無効化できます。
+
+## 設定とキャッシュ
+
+- 設定: `settings.json`
+- ポーズライブラリ: `AvaterPose`
+- 解析キャッシュ: `AvaterPose\.apc_cache`
+- サムネイルキャッシュ: `.apc_cache` 内
+- OSC 出力監視: UDP `9001`
+- 起動エラー: `apc_startup_error.log`
+
+旧設定の取り込みを試行しますが、OSC 名前空間は `Minito/...` から `APC/...` へ
+変更されています。デスクトップ版と Unity Receiver を同時に更新し、古い Prefab
+を削除して `APC.prefab` を入れ直してください。
+
+派生キャッシュは削除しても再生成されます。
+
+## ソースから実行
+
+```powershell
+py -3.10 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe start.py
+```
+
+モジュールとして起動する場合：
+
+```powershell
+.\.venv\Scripts\python.exe -m apc
+```
+
+診断：
+
+```powershell
+.\.venv\Scripts\python.exe start.py --version
+.\.venv\Scripts\python.exe start.py --headless-self-test
+.\.venv\Scripts\python.exe start.py --stage-benchmark --benchmark-output stage.json
+```
+
+## テスト
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pytest
+.\.venv\Scripts\python.exe -m pytest -q
+$env:QT_QPA_PLATFORM = "offscreen"
+.\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
+```
+
+現在の確認結果：
+
+```text
+48 passed
+Ran 6 UI smoke tests: OK
+Headless self-test: parser=ok channels=ok library=ok
+```
+
+実際の VRChat Unity プロジェクト、独自 Avatar、Face Tracking、GPU、MMD ワールド
+での確認は別途必要です。
+
+## Release のビルド
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_release.ps1
+```
+
+出力：
+
+```text
+dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
+dist/VRChatAvaterPoseControl_Portable_v4.2.2.zip
+dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
+```
+
+Unity パッケージだけをビルド：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_unitypackage.ps1
+```
+
+## 主な構成
+
+```text
+VRChatAvaterPoseControl/
+├── apc/                          # デスクトップアプリ
+├── unity/VRChatAvaterPoseControl/ # NDMF + Modular Avatar Receiver
+├── tests/
+├── docs/
+├── fbx/                          # 公開用サンプル VRM
+├── lang/
+├── build_release.ps1
+├── build_unitypackage.ps1
+└── VRChatAvaterPoseControl.spec
+```
+
+## トラブルシューティング
+
+### 起動しない
+
+`apc_startup_error.log` を確認し、展開フォルダー全体が残っていること、Python
+3.10 以上と `requirements.txt` を確認してください。
+
+### ポーズが表示されない
+
+`AvaterPose/<source-tab>/...` の配置、拡張子、入力タブを確認して再スキャンして
+ください。
+
+### VRChat で動かない
+
+- `127.0.0.1:9000` を確認
+- `Apply Target` と OSC 配信を有効化
+- VRChat の `APC > OSC 動作開關 (Enable)` を有効化
+- APC Receiver が 1 個だけある状態で再 Build
+- 古い `Minito/...` Prefab を削除
+
+### 視線ロックが使えない
+
+最新 Receiver で再 Build し、能力検出を待ち、Eye ボーンまたは EyeLook
+ブレンドシェイプがあることを確認してください。Lume Optic の開発者オプションを
+切った状態で標準 Eye Look を先に確認します。
+
+## サードパーティモデル
+
+Release の `fbx/8590256991748008892.vrm` は VRoid Hub の
+[AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)
+です。
+
+- CC0 ではなく、著作権は放棄されていません。
+- 現在の条件では個人・法人利用、再配布、改変、Avatar 利用が許可されています。
+- クレジット表記は必須ではありません。
+- CC0 として表示してはいけません。
+- モデルまたは VRM データを有料で再配布してはいけません。
+- 最新条件は
+  [VRoid 公式案内](https://vroid.pixiv.help/hc/en-us/articles/4402394424089)
+  を確認してください。
+
+詳細は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) に記載しています。
+
+## コントリビューター
+
+メンテナー：**mcpvplock09**
+（[@mcpvplock09](https://github.com/mcpvplock09)）
+
+Parser、Humanoid 変換、PyQt6 UI、Gizmo、VRM 描画、Unity Receiver、
+FaceEmo/Lume 互換性、翻訳、テスト、Release 検証を担当しています。
+
+Issue と Pull Request を歓迎します。再現可能な最小サンプル、OS、バージョン、
+Unity 依存関係、必要なハードウェア情報を添えてください。再配布できない素材は
+添付しないでください。
+
+## AI Assistance
+
+- **Gemini：初期フレームワークと機能補完**
+- **DeepSeek：その後の AI 支援機能開発**
+
+公開機能は人間が確認・テストしています。ファイルごとの AI 表記は行っていません。
+
+AI 支援コードでは、未検証の分岐、重複ロジック、エラー処理不足、テストの盲点、
+VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実装のずれ、第三者ライセンス
+の確認漏れに注意してください。Lume Optic 互換層は特に実験的な開発者向け機能です。
+
+## 更新履歴
+
+### v4.2.2 - 2026-11-27
+
+- アプリ名を `VRChatAvaterPoseControl`、Python パッケージを `apc` に変更。
+- OSC 名前空間を `APC/...` に統一。
+- Unity Receiver と Prefab を改名し、視線能力情報の公開を追加。
+- 持続的な標準 Gaze Lock、FaceEmo 用 Override、診断機能を追加。
+- Triturbo/Lume Optic 互換層を開発者専用・実験的機能として追加。
+- 新しいロゴ、設定移行、キャッシュ名、UI 改善を反映。
+- VRoid `AvatarSample_A` を Release 用サンプルモデルに採用。
+- README を中国語中心に再構成し、英語・日本語版を追加。
+- 自動テスト 48 件、UI Smoke テスト 6 件を確認。
+
+`4.1.0` から `4.2.1` は個別 Tag を作っていない開発ビルドで、4.2.2 に統合され
+ました。
+
+### v4.0.0 - 2026-11-25
+
+- core / formats / library / rendering / UI のパッケージ構成へ変更。
+- Parser Registry、キャッシュ、Pose Studio、テストを追加。
+
+それ以前は、v3.1.1 の GPU 描画、v3.1.0 の Windows 版、v3.0 の MMD/Mixamo
+対応、v2.0 の UI 再設計、v1 の初期 OSC Sender として発展しました。
+
+## License
+
+現在、リポジトリ直下に `LICENSE` はなく、プロジェクト全体のオープンソース
+ライセンスも宣言されていません。著作権は各作者に残ります。
+
+サードパーティ依存関係はそれぞれのライセンスに従います。サンプル VRM は VRoid Hub
+の利用条件に従い、本プロジェクトのライセンスで再許諾されません。
+
+特定のオープンソースライセンスを採用する場合は、著作権者がルートに `LICENSE` を
+追加して明示する必要があります。

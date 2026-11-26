@@ -49,7 +49,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--module",
-        default="minito_oscpose.formats",
+        default="apc.formats",
         help="module that exposes parse_unity_anim_file()",
     )
     args = parser.parse_args()

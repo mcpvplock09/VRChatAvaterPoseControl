@@ -1,309 +1,329 @@
-# Minito_OSCPOSE
+<p align="center">
+  <img src="apc_logo.png" width="180" alt="VRChatAvaterPoseControl logo">
+</p>
 
-English | [繁體中文](README.zh-TW.md)
+<h1 align="center">VRChatAvaterPoseControl</h1>
 
-**Minito_OSCPOSE is a Windows desktop tool that turns Unity, MikuMikuDance (MMD), and
-Mixamo animation files into a shared 93-channel VRChat Humanoid pose stream.**
+<p align="center">
+  將 Unity、MMD 與 Mixamo 動作轉成 VRChat Humanoid 93 頻道姿勢，<br>
+  在同一個工作區完成預覽、微調、瞳孔方向控制與 OSC 播放。
+</p>
 
-It provides a pose library, a live VRM 3D preview, an interactive joint Gizmo, OSC
-playback controls, and an optional Unity receiver that can be installed on a
-VRChat Avatar 3.0 model.
+<p align="center">
+  <strong>繁體中文</strong> |
+  <a href="README.en.md">English</a> |
+  <a href="README.ja.md">日本語</a>
+</p>
 
-> AI assistance was used during development. The released features have been
-> manually reviewed and tested by a human before publication. See
-> [AI Assistance](#ai-assistance).
+<p align="center">
+  <img alt="Version 4.2.2" src="https://img.shields.io/badge/version-4.2.2-6f42c1">
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB">
+  <img alt="VRChat OSC" src="https://img.shields.io/badge/VRChat-OSC-ff4d8d">
+</p>
 
-## What problem does it solve?
+> 本專案使用 Gemini 與 DeepSeek 協助開發，發佈功能均經人工審查與測試。
+> 詳細範圍與 AI 程式碼風險請見 [AI Assistance](#ai-assistance)。
 
-Animation tools often produce poses in different formats. Unity uses `.anim` or
-editor-exported JSON, MMD uses `.vmd` and `.vpd`, and Mixamo commonly provides
-`.fbx` or `.bvh`. Previewing those files and applying the resulting full-body pose
-to a VRChat avatar normally requires separate tools and manual Unity work.
+## 專案簡介
 
-Minito_OSCPOSE solves that workflow by:
+**VRChatAvaterPoseControl**（簡稱 **APC**）是一套 Windows 桌面應用程式，用來解決
+「取得動作檔 → 在角色上預覽 → 微調 → 送到 VRChat」之間原本分散且需要手動轉檔的
+流程。
 
-1. Reading the supported animation formats into one internal animation model.
-2. Mapping the result onto 89 Unity Humanoid muscle channels and 4 root channels.
-3. Showing the pose on a VRM avatar before it is sent to VRChat.
-4. Sending the pose over OSC, either directly or through time-division multiplexed
-   (TDM) parameters for synchronized playback.
-5. Providing an installable Unity receiver that converts those parameters into
-   Avatar Action animator layers and an in-game expression menu.
+不同工具產生的動作格式並不一致：
 
-Minito_OSCPOSE is not an avatar creator, a facial-expression system, or a
-replacement for FaceEmo. It intentionally avoids eye, jaw, and blend-shape channels
-so another face system can remain in control.
+- Unity 常見 `.anim` 或編輯器匯出的 `.json`
+- MikuMikuDance 常見 `.vmd` 與 `.vpd`
+- Mixamo 常見 `.fbx` 與 `.bvh`
 
-## Main features
+APC 會把這些檔案解析成共同的 93 頻道 Humanoid 模型，包含 89 個 Unity Humanoid
+肌肉頻道，以及 Root Pitch、Roll、Yaw、Height 四個根姿勢頻道。你可以在 VRM／GLB
+角色上預覽，使用 17 關節 Gizmo 微調，再透過 OSC 播放到自己的 VRChat Avatar。
 
-| Area | What it does |
+另外附有可選的 Unity Receiver。它使用 NDMF 與 Modular Avatar，在 Avatar Build
+時自動產生參數、FX／Action 動畫圖層與遊戲內表達式選單。
+
+## 核心功能
+
+| 功能 | 說明 |
 | --- | --- |
-| Animation input | Unity `.anim` / `.json`, MMD `.vmd` / `.vpd`, Mixamo binary or ASCII `.fbx`, and `.bvh` |
-| Pose model | 89 Humanoid muscle channels plus root pitch, roll, yaw, and height (`CH90`-`CH93`) |
-| OSC output | VRChat OSC addresses under `/avatar/parameters/...`, with optional TDM synchronization |
-| Pose library | Separate `UnityAnim`, `MMDAnim`, and `AdobeMixamo` tabs, search, sorting, three gallery views, zoom, and custom cover images |
-| Live preview | VRM/GLB 3D stage with a built-in proxy model, camera controls, GPU acceleration, and a software fallback |
-| Pose tuning | Interactive 17-joint Gizmo, direct control of all 93 channels, head/neck and chest/upper-chest coupling, left/right mirroring, and reset tools |
-| Workflow | Playback timeline, speed, loop, freeze, mirror, natural rest pose, height control, and `.anim` export |
-| Interface | English and Traditional Chinese, light/dark/automatic themes, persistent panel layout, and narrow-window tab layout |
-| Unity integration | VRChat Avatars SDK, NDMF, and Modular Avatar receiver with an installer window, generated parameters, animator layers, and menu |
-| Performance | Cached parsing and thumbnails, adaptive render quality, and a configurable target frame rate |
+| 多格式動作 | Unity `.anim`／`.json`、MMD `.vmd`／`.vpd`、Mixamo `.fbx`／`.bvh` |
+| 93 頻道 | 89 個 Humanoid 肌肉頻道＋4 個 Root 頻道，包含 40 個手指頻道 |
+| OSC 播放 | 預設 `127.0.0.1:9000`，支援直接參數與 TDM 同步匯流排 |
+| 3D 舞台 | VRM／GLB 即時預覽、GPU 加速、畫質自適應與軟體渲染回退 |
+| 姿勢資料庫 | Unity／MMD／Mixamo 三分頁、搜尋、排序、封面、縮圖與三種畫廊視圖 |
+| 關節微調 | 17 關節 Gizmo、93 頻道控制、左右鏡像、頭頸與胸／上胸聯動 |
+| 姿勢匯出 | 將目前微調結果輸出為 Unity `.anim` |
+| 瞳孔方向 | 持續鎖定 VRChat 原生 `/tracking/eye`，可選 FaceEmo 安全覆寫 |
+| Lume Optic | **開發者專屬、實驗性**的形態鍵相容路線，不是一般使用者必要功能 |
+| 雙語介面 | 程式介面目前支援繁體中文與英文；README 另提供日文版本 |
+| 可攜式發佈 | Windows 可攜版 ZIP 與獨立 Unity `.unitypackage` |
 
-## Requirements
+## 系統需求
 
-### For the portable release
+### 使用可攜版
 
-- Windows 10 or Windows 11, 64-bit.
-- VRChat and a VRChat Avatar 3.0 project only when streaming into VRChat.
-- Unity 2022.3 for the optional Unity receiver.
-- VRChat Avatars SDK 3.5.0 or newer.
-- NDMF 1.14.1 or newer, below 2.0.
-- Modular Avatar 1.17.1 or newer, below 2.0.
+- Windows 10 或 Windows 11，64 位元。
+- 要傳送到 VRChat 時需要 VRChat 與 VRChat Avatar 3.0 專案。
+- Unity 2022.3。
+- VRChat Avatars SDK 3.5.0 以上。
+- NDMF 1.14.1 以上、2.0 以下。
+- Modular Avatar 1.17.1 以上、2.0 以下。
 
-The bundled Windows application includes its Python runtime. End users do not need
-to install Python.
+Windows 可攜版已包含 Python 執行環境。一般使用者不需要另外安裝 Python。
 
-### For running from source
+### 從原始碼執行
 
-- Python 3.10 or newer.
-- A 64-bit desktop environment with PyQt6 support.
-- The packages in `requirements.txt`.
+- Python 3.10 以上。
+- PyQt6 可運作的 64 位元桌面環境。
+- `requirements.txt` 內的套件。
 
-## Beginner guide: use the Windows release
+## 第一次使用：Windows 可攜版
 
-This section assumes you have never used Minito_OSCPOSE before. Follow the steps in
-order.
+以下步驟以「完全沒有使用過本專案」為前提，請依序完成。
 
-### Step 1: Download the correct files
+### 1. 下載 Release
 
-Open the repository's **Releases** page and download:
+前往
+[GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
+下載：
 
-- `Minito_OSCPOSE_Portable_v4.0.0.zip` for the desktop application.
-- `Minito_OSCPOSE_Unity_v3.1.1.unitypackage` for a VRChat avatar.
+- `VRChatAvaterPoseControl_Portable_v4.2.2.zip`：桌面程式。
+- `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`：VRChat Avatar 接收器。
 
-The Unity package version is separate from the desktop application version. The v4
-desktop rewrite does not change the Unity receiver's format; its current receiver
-package version is 3.1.1.
+桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.2.2`，搭配 Unity
+Receiver `3.1.1`。
 
-The portable ZIP also contains a copy of the Unity package in its `Unity` folder.
+### 2. 驗證並解壓縮
 
-### Step 2: Verify and extract the ZIP
+1. 使用 Release 提供的 `SHA256SUMS.txt` 核對下載檔。
+2. 將 ZIP 解壓縮到可寫入的位置，例如 `D:\Tools\VRChatAvaterPoseControl`。
+3. 保留整個資料夾，不要只複製 EXE。
 
-1. Compare the downloaded file's SHA-256 hash with the value in the Release notes.
-2. Extract the ZIP to a normal writable folder such as `D:\Tools\Minito_OSCPOSE`.
-3. Do not run the executable from inside the ZIP preview.
-
-In PowerShell, the hash can be checked with:
+PowerShell 驗證方式：
 
 ```powershell
-Get-FileHash .\Minito_OSCPOSE_Portable_v4.0.0.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.2.zip -Algorithm SHA256
 ```
 
-The portable build is not an installer. Keep the whole extracted folder together;
-the executable depends on its neighboring `_internal` folder. The current Windows
-executable is not Authenticode-signed.
+目前 EXE 沒有 Authenticode 數位簽章。若 Windows SmartScreen 顯示警告，請先確認
+下載來源與 SHA-256，再決定是否執行。
 
-If Windows SmartScreen displays a warning, verify that the file came from this
-repository and that its SHA-256 matches the Release notes before choosing to run it.
+### 3. 啟動程式
 
-### Step 3: Start the application
-
-Run:
+執行：
 
 ```text
-Minito_OSCPOSE\Minito_OSCPOSE.exe
+VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
 ```
 
-On first launch, the application creates an `AvaterPose` folder beside the
-executable and writes `settings.json` there. If that directory is read-only, the
-settings fall back to `%APPDATA%\Minito_OSCPOSE`.
-
-> The folder name is intentionally `AvaterPose` with an `e`. This is the legacy
-> project spelling and is used consistently by the scanner.
-
-### Step 4: Put animation files in the library
-
-Create category folders inside the matching source tab. For example:
+第一次啟動會在程式旁建立 `AvaterPose` 資料夾與 `settings.json`。若程式位置不可
+寫入，設定會改存到：
 
 ```text
-Minito_OSCPOSE/
-├── Minito_OSCPOSE.exe
+%APPDATA%\VRChatAvaterPoseControl
+```
+
+> `AvaterPose` 的拼字是專案沿用名稱，請保留這個資料夾名稱。
+
+### 4. 加入動作檔
+
+依照格式放入對應來源分頁：
+
+```text
+VRChatAvaterPoseControl/
+├── VRChatAvaterPoseControl.exe
 ├── AvaterPose/
 │   ├── UnityAnim/
-│   │   ├── Standing/
-│   │   │   └── Smile Pose.anim
-│   │   └── Actions/
-│   │       └── Wave.json
+│   │   └── Standing/
+│   │       └── Smile Pose.anim
 │   ├── MMDAnim/
-│   │   ├── Dance/
-│   │   │   └── Routine.vmd
-│   │   └── Poses/
-│   │       └── Relaxed.vpd
+│   │   └── Dance/
+│   │       └── Routine.vmd
 │   └── AdobeMixamo/
-│       ├── Waves/
-│       │   └── Cheerful Wave.fbx
-│       └── Motion Capture/
-│           └── Dance.bvh
+│       └── Waves/
+│           └── Cheerful Wave.fbx
 └── fbx/
-    └── Milfy_Standard_Proxy.vrm
+    └── 8590256991748008892.vrm
 ```
 
-Supported extensions are:
+- `UnityAnim`：`.anim`、`.json`
+- `MMDAnim`：`.vmd`、`.vpd`
+- `AdobeMixamo`：`.fbx`、`.bvh`
 
-- `UnityAnim`: `.anim`, `.json`
-- `MMDAnim`: `.vmd`, `.vpd`
-- `AdobeMixamo`: `.fbx`, `.bvh`
+分類資料夾可以放入 `cover.jpg`、`cover.jpeg` 或 `cover.png` 作為封面。也可以
+在單一姿勢旁放置 `<姿勢名稱>.preview.png` 作為自訂預覽圖。
 
-Files placed directly in a source tab appear in a root category. Empty folders are
-not displayed.
+### 5. 掃描與載入姿勢
 
-Optional category cover images may be named `cover.jpg`, `cover.jpeg`, or
-`cover.png` inside the category folder. An optional per-pose image can be placed
-beside a pose as `<pose-name>.preview.png`.
+1. 在左側選擇 `UnityAnim`、`MMDAnim` 或 `AdobeMixamo`。
+2. 加入檔案後按「掃描」。
+3. 選擇分類。
+4. 雙擊姿勢，或使用畫廊的套用操作。
+5. 動作應出現在中央 3D 舞台；多畫格動作會依設定播放。
 
-### Step 5: Scan and load a pose
+第一次產生縮圖與解析動作時可能需要稍等。完成後會使用 SQLite 與磁碟快取。
 
-1. In the left side of the application, choose `UnityAnim`, `MMDAnim`, or
-   `AdobeMixamo`.
-2. Click the scan or refresh button after adding files.
-3. Select a category.
-4. Double-click a pose, or use the gallery's apply action.
-5. The pose should appear on the center 3D stage and begin playing when it has a
-   duration longer than a single frame.
+### 6. 選擇 VRM
 
-Browsing and preview generation are cached. A newly added file may take a little
-longer on its first load.
+Release 會附帶 VRoid 的 `AvatarSample_A` 範例模型
+`8590256991748008892.vrm` 作為預設展示角色。
 
-### Step 6: Choose your own VRM model
+要改用其他模型：
 
-The application includes a proxy model so it can start without additional files.
-To preview with your avatar:
+1. 點擊舞台上的 `VRM`。
+2. 選擇 `.vrm` 或 `.glb` 檔案。
+3. 使用 `Fit` 重新取景。
 
-1. Click `VRM` in the stage toolbar.
-2. Select a `.vrm` or `.glb` file.
-3. Use `Fit` to reframe the camera if needed.
+建議使用具有標準 Humanoid 骨骼的模型。不同骨架比例、缺少 Eye／Hand 骨骼或非
+Humanoid 綁定都可能造成姿勢差異。
 
-For best results, use a Humanoid-compatible VRM with standard hips, spine, chest,
-head, arm, hand, leg, and foot bones.
+### 7. 微調姿勢
 
-### Step 7: Tune the pose
+舞台操作方式接近 Unity Scene View：
 
-The center stage behaves like a Unity Scene view:
-
-| Input | Action |
+| 操作 | 功能 |
 | --- | --- |
-| Left-click a joint | Select it |
-| Left-drag a selected rotation ring | Tune the associated muscle channel |
-| Shift + drag | Make tuning slower and more precise |
-| Ctrl + drag | Snap to 5-degree increments |
-| Right-drag, or Alt + left-drag | Orbit the camera |
-| Middle-drag | Pan the camera |
-| Mouse wheel | Zoom |
-| Shift + mouse wheel | Zoom more precisely |
-| `F` | Fit the avatar in view |
-| `R` | Reset the camera |
-| `G` | Toggle the joint Gizmo |
-| `X`, `Y`, `Z` | Toggle an axis lock |
-| `Esc` | Cancel the current drag or axis lock |
+| 左鍵單擊關節 | 選取關節 |
+| 左鍵拖曳旋轉環 | 微調目前軸向 |
+| Shift + 拖曳 | 精細微調 |
+| Ctrl + 拖曳 | 5 度吸附 |
+| 右鍵拖曳／Alt + 左鍵 | 環繞視角 |
+| 中鍵拖曳 | 平移 |
+| 滑鼠滾輪 | 縮放 |
+| `F` | Fit |
+| `R` | 重設視角 |
+| `G` | Gizmo 開關 |
+| `X`／`Y`／`Z` | 軸向鎖定 |
+| `P` | 開啟 Pose Studio |
+| `E` | 開啟 Gaze Control |
+| `Esc` | 取消拖曳或軸向鎖定 |
 
-Use the `Pose Studio` button, or press `P`, for the larger tuning workspace. It
-provides direct sliders for all 93 channels, joint reset controls, left/right limb
-copying, full-pose mirroring, and export of the current result as a Unity `.anim`
-file.
+Pose Studio 提供頭部／手腕、手臂、軀幹、腿部與全部 93 頻道，可以重設單一關節、
+左右鏡像，並將目前結果匯出為 Unity `.anim`。
 
-The `Face Studio` entry is a placeholder in v4. Facial expressions and blend shapes
-remain the responsibility of FaceEmo or another face system.
+### 8. 設定 OSC
 
-### Step 8: Configure OSC
-
-The default OSC target is:
+同一台電腦執行 VRChat 時，預設值通常可直接使用：
 
 ```text
 Host: 127.0.0.1
 Port: 9000
 ```
 
-For the usual same-computer VRChat setup:
+操作步驟：
 
-1. Open the `Playback` tab in the bottom dock.
-2. Leave the host as `127.0.0.1` and the port as `9000`.
-3. Click `Apply Target`.
-4. Click `Enable OSC Stream` in the stream bar or Playback tab.
+1. 開啟底部 `Playback`。
+2. 確認 Host 與 Port。
+3. 點擊 `Apply Target`。
+4. 點擊 `Enable OSC Stream`。
+5. 在 VRChat 打開 Avatar 表達式選單。
+6. 進入 `APC`，啟用 `OSC 動作開關 (Enable)`。
 
-The receiver's `Minito/OSC/Enable` parameter is disabled by default. In VRChat,
-open the avatar's expression menu, enter `Minito OSC Pose`, and enable
-`OSC 動作開關 (Enable)`.
+選單另有：
 
-The menu also provides:
+- `Freeze`：凍結目前姿勢，讓其他姿勢系統暫時接管。
+- `Height`：調整 Root 高度。
+- `Reset Height`：高度回到 50%。
+- `瞳孔表情覆寫 (Gaze Override)`：只有在 Avatar 具有相容覆寫層時才顯示。
 
-- `Freeze`: holds the current pose, useful when another pose or Avatar Pose System
-  tool needs to take control.
-- `Height`: a radial control for root height.
-- `Reset Height`: returns the height control to 50%.
+### 9. 安裝 Unity Receiver
 
-### Step 9: Connect the Unity receiver to your avatar
+只需要桌面預覽時可以跳過本節。
 
-Skip this section if you only want the desktop preview.
+1. 使用 Unity 2022.3 開啟 VRChat Avatar 專案。
+2. 用 VRChat Creator Companion 安裝 Avatars SDK、NDMF 與 Modular Avatar。
+3. 選擇 `Assets > Import Package > Custom Package`。
+4. 匯入 `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`。
+5. 選取 Avatar 根物件或 Avatar 內的子物件。
+6. 開啟 `Tools > APC > Install or Remove Prefab`。
+7. 確認相依套件狀態，按 `Install Prefab`。
+8. 使用 NDMF 建置 Avatar，再透過 VRChat SDK 上傳。
 
-1. Open your VRChat avatar project in Unity 2022.3.
-2. Install VRChat Avatars SDK, NDMF, and Modular Avatar through VRChat Creator
-   Companion.
-3. In Unity, choose `Assets > Import Package > Custom Package`.
-4. Select `Minito_OSCPOSE_Unity_v3.1.1.unitypackage`.
-5. Select the Avatar root, or a child object inside the Avatar.
-6. Open `Tools > Minito_OSCPOSE > Install or Remove Prefab`.
-7. Review the dependency status and click `Install Prefab`.
-8. Build the Avatar with NDMF and upload it through the VRChat SDK.
+每個 Avatar 只能保留一個 APC Receiver。若同時存在多個，建置或安裝視窗會顯示
+錯誤。
 
-NDMF creates the Modular Avatar parameters, FX and Action merge animators, and the
-expression menu during the Avatar build. Keep exactly one Minito receiver under an
-avatar. The installer reports an error if more than one is present.
+移除時使用同一視窗的 `Remove / Uninstall Prefab`，再重新 Build。安裝器只會移除
+APC 自己的標記與 Prefab 物件。
 
-To remove the integration, open the same window and choose
-`Remove / Uninstall Prefab`, then rebuild the avatar. The installer removes only
-Minito marker or prefab objects.
+### 10. 關閉與解除
 
-### Step 10: Stop or disconnect
+- `Freeze` 適合在 VRChat 設定或切換其他姿勢系統時使用。
+- 在 VRChat 關閉 APC 的 Enable，即可釋放身體姿勢。
+- 使用完畢後關閉桌面程式的 OSC 串流。
+- 正常關閉程式，讓背景執行緒、UDP Socket 與視線輸出完成清理。
 
-- Click `Freeze` to hold the current pose without cutting the stream.
-- Disable `Minito OSC Pose > OSC 動作開關 (Enable)` in VRChat to release the pose.
-- Disable `Enable OSC Stream` in the desktop application when you are finished.
-- Close the application normally so its worker threads and OSC socket can shut down.
+## 動作與同步方式
 
-## Important behavior
+APC 同時提供兩種路徑：
 
-### Direct parameters and TDM
+- 直接本機參數，例如 `APC/Muscle/15`：本機反應快。
+- TDM 同步匯流排，例如 `APC/OSC/Index` 與 `APC/OSC/Value`：讓其他玩家也能看到
+  串流姿勢。
 
-The receiver can use two mechanisms:
+Unity Receiver 預設使用兩條 TDM 匯流排並包含手指肌肉。可在 Receiver Component
+上調整同步、匯流排數量、手指與高度範圍。
 
-- Direct local parameters such as `Minito/Muscle/15` update the local avatar quickly.
-- TDM parameters such as `Minito/OSC/Index` and `Minito/OSC/Value` carry channel
-  updates through synchronized parameter buses so other users can see the pose.
+## 瞳孔方向控制
 
-The default receiver configuration uses two TDM buses and includes finger muscles.
-These settings can be changed on the receiver component before building the avatar.
+按 `E` 或點擊串流列的「視線控制」可開啟 Gaze Control。
 
-### FaceEmo compatibility
+一般使用方式：
 
-The 93-channel model covers body and finger muscles plus root orientation and
-height. It does not drive Eyes, Jaw, or blend-shape parameters. FaceEmo can continue
-to control facial expressions while Minito controls the body pose.
+1. 等待視窗偵測目前 Avatar 的眼部能力。
+2. 拖曳方向圓盤，或使用 Yaw／Pitch 滑桿。
+3. 按「鎖定視線」開始持續輸出。
+4. 完成後解除鎖定，或關閉視窗。
 
-### Settings and caches
+重要行為：
 
-- Main settings: `settings.json` beside the executable, or the AppData fallback.
-- Pose library: `AvaterPose` beside the executable unless `library.root` is changed
-  in `settings.json`.
-- Parsed animation cache: `AvaterPose\.minito_cache`.
-- Thumbnail cache: also stored under the library's `.minito_cache` hierarchy.
-- Startup failure log: `minito_oscpose_startup_error.log` beside the executable.
+- 使用 VRChat 原生 `/tracking/eye/CenterPitchYaw`，不會傳送眨眼資料。
+- 鎖定期間以 30 Hz 持續更新。
+- Yaw 正向往右、Pitch 正向往下。
+- 控制範圍為 Yaw `±50°`、Pitch `±40°`。
+- `遊戲 Yaw`／`遊戲 Pitch` 可對應角色在 VRChat 的實際 Eye Look 角度。
+- 原生眼骨角色不需要修改骨架。
+- FaceEmo 若透過 Eye Tracking 使用原生視線，可以直接接收。
+- FaceEmo 若以眼部動畫接管表情，可選擇權重預設為零的「表情安全覆寫」。
+- 能力偵測使用 VRChat OSC 輸出，預設 UDP `9001`。
 
-Derived caches are safe to delete. The application will rebuild them. The legacy
-`minito_oscpose_config.json` file is deliberately not migrated in v4.
+### 開發者專屬：Lume Optic 相容層
 
-## Run from source
+**Lume Optic 控制屬於開發者專屬、實驗性功能，不是一般使用者必要流程。**
 
-Use PowerShell from the repository root:
+只有在下列情況才需要研究這個路線：
+
+- 你正在開發或除錯 Lume Optic／Triturbo 角色的 EyeLook 形態鍵。
+- 角色依賴 `eye_look_up`、`eye_look_down`、`eye_look_left`、
+  `eye_look_right`。
+- 原生 Eye Look forwarding 無法到達目標形態鍵。
+
+這個開關會使用 local-only `APC/Gaze/LumeOptic`，啟用只包含形態鍵曲線的圖層。
+一般使用者應優先使用原生 Eye Look；不確定角色 mapping 時，不要開啟開發者選項。
+
+使用 MA Blendshape Sync 的模型會同時處理來源 Body Mesh 與目標 Lume Mesh，避免
+因 NDMF 外掛執行順序遺失寫入結果。相容覆寫層附有 `MA MMD Layer Control`，
+MMD 世界可停用；進入 MMD 世界前仍建議解除覆寫。
+
+## 設定與快取
+
+- 主設定：`settings.json`
+- 姿勢庫：`AvaterPose`
+- 解析快取：`AvaterPose\.apc_cache`
+- 縮圖快取：`.apc_cache` 下的衍生資料
+- OSC 輸出監聽：預設 UDP `9001`
+- 啟動錯誤：`apc_startup_error.log`
+
+若 `settings.json` 位於不可寫位置，設定會改用 `%APPDATA%`。新版會嘗試匯入舊版
+設定，但 OSC 命名空間已從 `Minito/...` 改成 `APC/...`。升級時必須同時更新桌
+面程式與 Unity Receiver，移除舊 Prefab 後重新安裝 `APC.prefab` 並 Build。
+
+衍生快取可安全刪除，不會刪除原始姿勢檔。
+
+## 從原始碼執行
+
+在 Repository 根目錄打開 PowerShell：
 
 ```powershell
 py -3.10 -m venv .venv
@@ -311,17 +331,16 @@ py -3.10 -m venv .venv
 .\.venv\Scripts\python.exe start.py
 ```
 
-You can also launch with:
+也可使用模組入口：
 
 ```powershell
-.\.venv\Scripts\python.exe -m minito_oscpose
+.\.venv\Scripts\python.exe -m apc
 ```
 
-On Windows, `start.bat` checks `.venv` and `.build_venv` first, then tries `py` and
-`python`. The `start.py` launcher can also switch to an existing local environment
-when the default Python does not have PyQt6.
+`start.bat` 會依序檢查 `.venv`、`.build_venv`、`py` 與 `python`。若主要 Python
+沒有 PyQt6，`start.py` 會嘗試切換到專案內可用環境。
 
-Useful diagnostics:
+診斷指令：
 
 ```powershell
 .\.venv\Scripts\python.exe start.py --version
@@ -329,11 +348,7 @@ Useful diagnostics:
 .\.venv\Scripts\python.exe start.py --stage-benchmark --benchmark-output stage.json
 ```
 
-## Tests
-
-The repository contains parser golden tests, OSC/stream tests, cache and settings
-tests, mirror/eye logic tests, core/Qt isolation checks, and offscreen UI smoke
-tests.
+## 測試
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
@@ -342,45 +357,46 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-The v4.0.0 verification performed for this release completed with:
+v4.2.2 目前驗證結果：
 
 ```text
-34 passed
-Ran 3 UI smoke tests: OK
+48 passed
+Ran 6 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
 
-Passing automated tests does not replace testing with your own avatar, animation
-files, VRChat SDK version, GPU, and VRChat menu setup.
+自動測試無法取代真實 VRChat Unity 專案、不同 Avatar、Face Tracking 裝置、GPU
+驅動與世界相容性測試。
 
-## Build the release
-
-Install the pinned build environment and create the Windows application, portable
-ZIP, and Unity package:
+## 建置 Release
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 ```
 
-The script creates an isolated `.build_venv` when needed, installs
-`requirements-build.txt`, runs PyInstaller, builds the Unity package, copies it into
-the portable folder, and creates the release ZIP.
+腳本會：
 
-Expected outputs:
+1. 使用 `.build_venv` 安裝固定版本建置套件。
+2. 用 PyInstaller 產生 Windows 可攜程式。
+3. 建立 Unity `.unitypackage`。
+4. 將 Unity 套件放進可攜版的 `Unity` 子目錄。
+5. 產生 `VRChatAvaterPoseControl_Portable_v4.2.2.zip`。
+
+預期輸出：
 
 ```text
-dist/Minito_OSCPOSE/Minito_OSCPOSE.exe
-dist/Minito_OSCPOSE_Portable_v4.0.0.zip
-dist/Minito_OSCPOSE_Unity_v3.1.1.unitypackage
+dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
+dist/VRChatAvaterPoseControl_Portable_v4.2.2.zip
+dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
-To rebuild the Unity package alone:
+只重建 Unity 套件：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_unitypackage.ps1
 ```
 
-To import and verify the package against a real VRChat Unity project:
+若要在真實 VRChat Unity 專案驗證 import 與 NDMF：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\verify_unitypackage.ps1 `
@@ -388,217 +404,186 @@ powershell -ExecutionPolicy Bypass -File .\verify_unitypackage.ps1 `
   -UnityPath "C:\Program Files\Unity 2022.3.22f1\Editor\Unity.exe"
 ```
 
-The reference project must already contain the VRChat Avatars SDK, NDMF, and
-Modular Avatar required by the package.
+Reference Project 必須已安裝 VRChat Avatars SDK、NDMF 與 Modular Avatar。
 
-## Project structure
+## 專案結構
 
 ```text
-Minito_OSCPOSE/
-├── start.py                      # source launcher
-├── start.bat                     # Windows launcher
-├── minito_oscpose/
-│   ├── core/                     # animation model, OSC, stream engine (no Qt)
-│   ├── formats/                  # parser registry and six format parsers
-│   ├── library/                  # scanner, SQLite/disk cache, serialization
-│   ├── rendering/                # VRM loading, skinning, rasterization, thumbnails
-│   ├── ui/                       # PyQt6 stage, library, docks, Gizmos, themes
-│   ├── config.py                 # typed settings and atomic save
-│   ├── i18n.py                   # English / Traditional Chinese translations
-│   └── paths.py                  # portable and AppData path resolution
-├── unity/MinitoOSCPOSE/          # NDMF + Modular Avatar receiver package
-├── tests/                        # unit, contract, golden, and UI smoke tests
-├── lang/                         # external translation catalogues
-├── fbx/                          # built-in proxy VRM
-├── build_release.ps1             # full Windows + Unity release build
-├── build_unitypackage.ps1        # Unity package archive builder
-├── verify_unitypackage.ps1       # Unity import and NDMF verification
-└── Minito_OSCPOSE.spec           # PyInstaller configuration
+VRChatAvaterPoseControl/
+├── start.py / start.bat          # 原始碼與 Windows 啟動器
+├── apc/
+│   ├── core/                     # 動作模型、OSC、串流與 Gaze
+│   ├── formats/                  # Parser Registry 與六種格式
+│   ├── library/                  # 掃描、SQLite／磁碟快取
+│   ├── rendering/                # VRM 載入、蒙皮、渲染與縮圖
+│   └── ui/                       # PyQt6 舞台、資料庫、Gizmo、Gaze
+├── unity/VRChatAvaterPoseControl/ # NDMF＋Modular Avatar Receiver
+├── unity/VRChatAvaterPoseControlTests/
+├── tests/                        # 單元、Golden、OSC 與 UI Smoke
+├── docs/                         # 使用指南與 Release Notes
+├── fbx/                          # 發佈用 AvatarSample_A VRM
+├── lang/                         # 繁體中文與英文介面語系
+├── build_release.ps1
+├── build_unitypackage.ps1
+├── verify_unitypackage.ps1
+└── VRChatAvaterPoseControl.spec
 ```
 
-The `_legacy.py` modules in `formats` and `rendering` are deliberate compatibility
-boundaries around the migrated renderer and parser code. New work should enter
-through the typed registry, repository, controller, and UI modules rather than
-adding more behavior to the legacy files without a specific reason.
+## 疑難排解
 
-## Troubleshooting
+### 程式無法啟動
 
-### The application does not start
+- 查看 `apc_startup_error.log`。
+- 確認解壓縮後完整資料夾仍在。
+- 原始碼版本請確認 Python 3.10 以上，並重新安裝 `requirements.txt`。
+- 缺少 PyQt6 時，使用 `start.bat` 或建立 `.venv`。
 
-1. Read `minito_oscpose_startup_error.log` beside the executable.
-2. Confirm that the full extracted folder was kept together.
-3. For a source checkout, verify the Python version and reinstall
-   `requirements.txt`.
-4. If PyQt6 is missing, use `start.bat` or install the requirements into `.venv`.
+### 看不到姿勢
 
-### No poses appear
+- 確認檔案在 `AvaterPose/<來源分頁>/...`。
+- 確認格式與目前分頁相符。
+- 按掃描／重新整理。
+- 確認不是目前不支援的 Unity 二進位序列化格式。
 
-- Confirm that files are below `AvaterPose/<source-tab>/...`.
-- Confirm that the extension matches the selected tab.
-- Click the scan or refresh button.
-- Check that the animation file is valid and not a Unity binary-serialized asset
-  with an unsupported wrapper.
+### VRChat 角色沒有反應
 
-### The pose plays locally but does not appear in VRChat
+- 確認 OSC Host／Port 為 `127.0.0.1:9000`。
+- 變更後按 `Apply Target`。
+- 啟用桌面程式 OSC 串流。
+- 在 VRChat 進入 `APC`，啟用 `OSC 動作開關 (Enable)`。
+- 確認只安裝一個 APC Receiver，且已重新 Build／Upload Avatar。
+- 舊版 `Minito/...` Prefab 必須先移除，因為命名空間已改為 `APC/...`。
 
-- Confirm that the OSC host and port are `127.0.0.1:9000` unless you changed them.
-- Click `Apply Target` after changing either value.
-- Enable the desktop OSC stream.
-- Enable `Minito OSC Pose > OSC 動作開關 (Enable)` in VRChat.
-- Rebuild and upload the avatar after installing or changing the Unity receiver.
-- Keep exactly one Minito receiver under the avatar.
+### 3D 模型變形或卡頓
 
-### The model looks wrong or has jitter
+- 使用 Humanoid 相容 VRM。
+- 嘗試 `Native`、`Balanced` 或 `Fast` 畫質。
+- 關閉 GPU 加速以測試軟體舞台。
+- 清除衍生快取後重新載入。
+- 檢查原始動作是否依賴 Generic 骨骼或非標準骨架。
 
-- Use a standard Humanoid-compatible VRM.
-- Try `Native` or `Balanced` quality, then lower the cap if the primary thread is
-  overloaded.
-- Disable hardware acceleration to test the software fallback.
-- Delete derived caches and reload the pose.
-- Check whether the source animation depends on unsupported Generic bone paths or
-  nonstandard skeleton proportions.
+### 視線鎖定無法啟用
 
-### Unity reports a dependency problem
+- 先使用新版 Unity Receiver 重新 Build Avatar。
+- 等待最初的能力偵測完成。
+- 確認 Avatar 有 Humanoid Eye 骨骼，或有可用的 EyeLook 形態鍵。
+- Face Tracking 正在控制眼部時，系統會要求確認。
+- 使用自訂 OSC 輸出埠時，修改 `settings.json` 的 `osc.output_port`。
+- Lume Optic 設定不正確時，先關閉開發者選項並改測原生 Eye Look。
 
-- Use Unity 2022.3.
-- Install VRChat Avatars SDK 3.5.0 or newer.
-- Install NDMF 1.14.1 or newer and below 2.0.
-- Install Modular Avatar 1.17.1 or newer and below 2.0.
-- Reopen `Tools > Minito_OSCPOSE > Install or Remove Prefab` after the packages
-  finish importing.
+## 第三方模型與授權
 
-## Contributors
+Release 使用的 `fbx/8590256991748008892.vrm` 是 VRoid Hub 的
+[AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)。
 
-### Project maintainer
+- 不是 CC0，著作權未放棄。
+- 目前允許個人與企業使用、散布、修改與作為 Avatar。
+- 不要求標示作者。
+- 不得把模型或 VRM 資料標成 CC0。
+- 不得以收費方式再散布模型或 VRM 原始資料。
+- 使用條件可能更新，請以官方
+  [VRoid sample model 使用條件](https://vroid.pixiv.help/hc/en-us/articles/4402394424089)
+  為準。
 
-- **mcpvplock09** (`@mcpvplock09`) is the project maintainer. Git history also uses
-  the display names `Minito` and `湊しずむ` for the same project work.
+其他角色、動作與使用者素材仍屬各自作者，本專案不會將其重新授權。完整內容見
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-### Contributions recorded at v4.0.0
+## 貢獻者
 
-- Core application design and implementation.
-- Multi-format parser integration.
-- PyQt6 stage, library, Gizmo, and tuning workspaces.
-- VRM preview and thumbnail pipeline.
-- VRChat/Unity receiver integration.
-- English and Traditional Chinese interface text.
-- Automated regression tests and manual release verification.
+### 維護者
 
-No other human Git authors are recorded in the repository history at the time of
-v4.0.0. New contributions are welcome through issues and pull requests.
+- **mcpvplock09**（[@mcpvplock09](https://github.com/mcpvplock09)）：專案維護、
+  架構、功能整合、人工測試與 Release。
 
-Useful contributions include:
+### 專案貢獻範圍
 
-- Reproducible parser fixtures for files that currently fail.
-- Regression tests for Unity, MMD, Mixamo, cache, OSC, and UI behavior.
-- Unity receiver verification against newer VRChat SDK and NDMF releases.
-- Translation corrections and accessibility improvements.
-- Performance measurements with the avatar, hardware, and file sizes included.
-- Documentation fixes based on actual first-time-user testing.
+- 多格式動作 Parser 與 93 頻道 Humanoid 轉換。
+- PyQt6 姿勢庫、3D 舞台、Gizmo、Pose Studio 與 Gaze Control。
+- VRM 載入、蒙皮、縮圖快取與渲染效能。
+- VRChat NDMF／Modular Avatar Receiver。
+- FaceEmo、Face Tracking 與 Lume Optic 相容性研究。
+- 英文／繁體中文介面與中英日文件。
+- 自動回歸測試與人工相容性測試。
 
-Please include reproduction steps, operating system, Python or release version,
-animation format, Unity/VRChat dependency versions, and a minimal non-confidential
-sample when reporting a bug. Do not upload avatars, purchased assets, or other
-third-party files unless their licenses allow redistribution.
+歡迎透過 Issue 與 Pull Request 提供可重現的 Parser 樣本、Unity 相容性報告、
+翻譯修正與效能數據。請勿上傳未經授權的角色、付費素材或其他不能再散布的檔案。
 
 ## AI Assistance
 
-This project was developed with substantial AI assistance:
+本專案使用 AI 協助開發：
 
-- **Gemini: initial framework and feature completion.**
-- **DeepSeek: subsequent AI-assisted feature development.**
+- **Gemini：初始框架與功能補全。**
+- **DeepSeek：後續 AI 功能開發。**
 
-The maintainer manually reviewed and tested the released functionality. The tests
-in this repository cover core parsing, OSC behavior, caching, configuration, UI
-smoke behavior, and Gizmo interaction. Release package construction is exercised
-separately by the build scripts. The project does not add AI-generated labels to
-individual source files; this section records the project-level development
-context instead.
+所有發佈功能均經人工審查與測試。專案不在每個檔案頭部加入 AI 聲明，而是在此集中
+記錄開發背景。
 
-Contributors should still treat the code as normal project code and review it
-critically. Common risks in AI-assisted code include:
+AI 協作程式碼仍可能出現：
 
-- Plausible-looking APIs or branches that are not exercised by real files.
-- Duplicated logic, over-general abstractions, or dead compatibility code.
-- Incomplete error handling and edge cases in binary or malformed input.
-- Tests that confirm the implementation rather than the intended behavior.
-- Assumptions about Unity, VRChat, Humanoid bone mapping, or third-party APIs that
-  may change.
-- Performance conclusions that depend on one GPU, driver, avatar, or test asset.
-- Documentation that can drift from the actual implementation.
-- Third-party code or asset provenance that needs explicit review before reuse.
+- 看似合理但未用真實檔案驗證的 API 或分支。
+- 重複邏輯、過度抽象或已失效的相容程式碼。
+- 損壞輸入、二進位格式與硬體差異的邊界問題。
+- 測試只驗證實作，沒有驗證真正需求。
+- 對 VRChat、Unity、Humanoid、NDMF、Modular Avatar 或 FaceEmo 的過時假設。
+- 只在單一 GPU、模型或版本上成立的效能與相容性結論。
+- 文件與程式不一致，或第三方素材授權需要重新確認。
 
-When reviewing AI-assisted changes, prefer a reproducible test case, compare parser
-output against a trusted reference, test the Unity receiver with a real VRChat
-project, and verify licensing before adding external files or dependencies.
+貢獻者應使用可重現測試、實際 Unity 專案與可信參考工具審查變更。Lume Optic
+相容層尤其屬於實驗性開發者功能，不應視為所有角色都已驗證的通用保證。
 
-## Changelog
+## 更新紀錄
+
+### v4.2.2 - 2026-11-27
+
+- 正式更名為 `VRChatAvaterPoseControl`，Python 套件改名為 `apc`。
+- 全面改用 `APC/...` OSC 命名空間與 `APC.prefab` Unity Receiver。
+- 新增新版品牌圖示、About／資源圖示與第三方授權通知。
+- 新增可持久鎖定的 Gaze Control、Avatar 能力偵測、Face Tracking 狀態與安全確認。
+- 新增 FaceEmo 安全覆寫與 Triturbo／Lume Optic 相容層。
+- Lume Optic 明確定義為開發者專屬、實驗性功能。
+- 新增舊設定遷移、`.apc_cache` 與更新後的錯誤紀錄名稱。
+- Release 改用 VRoid `AvatarSample_A`（`8590256991748008892.vrm`）。
+- README 改為中文主版本，並提供完整英文與日文版本。
+- 測試更新為 48 項自動測試與 6 項離屏 UI Smoke 測試。
+
+此版本整合了 `4.1.0` 至 `4.2.1` 的未封存開發建置，沒有為每個中間 ZIP 建立獨立
+Git Tag；歷史正式版本仍以 `v4.0.0`、`v3.1.1`、`v3.1.0`、`v3.0`、`v2.0` 為主。
 
 ### v4.0.0 - 2026-11-25
 
-- Split the former single-file sender, thumbnailer, and Unity source into typed
-  `core`, `formats`, `library`, `rendering`, and `ui` packages.
-- Added a unified parser registry for `.anim`, `.json`, `.vmd`, `.vpd`, `.fbx`, and
-  `.bvh`.
-- Added a stage-first PyQt6 workspace with persistent splitters, dock tabs,
-  searchable pose library, three gallery views, zoom, custom covers, and
-  light/dark/automatic themes.
-- Added Pose Studio, 93-channel tuning, 17-joint Gizmo, head/neck and chest coupling,
-  mirroring, reset controls, and Unity `.anim` export.
-- Added a typed atomic settings store and separated English/Traditional Chinese
-  catalogues.
-- Added three-tier animation caching, SQLite metadata, deterministic serialization,
-  and reusable thumbnails.
-- Added an NDMF + Modular Avatar Unity receiver package, installer window, generated
-  parameters, Action/FX layers, menu controls, removal flow, and verification tools.
-- Added golden parser tests, OSC/stream tests, cache/settings tests, mirror/eye tests,
-  core isolation checks, and offscreen UI smoke tests.
-- Added separate Windows portable and Unity release artifacts.
-- Replaced the old entry points with `start.py` and `python -m minito_oscpose`.
-  The legacy `minito_oscpose_config.json` is not migrated.
+- 將原本的單檔 Sender、Thumbnailer 與 Unity 原始碼拆分成套件架構。
+- 新增統一 Parser Registry、三層快取、型別化設定、Pose Studio 與測試套件。
+- 新增舞台優先工作區、17 關節 Gizmo、93 頻道微調與 `.anim` 匯出。
 
 ### v3.1.1 - 2026-11-12
 
-- Fixed PyQt6 6.7 OpenGL element-buffer compatibility in packaged builds.
-- Moved real-time VRM skinning to the GPU with static bone weights, normals, and
-  indexed triangles.
-- Deduplicated repeated skeleton and inverse-bind slots.
-- Reduced preview stutter while retaining the CPU fallback.
+- 修正 PyQt6 OpenGL Element Buffer 相容性。
+- 將即時 VRM 蒙皮改為 GPU 路徑，保留 CPU 回退。
 
 ### v3.1.0 - 2026-11-12
 
-- Added the Windows portable release workflow.
-- Improved real-time 3D rendering, mesh quality, pose thumbnail loading, and
-  persistent cache behavior.
-- Added the 17-joint interactive Gizmo and localized UI polish.
+- 新增 Windows 可攜版建置與 3D 舞台效能改善。
 
 ### v3.0 - 2026-11-09
 
-- Added MMD `.vmd` / `.vpd` and Mixamo `.fbx` / `.bvh` support.
-- Added the three-source library layout and format tabs.
-- Expanded Humanoid channel conversion and pose-editing features.
+- 新增 MMD `.vmd`／`.vpd`、Mixamo `.fbx`／`.bvh` 與三來源姿勢庫。
 
 ### v2.0 - 2026-11-02
 
-- Introduced the redesigned multi-format pose workflow, preview renderer, mirroring,
-  external language catalogues, and early 3D stage improvements.
+- 重新設計多格式姿勢介面與預覽流程。
 
-### v1 / pre-release - 2026-10-28 to 2026-10-29
+### v1 / pre-release - 2026-10-28 至 2026-10-29
 
-- Initial VRChat Humanoid OSC sender and Unity integration prototype.
+- 最初的 VRChat Humanoid OSC Sender 與 Unity 整合原型。
 
 ## License
 
-At v4.0.0, this repository does **not** contain a `LICENSE` file, and no separate
-open-source license has been declared. Copyright remains with the respective
-authors. Without an explicit license, there is no additional permission to copy,
-modify, redistribute, or commercially use the project beyond rights provided by
-applicable law or the hosting platform's terms.
+目前 Repository 沒有根目錄 `LICENSE` 檔，也沒有宣告專案整體的開源授權。除了
+適用法律或 GitHub 條款提供的權利外，不另外授予複製、修改、再散布或商業使用本
+專案程式碼的權利。
 
-Third-party libraries bundled or required by the project retain their own licenses.
-Avatar models, animations, Unity packages, and other test assets keep the terms of
-their respective creators and are not relicensed by this repository.
+第三方套件保留各自授權。`8590256991748008892.vrm` 使用 VRoid Hub 的模型條件，
+不是 CC0；本專案不會把它重新授權，也不會授權使用者收費再散布模型原始資料。
 
-If you need to reuse the project under a specific license, contact the repository
-owner before distributing it. Adding an OSI-approved license is a copyright-holder
-decision and should be accompanied by a root `LICENSE` file.
+若需要以特定開源授權重用本專案，請先聯絡 Repository Owner。正式採用 MIT、
+Apache-2.0 或其他授權時，應由著作權人加入根目錄 `LICENSE`。

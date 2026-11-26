@@ -4,7 +4,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$SourceRoot = Join-Path $ProjectDir "unity\MinitoOSCPOSE"
+$SourceRoot = Join-Path $ProjectDir "unity\VRChatAvaterPoseControl"
 $PackageJsonPath = Join-Path $SourceRoot "package.json"
 
 if (-not (Test-Path -LiteralPath $PackageJsonPath -PathType Leaf)) {
@@ -16,7 +16,7 @@ if (-not $PackageVersion) {
     throw "Unity package.json does not define a version."
 }
 if (-not $OutputPath) {
-    $OutputPath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Unity_v$PackageVersion.unitypackage"
+    $OutputPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Unity_v$PackageVersion.unitypackage"
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 $OutputDirectory = Split-Path -Parent $OutputPath
@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $Tar = (Get-Command tar.exe -ErrorAction Stop).Source
 $BuildRoot = Join-Path $ProjectDir "build"
 New-Item -ItemType Directory -Path $BuildRoot -Force | Out-Null
-$Staging = Join-Path $BuildRoot ("minito-unitypackage-" + [guid]::NewGuid().ToString("N"))
+$Staging = Join-Path $BuildRoot ("apc-unitypackage-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $Staging -Force | Out-Null
 
 $EntryNames = [System.Collections.Generic.List[string]]::new()
@@ -62,7 +62,7 @@ try {
         Copy-Item -LiteralPath $MetaPath -Destination (Join-Path $EntryDirectory "asset.meta")
         [System.IO.File]::WriteAllText(
             (Join-Path $EntryDirectory "pathname"),
-            ("Assets/Minito_OSCPOSE/" + $RelativePath),
+            ("Assets/VRChatAvaterPoseControl/" + $RelativePath),
             [System.Text.UTF8Encoding]::new($false)
         )
         $EntryNames.Add($Guid)
@@ -73,7 +73,7 @@ try {
     }
     & $Tar -czf $OutputPath -C $Staging @EntryNames
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OutputPath -PathType Leaf)) {
-        throw "Minito Unity package creation failed."
+        throw "APC Unity package creation failed."
     }
 
     $Hash = Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256

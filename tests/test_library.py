@@ -3,15 +3,15 @@ from __future__ import annotations
 import os
 import shutil
 
-from minito_oscpose.formats import parse_animation
-from minito_oscpose.library import (
+from apc.formats import parse_animation
+from apc.library import (
     AnimationRepository,
     filter_categories_by_query,
     scan_all_three_source_tabs,
     scan_categories,
 )
-from minito_oscpose.library.scanner import SUPPORTED_POSE_EXTENSIONS
-from minito_oscpose.ui.library_types import (
+from apc.library.scanner import SUPPORTED_POSE_EXTENSIONS
+from apc.ui.library_types import (
     LibrarySortMode,
     sort_categories,
     sort_poses,
@@ -70,7 +70,7 @@ def test_repository_recovers_from_corrupt_disk_cache(tmp_path):
 
 
 def test_filter_categories_by_query():
-    from minito_oscpose.library.models import CategoryInfo, PoseFileEntry
+    from apc.library.models import CategoryInfo, PoseFileEntry
 
     categories = [
         CategoryInfo(
@@ -88,7 +88,7 @@ def test_filter_categories_by_query():
 
 
 def test_sort_helpers_order_naturally_and_by_metadata():
-    from minito_oscpose.library.models import CategoryInfo, PoseFileEntry
+    from apc.library.models import CategoryInfo, PoseFileEntry
 
     entries = [
         PoseFileEntry("Pose 10", "/p/10.anim", "Cat", modified_ns=300),

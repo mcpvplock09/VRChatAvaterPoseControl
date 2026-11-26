@@ -1,4 +1,4 @@
-"""Portable launcher for Minito_OSCPOSE.
+"""Portable launcher for VRChatAvaterPoseControl.
 
 When the default Python does not have PyQt6 installed, this launcher re-runs
 itself with an existing project virtual environment (``.venv`` or
@@ -16,7 +16,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-BOOTSTRAP_ENV = "MINITO_OSCPOSE_BOOTSTRAPPED"
+BOOTSTRAP_ENV = "APC_BOOTSTRAPPED"
+LEGACY_BOOTSTRAP_ENV = "MINITO_OSCPOSE_BOOTSTRAPPED"
 
 
 def _has_pyqt() -> bool:
@@ -25,7 +26,10 @@ def _has_pyqt() -> bool:
 
 def _candidate_pythons() -> list[Path]:
     candidates: list[Path] = []
-    configured = os.environ.get("MINITO_OSCPOSE_PYTHON", "").strip()
+    configured = (
+        os.environ.get("APC_PYTHON", "").strip()
+        or os.environ.get("MINITO_OSCPOSE_PYTHON", "").strip()
+    )
     if configured:
         candidates.append(Path(configured))
     for env_name in (".venv", ".build_venv"):
@@ -58,13 +62,13 @@ def _python_is_ready(executable: Path) -> bool:
 
 def _show_dependency_error() -> None:
     message = (
-        "Minito_OSCPOSE cannot start because PyQt6 is not installed.\n\n"
+        "VRChatAvaterPoseControl cannot start because PyQt6 is not installed.\n\n"
         "Use start.bat, create .venv, or run:\n"
         "  python -m pip install -r requirements.txt\n\n"
         f"Current Python: {sys.executable}"
     )
     try:
-        (ROOT / "minito_oscpose_startup_error.log").write_text(
+        (ROOT / "apc_startup_error.log").write_text(
             message + "\n",
             encoding="utf-8",
         )
@@ -77,7 +81,7 @@ def _show_dependency_error() -> None:
             ctypes.windll.user32.MessageBoxW(
                 None,
                 message,
-                "Minito_OSCPOSE - Missing PyQt6",
+                "VRChatAvaterPoseControl - Missing PyQt6",
                 0x10,
             )
         except Exception:
@@ -87,7 +91,10 @@ def _show_dependency_error() -> None:
 
 
 def _relaunch_with_local_environment() -> int | None:
-    if os.environ.get(BOOTSTRAP_ENV) == "1":
+    if (
+        os.environ.get(BOOTSTRAP_ENV) == "1"
+        or os.environ.get(LEGACY_BOOTSTRAP_ENV) == "1"
+    ):
         return None
     for executable in _candidate_pythons():
         if not executable.is_file():
@@ -107,7 +114,7 @@ def _relaunch_with_local_environment() -> int | None:
 def main() -> int:
     # These commands are headless and can run without Qt.
     if "--version" in sys.argv[1:] or "--headless-self-test" in sys.argv[1:]:
-        from minito_oscpose.app import main as app_main
+        from apc.app import main as app_main
 
         return app_main()
 
@@ -118,7 +125,7 @@ def main() -> int:
         _show_dependency_error()
         return 1
 
-    from minito_oscpose.app import main as app_main
+    from apc.app import main as app_main
 
     return app_main()
 

@@ -2,7 +2,7 @@
 
 This format is the contract shared by the golden-capture tool (which may run
 against the legacy implementation) and the regression tests (which run
-against the new ``minito_oscpose`` package).
+against the new ``apc`` package).
 """
 
 from __future__ import annotations

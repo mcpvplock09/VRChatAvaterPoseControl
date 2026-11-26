@@ -9,7 +9,7 @@ def test_core_never_imports_pyqt():
         for name in sys.modules
         if name == "PyQt6" or name.startswith("PyQt6.") or name == "PyQt5" or name == "PySide6"
     }
-    import minito_oscpose.core
+    import apc.core
 
     after = {
         name

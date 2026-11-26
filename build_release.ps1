@@ -35,14 +35,19 @@ if (-not $SkipDependencyInstall) {
 
 $requiredFiles = @(
     "start.py",
-    "minito_oscpose\__init__.py",
-    "minito_oscpose\core\stream.py",
-    "minito_oscpose\formats\_legacy.py",
-    "minito_oscpose\rendering\_legacy.py",
-    "minito_oscpose_icon.ico",
+    "apc\__init__.py",
+    "apc\core\stream.py",
+    "apc\formats\_legacy.py",
+    "apc\rendering\_legacy.py",
+    "apc_logo.ico",
+    "apc_logo.png",
+    "README.md",
+    "README.en.md",
+    "README.ja.md",
     "version_info.txt",
-    "Minito_OSCPOSE.spec",
-    "fbx\Milfy_Standard_Proxy.vrm"
+    "VRChatAvaterPoseControl.spec",
+    "fbx\8590256991748008892.vrm",
+    "THIRD_PARTY_NOTICES.md"
 )
 
 foreach ($relativePath in $requiredFiles) {
@@ -51,12 +56,12 @@ foreach ($relativePath in $requiredFiles) {
     }
 }
 
-& $PythonExe -m PyInstaller --noconfirm --clean "Minito_OSCPOSE.spec"
+& $PythonExe -m PyInstaller --noconfirm --clean "VRChatAvaterPoseControl.spec"
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed with exit code $LASTEXITCODE"
 }
 
-$exePath = Join-Path $ProjectDir "dist\Minito_OSCPOSE\Minito_OSCPOSE.exe"
+$exePath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe"
 if (-not (Test-Path -LiteralPath $exePath)) {
     throw "Expected executable was not produced: $exePath"
 }
@@ -66,7 +71,7 @@ $unityPackageBuilder = Join-Path $ProjectDir "build_unitypackage.ps1"
 if ($LASTEXITCODE -ne 0) {
     throw "Unity package build failed with exit code $LASTEXITCODE"
 }
-$unityPackagePath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Unity_v3.1.1.unitypackage"
+$unityPackagePath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage"
 if (-not (Test-Path -LiteralPath $unityPackagePath -PathType Leaf)) {
     throw "Expected Unity package was not produced: $unityPackagePath"
 }
@@ -77,7 +82,10 @@ $portableDir = Split-Path -Parent $exePath
 $portableUnityDir = Join-Path $portableDir "Unity"
 New-Item -ItemType Directory -Path $portableUnityDir -Force | Out-Null
 Copy-Item -LiteralPath $unityPackagePath -Destination (Join-Path $portableUnityDir (Split-Path -Leaf $unityPackagePath)) -Force
-$zipPath = Join-Path $ProjectDir "dist\Minito_OSCPOSE_Portable_v4.0.0.zip"
+foreach ($document in @("README.md", "README.en.md", "README.ja.md", "THIRD_PARTY_NOTICES.md")) {
+    Copy-Item -LiteralPath (Join-Path $ProjectDir $document) -Destination (Join-Path $portableDir $document) -Force
+}
+$zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.2.2.zip"
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force
 }

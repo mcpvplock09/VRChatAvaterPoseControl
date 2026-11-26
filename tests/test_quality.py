@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from minito_oscpose.rendering.quality import AdaptiveQuality
+from apc.rendering.quality import AdaptiveQuality
 
 
 def test_quality_downgrades_after_sustained_slow_frames():

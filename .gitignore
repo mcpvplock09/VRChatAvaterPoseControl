@@ -13,9 +13,12 @@ dist/
 AvaterPose/
 AvatarPose/
 .minito_cache/
+.apc_cache/
 minito_oscpose_config.json
+apc_config.json
 settings.json
 minito_oscpose_startup_error.log
+apc_startup_error.log
 
 # Design previews, local test corpora and benchmark artifacts
 .smyw/
@@ -28,6 +31,7 @@ perf-results/
 AvaterEMO/
 unity_test_assets/
 
-# User-provided avatars. The built-in proxy remains tracked below.
+# User-provided avatars are ignored. Only the documented VRoid sample model is
+# allowlisted for the release package.
 fbx/*
-!fbx/Milfy_Standard_Proxy.vrm
+!fbx/8590256991748008892.vrm

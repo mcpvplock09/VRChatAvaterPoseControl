@@ -1,0 +1,467 @@
+<p align="center">
+  <img src="apc_logo.png" width="180" alt="VRChatAvaterPoseControl logo">
+</p>
+
+<h1 align="center">VRChatAvaterPoseControl</h1>
+
+<p align="center">
+  Convert Unity, MMD, and Mixamo animation into a VRChat Humanoid 93-channel pose.<br>
+  Preview, tune, control gaze, and stream it from one desktop workspace.
+</p>
+
+<p align="center">
+  <a href="README.md">繁體中文</a> |
+  <strong>English</strong> |
+  <a href="README.ja.md">日本語</a>
+</p>
+
+> Development used Gemini and DeepSeek assistance. Released features were reviewed
+> and tested by a human. Review cautions are documented in
+> [AI Assistance](#ai-assistance).
+
+## What this project does
+
+**VRChatAvaterPoseControl**, abbreviated **APC**, is a Windows desktop application
+for a workflow that is usually split across several tools: reading an animation
+file, previewing it on an avatar, adjusting the pose, and sending the result to
+VRChat over OSC.
+
+APC reads Unity `.anim` / `.json`, MikuMikuDance `.vmd` / `.vpd`, and Mixamo
+`.fbx` / `.bvh` files into one shared animation model. It maps that model onto 89
+Unity Humanoid muscle channels and four root channels, then displays the result on a
+VRM/GLB stage.
+
+The optional Unity receiver uses NDMF and Modular Avatar to generate parameters,
+FX/Action animator layers, and an in-game expression menu during Avatar build.
+
+## Features
+
+| Area | Capability |
+| --- | --- |
+| Input formats | Unity `.anim` / `.json`, MMD `.vmd` / `.vpd`, Mixamo `.fbx` / `.bvh` |
+| Humanoid channels | 89 muscles plus root pitch, roll, yaw, and height; includes 40 finger channels |
+| OSC | Direct `APC/...` parameters and optional TDM synchronized buses |
+| 3D stage | VRM/GLB loading, GPU acceleration, adaptive quality, and software fallback |
+| Pose library | Three source tabs, search, sorting, covers, thumbnails, and three gallery views |
+| Pose editing | 17-joint Gizmo, all-channel tuning, left/right mirroring, and `.anim` export |
+| Gaze | Persistent native VRChat Eye Look lock with optional FaceEmo-safe override |
+| Lume Optic | **Developer-only, experimental** blendshape compatibility route |
+| Language | Application UI: English and Traditional Chinese. README: Chinese, English, Japanese |
+| Distribution | Portable Windows ZIP and a separate Unity `.unitypackage` |
+
+## Requirements
+
+### Portable release
+
+- Windows 10 or Windows 11, 64-bit.
+- VRChat and a VRChat Avatar 3.0 project only for streaming.
+- Unity 2022.3 for the receiver.
+- VRChat Avatars SDK 3.5.0 or newer.
+- NDMF 1.14.1 or newer, below 2.0.
+- Modular Avatar 1.17.1 or newer, below 2.0.
+
+The portable release includes Python. End users do not need to install it.
+
+### Source checkout
+
+- Python 3.10 or newer.
+- A 64-bit desktop environment with a working PyQt6 installation.
+- Packages from `requirements.txt`.
+
+## First-time use
+
+### Step 1: Download the release
+
+Download these files from
+[GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases):
+
+- `VRChatAvaterPoseControl_Portable_v4.2.2.zip`
+- `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
+
+Desktop v4.2.2 pairs with Unity receiver v3.1.1.
+
+### Step 2: Verify and extract
+
+1. Verify the downloaded ZIP against `SHA256SUMS.txt`.
+2. Extract the ZIP to a writable folder.
+3. Keep the whole folder together.
+
+```powershell
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.2.zip -Algorithm SHA256
+```
+
+The executable is not Authenticode-signed. If SmartScreen warns, verify the file
+source and SHA-256 before running it.
+
+### Step 3: Start the application
+
+Run:
+
+```text
+VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
+```
+
+On first launch, APC creates `AvaterPose` and `settings.json` beside the executable.
+If that directory is not writable, settings use
+`%APPDATA%\VRChatAvaterPoseControl`.
+
+The historical folder spelling `AvaterPose` is intentional.
+
+### Step 4: Add animation files
+
+```text
+VRChatAvaterPoseControl/
+├── VRChatAvaterPoseControl.exe
+├── AvaterPose/
+│   ├── UnityAnim/
+│   │   └── Standing/
+│   │       └── Smile Pose.anim
+│   ├── MMDAnim/
+│   │   └── Dance/
+│   │       └── Routine.vmd
+│   └── AdobeMixamo/
+│       └── Waves/
+│           └── Cheerful Wave.fbx
+└── fbx/
+    └── 8590256991748008892.vrm
+```
+
+- `UnityAnim`: `.anim`, `.json`
+- `MMDAnim`: `.vmd`, `.vpd`
+- `AdobeMixamo`: `.fbx`, `.bvh`
+
+Use `cover.jpg`, `cover.jpeg`, or `cover.png` for a category cover. A sidecar
+`<pose-name>.preview.png` can provide a custom pose thumbnail.
+
+### Step 5: Scan and load
+
+1. Select a source tab.
+2. Click scan or refresh.
+3. Select a category.
+4. Double-click a pose or apply it from the gallery.
+5. Check the result on the 3D stage.
+
+The first parse and thumbnail can take longer. Later loads use SQLite and disk
+caches.
+
+### Step 6: Choose a VRM
+
+The release includes VRoid `AvatarSample_A`
+(`8590256991748008892.vrm`) as its sample model. To use another avatar, click
+`VRM`, select a `.vrm` or `.glb`, and use `Fit` when needed.
+
+### Step 7: Tune the pose
+
+| Input | Action |
+| --- | --- |
+| Left-click a joint | Select it |
+| Left-drag a ring | Tune an axis |
+| Shift + drag | Fine adjustment |
+| Ctrl + drag | Snap to 5-degree steps |
+| Right-drag or Alt + left-drag | Orbit |
+| Middle-drag | Pan |
+| Wheel | Zoom |
+| `F` | Fit |
+| `R` | Reset view |
+| `G` | Toggle Gizmo |
+| `X`, `Y`, `Z` | Lock an axis |
+| `P` | Pose Studio |
+| `E` | Gaze Control |
+| `Esc` | Cancel drag or axis lock |
+
+Pose Studio exposes all 93 channels, joint resets, left/right mirroring, and Unity
+`.anim` export.
+
+### Step 8: OSC setup
+
+The normal same-computer configuration is:
+
+```text
+Host: 127.0.0.1
+Port: 9000
+```
+
+1. Open `Playback`.
+2. Apply the target.
+3. Enable `OSC Stream`.
+4. In VRChat, open the Avatar expression menu.
+5. Enter `APC` and enable `OSC 動作開關 (Enable)`.
+
+The menu also provides Freeze, Height, Reset Height, and, when supported, a gaze
+override toggle.
+
+### Step 9: Install the Unity receiver
+
+1. Open the VRChat Avatar project in Unity 2022.3.
+2. Install VRChat Avatars SDK, NDMF, and Modular Avatar through VRChat Creator
+   Companion.
+3. Import `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`.
+4. Select the Avatar or a child object.
+5. Open `Tools > APC > Install or Remove Prefab`.
+6. Click `Install Prefab`.
+7. Build with NDMF and upload through the VRChat SDK.
+
+Keep exactly one APC receiver on an Avatar. Use the same window to uninstall, then
+rebuild the Avatar.
+
+### Step 10: Stop
+
+Use Freeze to hold a pose temporarily. Disable APC Enable in VRChat to release the
+pose. Disable desktop OSC streaming and close the app normally when finished.
+
+## Streaming and synchronization
+
+- `APC/Muscle/*` provides fast local channel updates.
+- `APC/OSC/Index` and `APC/OSC/Value` carry TDM updates through synchronized
+  parameter buses.
+
+The default receiver uses two buses and includes finger muscles. These settings can
+be changed on the receiver component before building.
+
+## Eye gaze control
+
+Press `E` to open Gaze Control.
+
+- Gaze is locked persistently until released.
+- APC sends native `/tracking/eye/CenterPitchYaw` at 30 Hz.
+- No eyelid data is sent.
+- Yaw positive is right; pitch positive is down.
+- Software range is `±50°` yaw and `±40°` pitch.
+- `Game Yaw` and `Game Pitch` map the control range to the Avatar's actual VRChat
+  Eye Look angles.
+- Native eye-bone avatars need no skeleton change.
+- FaceEmo can consume the native gaze through Eye Tracking.
+- A weight-zero expression-safe override is available when FaceEmo controls the
+  eyes through animation.
+- Capability discovery listens to VRChat OSC output on UDP `9001` by default.
+
+### Developer-only: Lume Optic compatibility
+
+**Lume Optic control is a developer-only, experimental feature. It is not required
+for normal users.**
+
+Use it only when debugging Lume Optic/Triturbo eye shapes such as
+`eye_look_up`, `eye_look_down`, `eye_look_left`, and `eye_look_right`, or when
+native Eye Look forwarding does not reach the target shapes.
+
+The developer switch sends local-only `APC/Gaze/LumeOptic` and activates a
+shape-only animator layer. Prefer native Eye Look for ordinary use. The optional
+override includes an `MA MMD Layer Control` marker so MMD worlds can disable it.
+
+## Configuration and caches
+
+- Settings: `settings.json`
+- Pose library: `AvaterPose`
+- Parse cache: `AvaterPose\.apc_cache`
+- Thumbnail cache: derived data in `.apc_cache`
+- VRChat OSC output listener: UDP `9001`
+- Startup errors: `apc_startup_error.log`
+
+APC attempts to import old settings on first launch. The OSC namespace changed from
+`Minito/...` to `APC/...`; upgrade the desktop app and Unity receiver together.
+Remove the old prefab, install `APC.prefab`, and rebuild the Avatar.
+
+Derived caches can be deleted safely.
+
+## Run from source
+
+```powershell
+py -3.10 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe start.py
+```
+
+Module entry point:
+
+```powershell
+.\.venv\Scripts\python.exe -m apc
+```
+
+Diagnostics:
+
+```powershell
+.\.venv\Scripts\python.exe start.py --version
+.\.venv\Scripts\python.exe start.py --headless-self-test
+.\.venv\Scripts\python.exe start.py --stage-benchmark --benchmark-output stage.json
+```
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pytest
+.\.venv\Scripts\python.exe -m pytest -q
+$env:QT_QPA_PLATFORM = "offscreen"
+.\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
+```
+
+Current v4.2.2 verification:
+
+```text
+48 passed
+Ran 6 UI smoke tests: OK
+Headless self-test: parser=ok channels=ok library=ok
+```
+
+Automated tests do not replace testing with a real VRChat Unity project, custom
+Avatars, tracking hardware, GPU drivers, and MMD worlds.
+
+## Build release artifacts
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_release.ps1
+```
+
+Expected outputs:
+
+```text
+dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
+dist/VRChatAvaterPoseControl_Portable_v4.2.2.zip
+dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
+```
+
+Unity-only build:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_unitypackage.ps1
+```
+
+Real Unity/NDMF verification:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\verify_unitypackage.ps1 `
+  -ReferenceProject "D:\Unity\AvatarProject" `
+  -UnityPath "C:\Program Files\Unity 2022.3.22f1\Editor\Unity.exe"
+```
+
+## Repository layout
+
+```text
+VRChatAvaterPoseControl/
+├── apc/                          # desktop application package
+├── unity/VRChatAvaterPoseControl/ # NDMF + Modular Avatar receiver
+├── unity/VRChatAvaterPoseControlTests/
+├── tests/                        # unit, golden, OSC, gaze, and UI smoke tests
+├── docs/                         # guide and release notes
+├── fbx/                          # released sample VRM
+├── lang/                         # en_US and zh_TW UI catalogues
+├── build_release.ps1
+├── build_unitypackage.ps1
+├── verify_unitypackage.ps1
+└── VRChatAvaterPoseControl.spec
+```
+
+## Troubleshooting
+
+### Application does not start
+
+Read `apc_startup_error.log`, verify the extracted folder is complete, check Python
+3.10+, and reinstall `requirements.txt`.
+
+### Poses are missing
+
+Verify the source tab path and extension, then rescan. Unity binary serialization is
+not the same as a Force Text `.anim`.
+
+### VRChat Avatar does not move
+
+- Use `127.0.0.1:9000`.
+- Apply the OSC target and enable the stream.
+- Enable `APC > OSC 動作開關 (Enable)`.
+- Rebuild and upload the Avatar with exactly one APC receiver.
+- Remove any old `Minito/...` prefab.
+
+### Gaze lock does not work
+
+- Rebuild the Avatar with the current receiver.
+- Wait for capability detection.
+- Confirm eye bones or an EyeLook shape route exist.
+- Confirm the OSC output port in `settings.json`.
+- Disable developer-only Lume Optic options before testing the native route.
+
+## Third-party sample model
+
+The release includes
+[AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)
+as `fbx/8590256991748008892.vrm`.
+
+- It is not CC0; copyright is not waived.
+- Current conditions allow personal/corporate use, redistribution, and alteration.
+- Attribution is not required.
+- Do not mark the model as CC0.
+- Do not redistribute the model or VRM data for a fee.
+- The official
+  [sample model conditions](https://vroid.pixiv.help/hc/en-us/articles/4402394424089)
+  take precedence and may change.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Contributors
+
+Maintainer: **mcpvplock09** ([@mcpvplock09](https://github.com/mcpvplock09)).
+
+Project work includes the multi-format parser, Humanoid mapping, PyQt6 stage,
+pose/Gaze studios, VRM renderer, Unity receiver, FaceEmo/Lume compatibility
+research, localization, tests, and release verification.
+
+Issues and pull requests are welcome. Include a minimal reproducible sample,
+versions, operating system, and relevant hardware or Unity packages. Do not upload
+assets that cannot be redistributed.
+
+## AI Assistance
+
+- **Gemini: initial framework and feature completion.**
+- **DeepSeek: subsequent AI-assisted feature development.**
+
+Released features were manually reviewed and tested. No per-file AI labels are
+used.
+
+Review AI-assisted code for plausible but untested branches, duplicate logic,
+missing error handling, weak tests, stale VRChat/Unity assumptions, narrow
+performance claims, documentation drift, and unverified third-party licensing.
+Lume Optic compatibility should be treated as experimental until validated on the
+specific Avatar and world stack.
+
+## Changelog
+
+### v4.2.2 - 2026-11-27
+
+- Renamed the application to `VRChatAvaterPoseControl` and the Python package to
+  `apc`.
+- Moved all pose/gaze parameters to the `APC/...` namespace.
+- Renamed the Unity receiver and prefab and added local gaze capability publishing.
+- Added persistent native gaze lock, FaceEmo-safe override, and gaze diagnostics.
+- Added Triturbo/Lume Optic compatibility as a developer-only experimental route.
+- Added updated branding, resource icons, cached gaze preview, and settings
+  migration.
+- Adopted the licensed VRoid sample model for packaged previews.
+- Added Chinese-first documentation with English and Japanese editions.
+- Expanded the suite to 48 automated tests and 6 offscreen UI tests.
+
+The untagged 4.1.0 through 4.2.1 builds were development iterations consolidated
+into this release.
+
+### v4.0.0 - 2026-11-25
+
+- Split the application into core, format, library, rendering, and UI packages.
+- Added the parser registry, caches, typed settings, Pose Studio, and test suite.
+
+### Earlier releases
+
+- v3.1.1: GPU skinning and OpenGL compatibility fixes.
+- v3.1.0: Windows portable build and 3D stage improvements.
+- v3.0: MMD, Mixamo, and three-source pose library support.
+- v2.0: Redesigned multi-format UI and preview workflow.
+- v1/pre-release: Initial Humanoid OSC sender and Unity integration.
+
+## License
+
+The repository currently has no root `LICENSE` file and declares no project-wide
+open-source license. Copyright remains with the respective authors. No permission
+to copy, modify, redistribute, or commercially use the project is granted beyond
+applicable law or GitHub terms.
+
+Third-party dependencies retain their licenses. The sample VRM remains governed by
+its VRoid Hub conditions and is not relicensed by this project.
+
+A specific open-source license requires a copyright-holder decision and a root
+`LICENSE` file.

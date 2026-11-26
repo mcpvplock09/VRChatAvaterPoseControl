@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from minito_oscpose.formats import parse_animation, parse_unity_anim_file
-from minito_oscpose.formats.base import AnimationParseError
-from minito_oscpose.formats.registry import AnimationParserRegistry, SUPPORTED_SUFFIXES
+from apc.formats import parse_animation, parse_unity_anim_file
+from apc.formats.base import AnimationParseError
+from apc.formats.registry import AnimationParserRegistry, SUPPORTED_SUFFIXES
 
 
 def test_compat_entrypoint_returns_parsed_animation(tmp_path):
