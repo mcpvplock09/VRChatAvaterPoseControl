@@ -44,6 +44,8 @@ $requiredFiles = @(
     "README.md",
     "README.en.md",
     "README.ja.md",
+    "docs\images\main-window.png",
+    "docs\images\gaze-control.png",
     "LICENSE",
     "version_info.txt",
     "VRChatAvaterPoseControl.spec",
@@ -86,6 +88,10 @@ Copy-Item -LiteralPath $unityPackagePath -Destination (Join-Path $portableUnityD
 foreach ($document in @("LICENSE", "README.md", "README.en.md", "README.ja.md", "THIRD_PARTY_NOTICES.md")) {
     Copy-Item -LiteralPath (Join-Path $ProjectDir $document) -Destination (Join-Path $portableDir $document) -Force
 }
+$portableImageDir = Join-Path $portableDir "docs\images"
+New-Item -ItemType Directory -Path $portableImageDir -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $ProjectDir "docs\images\main-window.png") -Destination (Join-Path $portableImageDir "main-window.png") -Force
+Copy-Item -LiteralPath (Join-Path $ProjectDir "docs\images\gaze-control.png") -Destination (Join-Path $portableImageDir "gaze-control.png") -Force
 $zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.2.3.zip"
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force

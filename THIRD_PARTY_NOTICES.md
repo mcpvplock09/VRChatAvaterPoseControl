@@ -40,6 +40,24 @@ the official model page and usage guidance above.
 This model is included for the documented application preview and Release
 workflow. The project-level license does not apply to it.
 
+## Milfy screenshot identity
+
+The README screenshots depict Milfy Original 3D Model.
+
+- Character copyright: 有坂みと (@Mito_Arisaka), `©有坂みと`
+- Terms supplied by the project owner:
+  https://drive.google.com/file/d/1futusfV2vqdKY4ZTz78atFxGWHw0SZW1/view
+- The supplied document identifies version 1.00 and states that it was generated
+  with VN3 License Agreement Ver. 1.10. The Japanese original takes precedence.
+- The terms shown in the supplied document allow use in electronic publications
+  such as this README, while redistribution of unmodified or modified digital
+  model files is marked as not allowed.
+- No Milfy VRM, model source, rig, texture, Unity package, or reusable avatar data
+  is included in this repository or in distributed Windows and Unity packages.
+- Commercial use requires the credit shown above.
+
+The README images are not a grant to reuse the Milfy model itself.
+
 ## PyQt6, NumPy, Pillow and tqdm
 
 These runtime dependencies retain their upstream licences and are distributed

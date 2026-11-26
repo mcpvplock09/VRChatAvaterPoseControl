@@ -20,6 +20,14 @@
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
+<p align="center">
+  <img src="docs/images/main-window.png" width="960" alt="VRChatAvaterPoseControl メインワークスペース">
+</p>
+
+<p align="center">
+  <sub>Milfy Original 3D Model ©有坂みと (@Mito_Arisaka) · モデル本体は同梱・配布していません。</sub>
+</p>
+
 > 本プロジェクトは Gemini と DeepSeek の支援を利用して開発されています。
 > 公開機能は人間による確認とテストを行っています。詳細は
 > [AI Assistance](#ai-assistance) を参照してください。
@@ -216,6 +224,10 @@ Freeze で一時固定できます。VRChat 側の APC Enable を切ると姿勢
 
 `E` キーで Gaze Control を開きます。
 
+<p align="center">
+  <img src="docs/images/gaze-control.png" width="560" alt="Gaze Control 視線制御ウィンドウ">
+</p>
+
 - ロック中は VRChat 標準 `/tracking/eye/CenterPitchYaw` を 30 Hz で送信します。
 - 目の開閉データは送信しません。
 - Yaw の正値は右、Pitch の正値は下です。
@@ -373,6 +385,13 @@ Release の `VRM/8590256991748008892.vrm` は VRoid Hub の
   [VRoid 公式案内](https://vroid.pixiv.help/hc/en-us/articles/4402394424089)
   を確認してください。
 
+README の画像は Milfy Original 3D Model、`©有坂みと (@Mito_Arisaka)` を使用して
+います。提供された
+[Milfy 利用規約](https://drive.google.com/file/d/1futusfV2vqdKY4ZTz78atFxGWHw0SZW1/view)
+では電子出版物での画像利用が許可される一方、原本・改変済みデジタルファイルの再配布は
+許可されていません。Milfy の VRM 本体は Repository、Windows 版、Unity パッケージ、
+Release のいずれにも**含まれていません**。
+
 詳細は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) に記載しています。
 
 ## コントリビューター
@@ -408,6 +427,8 @@ VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実�
 - プロジェクトを `GPL-3.0-only` とし、完全な GPLv3 `LICENSE` を追加。
 - Windows ポータブル版へ `LICENSE`、`THIRD_PARTY_NOTICES.md`、3 言語の README を同梱。
 - PyQt6 の GPLv3 条件と対応するソースコードの場所を明記。
+- 実際のメイン画面と Gaze Control の画像を追加。画像内の Milfy モデル本体は
+  配布ファイルに含めていません。
 
 ### v4.2.2 - 2026-11-27
 

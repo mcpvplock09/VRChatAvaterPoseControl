@@ -23,14 +23,21 @@
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
+<p align="center">
+  <img src="docs/images/main-window.png" width="960" alt="VRChatAvaterPoseControl 主工作區">
+</p>
+
+<p align="center">
+  <sub>Milfy Original 3D Model ©有坂みと（@Mito_Arisaka）· 模型本體不隨專案打包或發佈。</sub>
+</p>
+
 > 本專案使用 Gemini 與 DeepSeek 協助開發，發佈功能均經人工審查與測試。
 > 詳細範圍與 AI 程式碼風險請見 [AI Assistance](#ai-assistance)。
 
 ## 專案簡介
 
-**VRChatAvaterPoseControl**（簡稱 **APC**）是一套 Windows 桌面應用程式，用來解決
-「取得動作檔 → 在角色上預覽 → 微調 → 送到 VRChat」之間原本分散且需要手動轉檔的
-流程。
+**VRChatAvaterPoseControl**（簡稱 **APC**）把「整理動作檔、在角色上預覽、微調、
+用 OSC 送到 VRChat」收進同一個 Windows 桌面程式。
 
 不同工具產生的動作格式並不一致：
 
@@ -42,8 +49,19 @@ APC 會把這些檔案解析成共同的 93 頻道 Humanoid 模型，包含 89 �
 肌肉頻道，以及 Root Pitch、Roll、Yaw、Height 四個根姿勢頻道。你可以在 VRM／GLB
 角色上預覽，使用 17 關節 Gizmo 微調，再透過 OSC 播放到自己的 VRChat Avatar。
 
-另外附有可選的 Unity Receiver。它使用 NDMF 與 Modular Avatar，在 Avatar Build
-時自動產生參數、FX／Action 動畫圖層與遊戲內表達式選單。
+```mermaid
+flowchart LR
+    A["Unity / MMD / Mixamo"] --> B["動作解析"]
+    B --> C["93 頻道 Humanoid"]
+    C --> D["VRM 3D 預覽與 Gizmo"]
+    C --> E["OSC"]
+    E --> F["APC Unity Receiver"]
+    F --> G["VRChat Avatar"]
+    D --> H["微調後匯出 .anim"]
+```
+
+要把姿勢直接套用到 VRChat 角色時，可安裝隨附的 Unity Receiver。NDMF 與 Modular
+Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選單。
 
 ## 核心功能
 
@@ -82,7 +100,7 @@ Windows 可攜版已包含 Python 執行環境。一般使用者不需要另外�
 
 ## 第一次使用：Windows 可攜版
 
-以下步驟以「完全沒有使用過本專案」為前提，請依序完成。
+第一次使用時，照下列順序操作即可。
 
 ### 1. 下載 Release
 
@@ -168,8 +186,8 @@ VRChatAvaterPoseControl/
 
 ### 6. 選擇 VRM
 
-Release 會附帶 VRoid 的 `AvatarSample_A` 範例模型
-`8590256991748008892.vrm` 作為預設展示角色。
+Release 附帶 VRoid 的 `AvatarSample_A`
+（`8590256991748008892.vrm`）作為預設展示角色。
 
 要改用其他模型：
 
@@ -269,6 +287,10 @@ Unity Receiver 預設使用兩條 TDM 匯流排並包含手指肌肉。可在 Re
 ## 瞳孔方向控制
 
 按 `E` 或點擊串流列的「視線控制」可開啟 Gaze Control。
+
+<p align="center">
+  <img src="docs/images/gaze-control.png" width="560" alt="Gaze Control 瞳孔方向控制視窗">
+</p>
 
 一般使用方式：
 
@@ -487,6 +509,12 @@ Release 使用的 `VRM/8590256991748008892.vrm` 是 VRoid Hub 的
   [VRoid sample model 使用條件](https://vroid.pixiv.help/hc/en-us/articles/4402394424089)
   為準。
 
+README 截圖使用 Milfy Original 3D Model，角色版權為
+`©有坂みと（@Mito_Arisaka）`。依提供的
+[Milfy 使用規約](https://drive.google.com/file/d/1futusfV2vqdKY4ZTz78atFxGWHw0SZW1/view)，
+截圖可作為電子出版物內容使用；原檔與修改檔的再散布不在許可範圍內。因此 Milfy VRM
+本體**不在 Repository、Windows 套件或 Release 中**。
+
 其他角色、動作與使用者素材仍屬各自作者，本專案不會將其重新授權。完整內容見
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
@@ -542,6 +570,8 @@ AI 協作程式碼仍可能出現：
 - 專案採用 `GPL-3.0-only`，加入完整 GPLv3 `LICENSE`。
 - Windows 可攜包會附上 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與三語 README。
 - 將 PyQt6 的 GPLv3 授權來源與專案原始碼位置補進第三方聲明。
+- 新增實際主工作區與 Gaze Control 截圖；模型本體仍使用可再散布的 VRoid
+  `AvatarSample_A`。
 
 ### v4.2.2 - 2026-11-27
 
@@ -601,4 +631,4 @@ PyQt6 使用 GPLv3 開源授權；本專案沒有購買商業授權，因此不�
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 `VRM/8590256991748008892.vrm` 仍依 VRoid Hub 的模型條件提供，**不適用本專案的
-GPLv3 授權**，也不是 CC0。
+GPLv3 授權**，也不是 CC0。Milfy VRM 未包含在專案或 Release 中。

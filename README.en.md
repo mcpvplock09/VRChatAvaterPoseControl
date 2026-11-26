@@ -20,6 +20,14 @@
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
+<p align="center">
+  <img src="docs/images/main-window.png" width="960" alt="VRChatAvaterPoseControl main workspace">
+</p>
+
+<p align="center">
+  <sub>Milfy Original 3D Model ©有坂みと (@Mito_Arisaka) · The model is not packaged or distributed.</sub>
+</p>
+
 > Development used Gemini and DeepSeek assistance. Released features were reviewed
 > and tested by a human. Review cautions are documented in
 > [AI Assistance](#ai-assistance).
@@ -227,6 +235,10 @@ be changed on the receiver component before building.
 
 Press `E` to open Gaze Control.
 
+<p align="center">
+  <img src="docs/images/gaze-control.png" width="560" alt="Gaze Control window">
+</p>
+
 - Gaze is locked persistently until released.
 - APC sends native `/tracking/eye/CenterPitchYaw` at 30 Hz.
 - No eyelid data is sent.
@@ -401,6 +413,13 @@ as `VRM/8590256991748008892.vrm`.
   [sample model conditions](https://vroid.pixiv.help/hc/en-us/articles/4402394424089)
   take precedence and may change.
 
+The README screenshot depicts Milfy Original 3D Model,
+`©有坂みと (@Mito_Arisaka)`. Under the supplied
+[Milfy Terms of Use](https://drive.google.com/file/d/1futusfV2vqdKY4ZTz78atFxGWHw0SZW1/view),
+the image may be used in electronic publications, while redistribution of the
+original or modified digital model files is not allowed. The Milfy VRM itself is
+**not included** in the repository, Windows package, Unity package, or Release.
+
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributors
@@ -441,6 +460,8 @@ specific Avatar and world stack.
 - Added `LICENSE`, `THIRD_PARTY_NOTICES.md`, and the three README editions to the
   portable release package.
 - Documented PyQt6's GPLv3 terms and the corresponding source location.
+- Added real main-workspace and Gaze Control screenshots. The illustrated Milfy
+  model is not included in distributed files.
 
 ### v4.2.2 - 2026-11-27
 
