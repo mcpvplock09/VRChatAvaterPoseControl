@@ -6,7 +6,7 @@ a = Analysis(
     binaries=[],
     datas=[
         ('lang', 'lang'),
-        ('fbx/8590256991748008892.vrm', 'fbx'),
+        ('pmx/8590256991748008892.vrm', 'pmx'),
         ('THIRD_PARTY_NOTICES.md', '.'),
         ('apc_logo.png', '.'),
     ],

@@ -44,9 +44,10 @@ $requiredFiles = @(
     "README.md",
     "README.en.md",
     "README.ja.md",
+    "LICENSE",
     "version_info.txt",
     "VRChatAvaterPoseControl.spec",
-    "fbx\8590256991748008892.vrm",
+    "pmx\8590256991748008892.vrm",
     "THIRD_PARTY_NOTICES.md"
 )
 
@@ -82,10 +83,10 @@ $portableDir = Split-Path -Parent $exePath
 $portableUnityDir = Join-Path $portableDir "Unity"
 New-Item -ItemType Directory -Path $portableUnityDir -Force | Out-Null
 Copy-Item -LiteralPath $unityPackagePath -Destination (Join-Path $portableUnityDir (Split-Path -Leaf $unityPackagePath)) -Force
-foreach ($document in @("README.md", "README.en.md", "README.ja.md", "THIRD_PARTY_NOTICES.md")) {
+foreach ($document in @("LICENSE", "README.md", "README.en.md", "README.ja.md", "THIRD_PARTY_NOTICES.md")) {
     Copy-Item -LiteralPath (Join-Path $ProjectDir $document) -Destination (Join-Path $portableDir $document) -Force
 }
-$zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.2.2.zip"
+$zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.2.3.zip"
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force
 }

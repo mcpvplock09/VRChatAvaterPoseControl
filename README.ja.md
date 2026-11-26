@@ -15,6 +15,11 @@
   <strong>日本語</strong>
 </p>
 
+<p align="center">
+  <img alt="Version 4.2.3" src="https://img.shields.io/badge/version-4.2.3-6f42c1">
+  <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
+</p>
+
 > 本プロジェクトは Gemini と DeepSeek の支援を利用して開発されています。
 > 公開機能は人間による確認とテストを行っています。詳細は
 > [AI Assistance](#ai-assistance) を参照してください。
@@ -76,10 +81,10 @@ Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 から次を取得します。
 
-- `VRChatAvaterPoseControl_Portable_v4.2.2.zip`
+- `VRChatAvaterPoseControl_Portable_v4.2.3.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-デスクトップ版 4.2.2 と Unity Receiver 3.1.1 を組み合わせます。
+デスクトップ版 4.2.3 と Unity Receiver 3.1.1 を組み合わせます。
 
 ### 2. 検証と展開
 
@@ -88,7 +93,7 @@ Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
 3. フォルダー全体を保持し、EXE だけを移動しません。
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.2.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.3.zip -Algorithm SHA256
 ```
 
 EXE には Authenticode 署名がありません。SmartScreen が表示された場合、
@@ -114,7 +119,7 @@ VRChatAvaterPoseControl/
 │   ├── UnityAnim/
 │   ├── MMDAnim/
 │   └── AdobeMixamo/
-└── fbx/
+└── pmx/
     └── 8590256991748008892.vrm
 ```
 
@@ -281,7 +286,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 現在の確認結果：
 
 ```text
-48 passed
+50 passed
 Ran 6 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -295,11 +300,14 @@ Headless self-test: parser=ok channels=ok library=ok
 powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 ```
 
+ポータブルフォルダーには圧縮前に `LICENSE`、`THIRD_PARTY_NOTICES.md`、3 言語の
+README が含まれます。
+
 出力：
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/VRChatAvaterPoseControl_Portable_v4.2.2.zip
+dist/VRChatAvaterPoseControl_Portable_v4.2.3.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -317,7 +325,7 @@ VRChatAvaterPoseControl/
 ├── unity/VRChatAvaterPoseControl/ # NDMF + Modular Avatar Receiver
 ├── tests/
 ├── docs/
-├── fbx/                          # 公開用サンプル VRM
+├── pmx/                          # 公開用サンプル VRM
 ├── lang/
 ├── build_release.ps1
 ├── build_unitypackage.ps1
@@ -352,7 +360,7 @@ VRChatAvaterPoseControl/
 
 ## サードパーティモデル
 
-Release の `fbx/8590256991748008892.vrm` は VRoid Hub の
+Release の `pmx/8590256991748008892.vrm` は VRoid Hub の
 [AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)
 です。
 
@@ -392,6 +400,15 @@ VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実�
 
 ## 更新履歴
 
+### v4.2.3 - 2026-11-27
+
+- VRM モデルフォルダーを `fbx/` から `pmx/` へ変更しました。`.fbx` は
+  Adobe Mixamo のアニメーション形式として引き続き対応します。
+- 旧 `fbx/` モデルフォルダーを読み込まないことを確認する回帰テストを追加。
+- プロジェクトを `GPL-3.0-only` とし、完全な GPLv3 `LICENSE` を追加。
+- Windows ポータブル版へ `LICENSE`、`THIRD_PARTY_NOTICES.md`、3 言語の README を同梱。
+- PyQt6 の GPLv3 条件と対応するソースコードの場所を明記。
+
 ### v4.2.2 - 2026-11-27
 
 - アプリ名を `VRChatAvaterPoseControl`、Python パッケージを `apc` に変更。
@@ -417,11 +434,19 @@ VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実�
 
 ## License
 
-現在、リポジトリ直下に `LICENSE` はなく、プロジェクト全体のオープンソース
-ライセンスも宣言されていません。著作権は各作者に残ります。
+本プロジェクトの独自ソースコード、文書、ブランド素材は
+**GNU General Public License version 3 only（`GPL-3.0-only`）** で提供されます。
+完全な条項はルートの [LICENSE](LICENSE) にあります。
 
-サードパーティ依存関係はそれぞれのライセンスに従います。サンプル VRM は VRoid Hub
-の利用条件に従い、本プロジェクトのライセンスで再許諾されません。
+Copyright (C) 2026 mcpvplock09 and project contributors.
 
-特定のオープンソースライセンスを採用する場合は、著作権者がルートに `LICENSE` を
-追加して明示する必要があります。
+GPLv3 に従って使用、調査、改変、再配布できます。改変版やオブジェクトコードを
+配布する場合は、ソースコード提供、通知、同一ライセンスなどの GPLv3 条件を満たす
+必要があります。対応ソースはこのリポジトリから取得できます。
+
+PyQt6 は GPLv3 のオープンソース条件で使用しており、PyQt の商用ライセンスは保有して
+いません。その他の依存関係は各自のライセンスに従います。詳細は
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
+
+VRoid サンプル `pmx/8590256991748008892.vrm` は VRoid Hub の利用条件に従い、
+**本プロジェクトの GPLv3 ライセンスの対象外**です。CC0 でもありません。

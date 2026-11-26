@@ -15,6 +15,11 @@
   <a href="README.ja.md">日本語</a>
 </p>
 
+<p align="center">
+  <img alt="Version 4.2.3" src="https://img.shields.io/badge/version-4.2.3-6f42c1">
+  <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
+</p>
+
 > Development used Gemini and DeepSeek assistance. Released features were reviewed
 > and tested by a human. Review cautions are documented in
 > [AI Assistance](#ai-assistance).
@@ -75,10 +80,10 @@ The portable release includes Python. End users do not need to install it.
 Download these files from
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases):
 
-- `VRChatAvaterPoseControl_Portable_v4.2.2.zip`
+- `VRChatAvaterPoseControl_Portable_v4.2.3.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-Desktop v4.2.2 pairs with Unity receiver v3.1.1.
+Desktop v4.2.3 pairs with Unity receiver v3.1.1.
 
 ### Step 2: Verify and extract
 
@@ -87,7 +92,7 @@ Desktop v4.2.2 pairs with Unity receiver v3.1.1.
 3. Keep the whole folder together.
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.2.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.3.zip -Algorithm SHA256
 ```
 
 The executable is not Authenticode-signed. If SmartScreen warns, verify the file
@@ -122,7 +127,7 @@ VRChatAvaterPoseControl/
 │   └── AdobeMixamo/
 │       └── Waves/
 │           └── Cheerful Wave.fbx
-└── fbx/
+└── pmx/
     └── 8590256991748008892.vrm
 ```
 
@@ -294,10 +299,10 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-Current v4.2.2 verification:
+Current v4.2.3 verification:
 
 ```text
-48 passed
+50 passed
 Ran 6 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -311,11 +316,14 @@ Avatars, tracking hardware, GPU drivers, and MMD worlds.
 powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 ```
 
+The portable folder includes `LICENSE`, `THIRD_PARTY_NOTICES.md`, and all three
+README editions before it is compressed.
+
 Expected outputs:
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/VRChatAvaterPoseControl_Portable_v4.2.2.zip
+dist/VRChatAvaterPoseControl_Portable_v4.2.3.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -342,7 +350,7 @@ VRChatAvaterPoseControl/
 ├── unity/VRChatAvaterPoseControlTests/
 ├── tests/                        # unit, golden, OSC, gaze, and UI smoke tests
 ├── docs/                         # guide and release notes
-├── fbx/                          # released sample VRM
+├── pmx/                          # released sample VRM
 ├── lang/                         # en_US and zh_TW UI catalogues
 ├── build_release.ps1
 ├── build_unitypackage.ps1
@@ -382,7 +390,7 @@ not the same as a Force Text `.anim`.
 
 The release includes
 [AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)
-as `fbx/8590256991748008892.vrm`.
+as `pmx/8590256991748008892.vrm`.
 
 - It is not CC0; copyright is not waived.
 - Current conditions allow personal/corporate use, redistribution, and alteration.
@@ -423,6 +431,17 @@ specific Avatar and world stack.
 
 ## Changelog
 
+### v4.2.3 - 2026-11-27
+
+- Moved VRM models from `fbx/` to `pmx/`; `.fbx` remains an Adobe Mixamo
+  animation format.
+- Added regression coverage to ensure the model loader does not use the legacy
+  `fbx/` directory.
+- Relicensed the project as `GPL-3.0-only` and added the full GPLv3 license.
+- Added `LICENSE`, `THIRD_PARTY_NOTICES.md`, and the three README editions to the
+  portable release package.
+- Documented PyQt6's GPLv3 terms and the corresponding source location.
+
 ### v4.2.2 - 2026-11-27
 
 - Renamed the application to `VRChatAvaterPoseControl` and the Python package to
@@ -455,13 +474,20 @@ into this release.
 
 ## License
 
-The repository currently has no root `LICENSE` file and declares no project-wide
-open-source license. Copyright remains with the respective authors. No permission
-to copy, modify, redistribute, or commercially use the project is granted beyond
-applicable law or GitHub terms.
+The project's original source code, documentation, and branding assets are
+licensed under the **GNU General Public License version 3 only
+(`GPL-3.0-only`)**. The complete terms are in the root [LICENSE](LICENSE).
 
-Third-party dependencies retain their licenses. The sample VRM remains governed by
-its VRoid Hub conditions and is not relicensed by this project.
+Copyright (C) 2026 mcpvplock09 and project contributors.
 
-A specific open-source license requires a copyright-holder decision and a root
-`LICENSE` file.
+You may use, study, modify, and redistribute the project under GPLv3. If you
+distribute a modified version or object-code build, you must satisfy GPLv3's
+source-code, notice, and copyleft requirements. Corresponding source is available
+from this repository.
+
+PyQt6 is used under its GPLv3 open-source option; no PyQt commercial license is
+held by this project. Third-party components retain their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The VRoid sample `pmx/8590256991748008892.vrm` remains governed by its VRoid Hub
+conditions. It is **not covered by this project's GPLv3 license** and is not CC0.

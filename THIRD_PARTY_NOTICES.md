@@ -1,8 +1,29 @@
 # Third-Party Notices
 
+## PyQt6 and Qt
+
+- PyQt6 is copyright Riverbank Computing Limited and is used here under its
+  GNU GPL version 3 option. No Riverbank commercial license is held by this
+  project.
+- PyQt6 licensing information:
+  https://www.riverbankcomputing.com/software/pyqt
+- Riverbank license FAQ:
+  https://www.riverbankcomputing.com/commercial/license-faq
+- The bundled PyQt6 wheels include Qt under the licenses recorded in their
+  package metadata. Qt 6 licensing information:
+  https://doc.qt.io/qt-6/licensing.html
+- PyQt6 and Qt source-code distribution channels:
+  https://riverbankcomputing.com/software/pyqt/download
+  https://download.qt.io/official_releases/qt/
+
+The project-level GPLv3 terms are in the root `LICENSE`. The corresponding source
+for this project is published with the matching Release tag at:
+
+https://github.com/mcpvplock09/VRChatAvaterPoseControl
+
 ## VRoid sample avatar: AvatarSample_A
 
-- Project filename: `fbx/8590256991748008892.vrm`
+- Project filename: `pmx/8590256991748008892.vrm`
 - Source model: AvatarSample_A from VRoid Hub
 - Source page:
   https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604

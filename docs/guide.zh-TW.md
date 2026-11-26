@@ -115,6 +115,7 @@ Pose Studio 是非模態獨立視窗，與主舞台共用同一個串流引擎�
 ## 快取與設定
 
 - 設定檔：應用程式同目錄的 `settings.json`；不可寫時使用 `%APPDATA%`。
+- VRM／GLB 模型目錄：應用程式同目錄的 `pmx/`。
 - 姿勢解析快取：RAM、SQLite WAL 與 `.mcache`。
 - 姿勢縮圖：`.apc_cache/pose_thumbs` 與 SQLite。
 - 清除衍生快取不會刪除原始姿勢檔。

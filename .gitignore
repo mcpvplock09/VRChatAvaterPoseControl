@@ -33,5 +33,6 @@ unity_test_assets/
 
 # User-provided avatars are ignored. Only the documented VRoid sample model is
 # allowlisted for the release package.
-fbx/*
-!fbx/8590256991748008892.vrm
+fbx/
+pmx/*
+!pmx/8590256991748008892.vrm

@@ -16,10 +16,11 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.2.2" src="https://img.shields.io/badge/version-4.2.2-6f42c1">
+  <img alt="Version 4.2.3" src="https://img.shields.io/badge/version-4.2.3-6f42c1">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB">
   <img alt="VRChat OSC" src="https://img.shields.io/badge/VRChat-OSC-ff4d8d">
+  <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
 > 本專案使用 Gemini 與 DeepSeek 協助開發，發佈功能均經人工審查與測試。
@@ -89,10 +90,10 @@ Windows 可攜版已包含 Python 執行環境。一般使用者不需要另外�
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 下載：
 
-- `VRChatAvaterPoseControl_Portable_v4.2.2.zip`：桌面程式。
+- `VRChatAvaterPoseControl_Portable_v4.2.3.zip`：桌面程式。
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`：VRChat Avatar 接收器。
 
-桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.2.2`，搭配 Unity
+桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.2.3`，搭配 Unity
 Receiver `3.1.1`。
 
 ### 2. 驗證並解壓縮
@@ -104,7 +105,7 @@ Receiver `3.1.1`。
 PowerShell 驗證方式：
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.2.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.3.zip -Algorithm SHA256
 ```
 
 目前 EXE 沒有 Authenticode 數位簽章。若 Windows SmartScreen 顯示警告，請先確認
@@ -144,7 +145,7 @@ VRChatAvaterPoseControl/
 │   └── AdobeMixamo/
 │       └── Waves/
 │           └── Cheerful Wave.fbx
-└── fbx/
+└── pmx/
     └── 8590256991748008892.vrm
 ```
 
@@ -357,10 +358,10 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-v4.2.2 目前驗證結果：
+v4.2.3 目前驗證結果：
 
 ```text
-48 passed
+50 passed
 Ran 6 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -380,13 +381,14 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 2. 用 PyInstaller 產生 Windows 可攜程式。
 3. 建立 Unity `.unitypackage`。
 4. 將 Unity 套件放進可攜版的 `Unity` 子目錄。
-5. 產生 `VRChatAvaterPoseControl_Portable_v4.2.2.zip`。
+5. 複製 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與中英日 README。
+6. 產生 `VRChatAvaterPoseControl_Portable_v4.2.3.zip`。
 
 預期輸出：
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/VRChatAvaterPoseControl_Portable_v4.2.2.zip
+dist/VRChatAvaterPoseControl_Portable_v4.2.3.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -421,7 +423,7 @@ VRChatAvaterPoseControl/
 ├── unity/VRChatAvaterPoseControlTests/
 ├── tests/                        # 單元、Golden、OSC 與 UI Smoke
 ├── docs/                         # 使用指南與 Release Notes
-├── fbx/                          # 發佈用 AvatarSample_A VRM
+├── pmx/                          # 發佈用 AvatarSample_A VRM
 ├── lang/                         # 繁體中文與英文介面語系
 ├── build_release.ps1
 ├── build_unitypackage.ps1
@@ -473,7 +475,7 @@ VRChatAvaterPoseControl/
 
 ## 第三方模型與授權
 
-Release 使用的 `fbx/8590256991748008892.vrm` 是 VRoid Hub 的
+Release 使用的 `pmx/8590256991748008892.vrm` 是 VRoid Hub 的
 [AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604)。
 
 - 不是 CC0，著作權未放棄。
@@ -533,6 +535,14 @@ AI 協作程式碼仍可能出現：
 
 ## 更新紀錄
 
+### v4.2.3 - 2026-11-27
+
+- 將 VRM 模型目錄由 `fbx/` 改為 `pmx/`；`.fbx` 仍保留為 Mixamo 動畫格式。
+- 新增目錄回歸測試，確認程式不再從舊 `fbx/` 模型目錄載入 VRM。
+- 專案採用 `GPL-3.0-only`，加入完整 GPLv3 `LICENSE`。
+- Windows 可攜包會附上 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與三語 README。
+- 將 PyQt6 的 GPLv3 授權來源與專案原始碼位置補進第三方聲明。
+
 ### v4.2.2 - 2026-11-27
 
 - 正式更名為 `VRChatAvaterPoseControl`，Python 套件改名為 `apc`。
@@ -578,12 +588,17 @@ Git Tag；歷史正式版本仍以 `v4.0.0`、`v3.1.1`、`v3.1.0`、`v3.0`、`v2
 
 ## License
 
-目前 Repository 沒有根目錄 `LICENSE` 檔，也沒有宣告專案整體的開源授權。除了
-適用法律或 GitHub 條款提供的權利外，不另外授予複製、修改、再散布或商業使用本
-專案程式碼的權利。
+本專案的原始碼、文件與原創品牌資源採用 **GNU General Public License version 3
+only（`GPL-3.0-only`）**。完整條文位於根目錄 [LICENSE](LICENSE)。
 
-第三方套件保留各自授權。`8590256991748008892.vrm` 使用 VRoid Hub 的模型條件，
-不是 CC0；本專案不會把它重新授權，也不會授權使用者收費再散布模型原始資料。
+Copyright (C) 2026 mcpvplock09 and project contributors.
 
-若需要以特定開源授權重用本專案，請先聯絡 Repository Owner。正式採用 MIT、
-Apache-2.0 或其他授權時，應由著作權人加入根目錄 `LICENSE`。
+你可以依照 GPLv3 使用、研究、修改與再散布本專案；散布修改版本或執行檔時，必須
+遵守 GPLv3 的原始碼、授權通知與相同授權要求。對應原始碼可從本 Repository 取得。
+
+PyQt6 使用 GPLv3 開源授權；本專案沒有購買商業授權，因此不提供與 GPLv3 不相容的
+專有授權。其他第三方套件保留各自授權，詳見
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+`pmx/8590256991748008892.vrm` 仍依 VRoid Hub 的模型條件提供，**不適用本專案的
+GPLv3 授權**，也不是 CC0。
