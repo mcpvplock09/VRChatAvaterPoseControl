@@ -87,6 +87,16 @@ def test_engine_evaluates_mirror_and_offsets_without_background_thread():
     assert engine._thread is None
 
 
+def test_engine_streams_neutral_t_pose_without_animation():
+    transport = RecordingTransport()
+    engine = TDMStreamEngine(ApcOSCClient(transport=transport))
+    assert engine.anim is None
+    engine.pose_enabled = True
+    engine.set_channel_offset(15, 0.25, transmit_now=True)
+    assert engine.current_values[15] != engine.base_values[15]
+    assert transport.packets
+
+
 def test_engine_transmit_emits_tdm_and_direct_packets():
     transport = RecordingTransport()
     engine = TDMStreamEngine(ApcOSCClient(transport=transport))

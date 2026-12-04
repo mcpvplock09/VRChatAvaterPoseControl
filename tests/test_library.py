@@ -7,7 +7,7 @@ from apc.formats import parse_animation
 from apc.library import (
     AnimationRepository,
     filter_categories_by_query,
-    scan_all_three_source_tabs,
+    scan_all_source_tabs,
     scan_categories,
 )
 from apc.library.scanner import SUPPORTED_POSE_EXTENSIONS
@@ -18,23 +18,78 @@ from apc.ui.library_types import (
 )
 
 
-def test_scan_preserves_source_tab_and_excludes_dae(tmp_path):
-    for tab, ext in (
-        ("UnityAnim", ".anim"),
-        ("MMDAnim", ".vmd"),
-        ("AdobeMixamo", ".fbx"),
+def test_scan_unified_category_splits_by_extension(tmp_path):
+    folder = tmp_path / "Shared"
+    folder.mkdir()
+    for filename in (
+        "unity.anim",
+        "unity.json",
+        "mmd.vmd",
+        "mmd.vpd",
+        "ignored.fbx",
+        "ignored.bvh",
+        "legacy.dae",
     ):
-        folder = tmp_path / tab / "cat"
-        folder.mkdir(parents=True)
-        (folder / f"pose{ext}").write_bytes(b"x")
-    (tmp_path / "UnityAnim" / "legacy.dae").write_bytes(b"<COLLADA/>")
+        (folder / filename).write_bytes(b"x")
 
-    tabs = scan_all_three_source_tabs(str(tmp_path))
-    assert set(tabs) == {"UnityAnim", "MMDAnim", "AdobeMixamo"}
+    tabs = scan_all_source_tabs(str(tmp_path))
+    assert set(tabs) == {"UnityAnim", "MMDAnim"}
+    unity_entries = [
+        entry
+        for category in tabs["UnityAnim"]
+        if not category.is_all_bucket
+        for entry in category.entries
+    ]
+    assert sorted(entry.display_name for entry in unity_entries) == ["unity", "unity"]
+    assert {
+        entry.filepath.rsplit(".", 1)[-1]
+        for entry in unity_entries
+    } == {"anim", "json"}
+    assert {
+        entry.filepath.rsplit(".", 1)[-1]
+        for category in tabs["MMDAnim"]
+        if not category.is_all_bucket
+        for entry in category.entries
+    } == {"vmd", "vpd"}
     for tab, categories in tabs.items():
         assert categories and categories[0].is_all_bucket
         assert all(entry.source_tab == tab for cat in categories for entry in cat.entries)
+        assert [
+            cat.category_name for cat in categories if not cat.is_all_bucket
+        ] == ["Shared"]
+    assert not any(
+        entry.filepath.endswith((".fbx", ".bvh", ".dae"))
+        for categories in tabs.values()
+        for category in categories
+        for entry in category.entries
+    )
     assert ".dae" not in SUPPORTED_POSE_EXTENSIONS
+
+
+def test_scan_legacy_source_folders_is_transparent(tmp_path):
+    unity_folder = tmp_path / "UnityAnim" / "SetA"
+    mmd_folder = tmp_path / "MMDAnim" / "SetA"
+    ignored_folder = tmp_path / "AdobeMixamo" / "SetA"
+    for folder in (unity_folder, mmd_folder, ignored_folder):
+        folder.mkdir(parents=True)
+    (unity_folder / "1.anim").write_bytes(b"x")
+    (mmd_folder / "1.vmd").write_bytes(b"x")
+    (mmd_folder / "2.vpd").write_bytes(b"x")
+    (ignored_folder / "old.fbx").write_bytes(b"x")
+
+    tabs = scan_all_source_tabs(str(tmp_path))
+    unity_categories = [c for c in tabs["UnityAnim"] if not c.is_all_bucket]
+    mmd_categories = [c for c in tabs["MMDAnim"] if not c.is_all_bucket]
+    assert [c.category_name for c in unity_categories] == ["SetA"]
+    assert [c.category_name for c in mmd_categories] == ["SetA"]
+    assert [e.display_name for e in unity_categories[0].entries] == ["1"]
+    assert [e.display_name for e in mmd_categories[0].entries] == ["1", "2"]
+    assert not any(
+        entry.filepath.endswith(".fbx")
+        for categories in tabs.values()
+        for category in categories
+        for entry in category.entries
+    )
 
 
 def test_repository_hit_and_miss_are_identical(tmp_path):

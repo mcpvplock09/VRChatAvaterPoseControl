@@ -19,7 +19,7 @@ from apc.core.osc import ApcOSCClient, ApcOSCListener
 from apc.core.stream import TDMStreamEngine
 from apc.formats import parse_animation
 from apc.i18n import Translator
-from apc.library import AnimationRepository, scan_all_three_source_tabs
+from apc.library import AnimationRepository, scan_all_source_tabs
 from apc.paths import get_application_base_dir
 from apc.rendering.quality import AdaptiveQuality
 
@@ -73,7 +73,7 @@ class MainController(QObject):
         self.tabs: Dict[str, Any] = {}
         self.active_tab = "UnityAnim"
         self.current_pose_path: Optional[str] = None
-        self.current_pose_name = "No Pose Loaded"
+        self.current_pose_name = ""
         self.eye_yaw_deg = self.settings.gaze.yaw_deg
         self.eye_pitch_deg = self.settings.gaze.pitch_deg
         self.native_stage = False
@@ -89,7 +89,7 @@ class MainController(QObject):
 
     def scan(self) -> None:
         try:
-            self.tabs = scan_all_three_source_tabs(self.library_root)
+            self.tabs = scan_all_source_tabs(self.library_root)
         except OSError as exc:
             self.status.emit(str(exc))
             self.tabs = {}
@@ -108,6 +108,8 @@ class MainController(QObject):
         self.language_changed.emit(self.translator.language)
 
     def set_source_tab(self, tab: str) -> None:
+        if tab not in self.tabs:
+            return
         self.active_tab = tab
         self.library_ready.emit(self.tabs)
 
@@ -132,7 +134,7 @@ class MainController(QObject):
         self.engine.is_playing = False
         self.engine.load_animation(parsed, force_resync=True)
         self.current_pose_path = path
-        self.current_pose_name = parsed.name
+        self.current_pose_name = os.path.splitext(os.path.basename(path))[0]
         self.record_pose_used(path)
         if autoplay and parsed.duration > 0.05:
             self.engine.is_playing = True
@@ -140,7 +142,7 @@ class MainController(QObject):
             self.engine.force_resend_all()
             self.engine.transmit_current_state()
         self._mark_dirty()
-        self.pose_changed.emit(parsed.name)
+        self.pose_changed.emit(self.current_pose_name)
 
     def record_pose_used(self, path: str) -> None:
         recent = [path] + [
@@ -161,6 +163,8 @@ class MainController(QObject):
         self.config_store.save()
 
     def play(self) -> None:
+        if self.engine.anim is None:
+            return
         self.engine.is_playing = True
         self._mark_dirty()
 
@@ -372,7 +376,7 @@ class MainController(QObject):
     def request_frame(self, camera: Dict[str, float]) -> None:
         if self.native_stage:
             return
-        if not self.settings.stage.live_3d or not self.engine.anim:
+        if not self.settings.stage.live_3d:
             return
         with self._mailbox_lock:
             self._mailbox = {

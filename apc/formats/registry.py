@@ -7,13 +7,11 @@ from typing import List, Sequence
 
 from apc.core.animation import ParsedAnimation
 from apc.formats.base import AnimationParseError, AnimationParser, ParsedSource
-from apc.formats.bvh import BvhParser
-from apc.formats.fbx import FbxParser
 from apc.formats.mmd import VmdParser, VpdParser
 from apc.formats.unity import UnityAnimParser, UnityJsonParser
 
 
-SUPPORTED_SUFFIXES = (".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh")
+SUPPORTED_SUFFIXES = (".anim", ".json", ".vmd", ".vpd")
 
 
 class AnimationParserRegistry:
@@ -24,8 +22,6 @@ class AnimationParserRegistry:
             else [
                 VmdParser(),
                 VpdParser(),
-                FbxParser(),
-                BvhParser(),
                 UnityJsonParser(),
                 UnityAnimParser(),
             ]
@@ -49,11 +45,16 @@ class AnimationParserRegistry:
             data=data,
             suffix=file_path.suffix.lower(),
         )
+        if source.suffix and source.suffix not in SUPPORTED_SUFFIXES:
+            raise AnimationParseError(
+                f"Unsupported animation format: {source.suffix}. "
+                "Supported formats: .anim, .json, .vmd, .vpd"
+            )
         parser = self.find(source)
         if parser is None:
             raise AnimationParseError(
                 f"Unsupported animation format: {file_path.suffix or '(unknown)'}. "
-                "Supported formats: .anim, .json, .vmd, .vpd, .fbx, .bvh"
+                "Supported formats: .anim, .json, .vmd, .vpd"
             )
         return parser.parse(source)
 

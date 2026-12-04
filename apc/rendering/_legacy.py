@@ -5677,7 +5677,7 @@ def batch_generate_thumbnails_for_directory(
     for dirpath, dirnames, filenames in os.walk(pose_root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for fn in sorted(filenames):
-            if fn.lower().endswith((".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh")):
+            if fn.lower().endswith((".anim", ".json", ".vmd", ".vpd")):
                 anim_files.append(os.path.join(dirpath, fn))
 
     total = len(anim_files)

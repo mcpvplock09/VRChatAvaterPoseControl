@@ -5,7 +5,7 @@
 <h1 align="center">VRChatAvaterPoseControl</h1>
 
 <p align="center">
-  將 Unity、MMD 與 Mixamo 動作轉成 VRChat Humanoid 93 頻道姿勢，<br>
+  將 Unity 與 MMD 動作轉成 VRChat Humanoid 93 頻道姿勢，<br>
   在同一個工作區完成預覽、微調、瞳孔方向控制與 OSC 播放。
 </p>
 
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.2.3" src="https://img.shields.io/badge/version-4.2.3-6f42c1">
+  <img alt="Version 4.3.0" src="https://img.shields.io/badge/version-4.3.0-6f42c1">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB">
   <img alt="VRChat OSC" src="https://img.shields.io/badge/VRChat-OSC-ff4d8d">
@@ -34,6 +34,11 @@
 > 本專案使用 Gemini 與 DeepSeek 協助開發，發佈功能均經人工審查與測試。
 > 詳細範圍與 AI 程式碼風險請見 [AI Assistance](#ai-assistance)。
 
+> [!IMPORTANT]
+> VRChatAvaterPoseControl 是獨立的第三方工具，與 VRChat Inc.、Unity
+> Technologies、FaceEmo、Lume Optic 或 Milfy 原作者沒有官方隸屬、合作、贊助或
+> 背書關係。
+
 ## 專案簡介
 
 **VRChatAvaterPoseControl**（簡稱 **APC**）把「整理動作檔、在角色上預覽、微調、
@@ -43,7 +48,6 @@
 
 - Unity 常見 `.anim` 或編輯器匯出的 `.json`
 - MikuMikuDance 常見 `.vmd` 與 `.vpd`
-- Mixamo 常見 `.fbx` 與 `.bvh`
 
 APC 會把這些檔案解析成共同的 93 頻道 Humanoid 模型，包含 89 個 Unity Humanoid
 肌肉頻道，以及 Root Pitch、Roll、Yaw、Height 四個根姿勢頻道。你可以在 VRM／GLB
@@ -51,7 +55,7 @@ APC 會把這些檔案解析成共同的 93 頻道 Humanoid 模型，包含 89 �
 
 ```mermaid
 flowchart LR
-    A["Unity / MMD / Mixamo"] --> B["動作解析"]
+    A["Unity / MMD"] --> B["動作解析"]
     B --> C["93 頻道 Humanoid"]
     C --> D["VRM 3D 預覽與 Gizmo"]
     C --> E["OSC"]
@@ -67,30 +71,30 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 
 | 功能 | 說明 |
 | --- | --- |
-| 多格式動作 | Unity `.anim`／`.json`、MMD `.vmd`／`.vpd`、Mixamo `.fbx`／`.bvh` |
+| 多格式動作 | Unity `.anim`／`.json`、MMD `.vmd`／`.vpd` |
 | 93 頻道 | 89 個 Humanoid 肌肉頻道＋4 個 Root 頻道，包含 40 個手指頻道 |
 | OSC 播放 | 預設 `127.0.0.1:9000`，支援直接參數與 TDM 同步匯流排 |
 | 3D 舞台 | VRM／GLB 即時預覽、GPU 加速、畫質自適應與軟體渲染回退 |
-| 姿勢資料庫 | Unity／MMD／Mixamo 三分頁、搜尋、排序、封面、縮圖與三種畫廊視圖 |
+| 姿勢資料庫 | Unity／MMD 兩分頁，分類資料夾可混放格式；支援搜尋、排序、封面、縮圖與三種畫廊視圖 |
 | 關節微調 | 17 關節 Gizmo、93 頻道控制、左右鏡像、頭頸與胸／上胸聯動 |
 | 姿勢匯出 | 將目前微調結果輸出為 Unity `.anim` |
 | 瞳孔方向 | 持續鎖定 VRChat 原生 `/tracking/eye`，可選 FaceEmo 安全覆寫 |
 | Lume Optic | **開發者專屬、實驗性**的形態鍵相容路線，不是一般使用者必要功能 |
 | 雙語介面 | 程式介面目前支援繁體中文與英文；README 另提供日文版本 |
-| 可攜式發佈 | Windows 可攜版 ZIP 與獨立 Unity `.unitypackage` |
+| 安裝與發佈 | Windows 安裝程式、可攜版 ZIP 與獨立 Unity `.unitypackage` |
 
 ## 系統需求
 
-### 使用可攜版
+### 安裝版與可攜版
 
 - Windows 10 或 Windows 11，64 位元。
-- 要傳送到 VRChat 時需要 VRChat 與 VRChat Avatar 3.0 專案。
-- Unity 2022.3。
-- VRChat Avatars SDK 3.5.0 以上。
-- NDMF 1.14.1 以上、2.0 以下。
-- Modular Avatar 1.17.1 以上、2.0 以下。
+- 只做桌面預覽時，不需要安裝 Unity。
+- 要傳送到 VRChat 時，需要 VRChat 與 VRChat Avatar 3.0 專案。
+- Unity Receiver 使用 Unity 2022.3、VRChat Avatars SDK 3.5.0 以上。
+- Unity Receiver 使用 NDMF 1.14.1 以上、2.0 以下。
+- Unity Receiver 使用 Modular Avatar 1.17.1 以上、2.0 以下。
 
-Windows 可攜版已包含 Python 執行環境。一般使用者不需要另外安裝 Python。
+安裝版與可攜版都包含 Python 執行環境。一般使用者不需要另外安裝 Python。
 
 ### 從原始碼執行
 
@@ -98,32 +102,69 @@ Windows 可攜版已包含 Python 執行環境。一般使用者不需要另外�
 - PyQt6 可運作的 64 位元桌面環境。
 - `requirements.txt` 內的套件。
 
-## 第一次使用：Windows 可攜版
+## 安裝 APC
+
+### Windows 安裝程式：推薦給一般使用者
+
+1. 前往 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)。
+2. 下載 `VRChatAvaterPoseControl-4.3.0-Setup.exe`。
+3. 執行安裝程式，依需要勾選桌面捷徑，按完成。
+
+安裝特性：
+
+- 安裝到 `%LOCALAPPDATA%\Programs\VRChatAvaterPoseControl`。
+- 不需要管理員權限，也不需要安裝 Python。
+- 升級時保留 `settings.json`、`AvaterPose/` 與 `VRM/`。
+- 解除安裝預設保留使用者資料；只有互動式解除安裝時明確選擇刪除，才會移除
+  `settings.json`、`AvaterPose/` 與 `VRM/`。
+
+> [!WARNING]
+> 安裝程式目前沒有 Authenticode 數位簽章。Windows SmartScreen 可能顯示「未知
+> 發行者」。請先確認下載自本專案的 GitHub Releases，並比對 SHA-256。
+
+### Windows 可攜版
+
+1. 下載 `VRChatAvaterPoseControl_Portable_v4.3.0.zip`。
+2. 完整解壓縮到本機資料夾。
+3. 執行 `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe`。
+
+請不要在 ZIP 預覽視窗中直接啟動 EXE。
+
+### Unity Receiver
+
+桌面程式與 Unity Receiver 分開下載。需要把姿勢套用到 VRChat 角色時，另外下載
+`VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`。
+
+## 第一次啟動與設定
 
 第一次使用時，照下列順序操作即可。
 
-### 1. 下載 Release
+### 1. 取得下載檔
 
 前往
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 下載：
 
-- `VRChatAvaterPoseControl_Portable_v4.2.3.zip`：桌面程式。
+- `VRChatAvaterPoseControl-4.3.0-Setup.exe`：Windows 安裝程式，建議一般使用者使用。
+- `VRChatAvaterPoseControl_Portable_v4.3.0.zip`：桌面程式。
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`：VRChat Avatar 接收器。
 
-桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.2.3`，搭配 Unity
+桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.3.0`，搭配 Unity
 Receiver `3.1.1`。
 
-### 2. 驗證並解壓縮
+### 2. 安裝或解壓縮
+
+安裝程式會處理程式檔案與 Start Menu 捷徑。可攜版則需要自行解壓縮。
 
 1. 使用 Release 提供的 `SHA256SUMS.txt` 核對下載檔。
-2. 將 ZIP 解壓縮到可寫入的位置，例如 `D:\Tools\VRChatAvaterPoseControl`。
-3. 保留整個資料夾，不要只複製 EXE。
+2. 安裝版直接執行 Setup；可攜版解壓縮到可寫入的位置，例如
+   `D:\Tools\VRChatAvaterPoseControl`。
+3. 可攜版請保留整個資料夾，不要只複製 EXE。
 
 PowerShell 驗證方式：
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.3.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.0.zip -Algorithm SHA256
 ```
 
 目前 EXE 沒有 Authenticode 數位簽章。若 Windows SmartScreen 顯示警告，請先確認
@@ -131,7 +172,13 @@ Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.3.zip -Algorithm SHA256
 
 ### 3. 啟動程式
 
-執行：
+安裝版從 Start Menu 或桌面捷徑啟動，預設安裝位置為：
+
+```text
+%LOCALAPPDATA%\Programs\VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
+```
+
+可攜版執行：
 
 ```text
 VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
@@ -148,41 +195,43 @@ VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
 
 ### 4. 加入動作檔
 
-依照格式放入對應來源分頁：
+檔案可以混放在同一分類資料夾，APC 會依副檔名分入 Unity 或 MMD 分頁：
 
 ```text
 VRChatAvaterPoseControl/
 ├── VRChatAvaterPoseControl.exe
 ├── AvaterPose/
-│   ├── UnityAnim/
-│   │   └── Standing/
-│   │       └── Smile Pose.anim
-│   ├── MMDAnim/
-│   │   └── Dance/
-│   │       └── Routine.vmd
-│   └── AdobeMixamo/
-│       └── Waves/
-│           └── Cheerful Wave.fbx
+│   ├── Standing/
+│   │   ├── Smile.anim
+│   │   └── Relaxed.vpd
+│   └── Dance/
+│       ├── Routine.vmd
+│       └── Wave.json
 └── VRM/
     └── 8590256991748008892.vrm
 ```
 
-- `UnityAnim`：`.anim`、`.json`
-- `MMDAnim`：`.vmd`、`.vpd`
-- `AdobeMixamo`：`.fbx`、`.bvh`
+- Unity：`.anim`、`.json`
+- MMD：`.vmd`、`.vpd`
+
+舊版的根目錄 `UnityAnim/`、`MMDAnim/` 仍可直接使用，分類名稱會自動省略這一層。
+`.fbx`、`.bvh` 已不再作為動作格式掃描或載入。
 
 分類資料夾可以放入 `cover.jpg`、`cover.jpeg` 或 `cover.png` 作為封面。也可以
 在單一姿勢旁放置 `<姿勢名稱>.preview.png` 作為自訂預覽圖。
 
 ### 5. 掃描與載入姿勢
 
-1. 在左側選擇 `UnityAnim`、`MMDAnim` 或 `AdobeMixamo`。
+1. 在左側選擇 Unity 或 MMD 分頁。
 2. 加入檔案後按「掃描」。
 3. 選擇分類。
 4. 雙擊姿勢，或使用畫廊的套用操作。
 5. 動作應出現在中央 3D 舞台；多畫格動作會依設定播放。
 
 第一次產生縮圖與解析動作時可能需要稍等。完成後會使用 SQLite 與磁碟快取。
+
+啟動時預設不選取任何動作，舞台顯示可手動串流的 T-pose。播放控制要等選取
+動作後才會啟用；串流列會顯示「未選擇」或「已選擇：檔名」。
 
 ### 6. 選擇 VRM
 
@@ -380,10 +429,10 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-v4.2.3 目前驗證結果：
+v4.3.0 目前驗證結果：
 
 ```text
-50 passed
+54 passed
 Ran 6 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -404,13 +453,15 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 3. 建立 Unity `.unitypackage`。
 4. 將 Unity 套件放進可攜版的 `Unity` 子目錄。
 5. 複製 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與中英日 README。
-6. 產生 `VRChatAvaterPoseControl_Portable_v4.2.3.zip`。
+6. 使用 Inno Setup 6 產生 Windows 安裝程式。
+7. 產生 `VRChatAvaterPoseControl_Portable_v4.3.0.zip`。
 
 預期輸出：
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/VRChatAvaterPoseControl_Portable_v4.2.3.zip
+dist/installer/VRChatAvaterPoseControl-4.3.0-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.3.0.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -437,7 +488,7 @@ VRChatAvaterPoseControl/
 ├── start.py / start.bat          # 原始碼與 Windows 啟動器
 ├── apc/
 │   ├── core/                     # 動作模型、OSC、串流與 Gaze
-│   ├── formats/                  # Parser Registry 與六種格式
+│   ├── formats/                  # Parser Registry 與四種格式
 │   ├── library/                  # 掃描、SQLite／磁碟快取
 │   ├── rendering/                # VRM 載入、蒙皮、渲染與縮圖
 │   └── ui/                       # PyQt6 舞台、資料庫、Gizmo、Gaze
@@ -445,6 +496,8 @@ VRChatAvaterPoseControl/
 ├── unity/VRChatAvaterPoseControlTests/
 ├── tests/                        # 單元、Golden、OSC 與 UI Smoke
 ├── docs/                         # 使用指南與 Release Notes
+├── installer/                    # Inno Setup 安裝程式設定
+├── scripts/                      # 安裝程式建置腳本
 ├── VRM/                          # 發佈用 AvatarSample_A VRM
 ├── lang/                         # 繁體中文與英文介面語系
 ├── build_release.ps1
@@ -452,6 +505,9 @@ VRChatAvaterPoseControl/
 ├── verify_unitypackage.ps1
 └── VRChatAvaterPoseControl.spec
 ```
+
+建置安裝程式需要本機已安裝 Inno Setup 6。使用者不需要安裝 Inno Setup 或
+Python。
 
 ## 疑難排解
 
@@ -562,6 +618,14 @@ AI 協作程式碼仍可能出現：
 相容層尤其屬於實驗性開發者功能，不應視為所有角色都已驗證的通用保證。
 
 ## 更新紀錄
+
+### v4.3.0 - 2026-12-04
+
+- 姿勢庫改為依副檔名分成 Unity／MMD 兩分頁，分類資料夾可混放格式。
+- 舊根目錄 `UnityAnim/`、`MMDAnim/` 仍相容；`AdobeMixamo/` 不再掃描。
+- 移除 Mixamo `.fbx`／`.bvh` 動作解析、測試與文件說明。
+- 啟動時不自動選取動作，舞台保留可手動串流的 T-pose。
+- 畫廊保留原始檔名；串流列顯示「未選擇」或「已選擇：檔名」。
 
 ### v4.2.3 - 2026-11-27
 

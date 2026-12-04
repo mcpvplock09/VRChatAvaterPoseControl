@@ -36,12 +36,20 @@ class StageFirstUiSmoke(unittest.TestCase):
 
     def test_window_builds_loads_static_pose_and_unity_handles(self):
         from apc.config import ConfigStore
+        from apc.core.models import MUSCLE_TABLE
         from apc.ui.controller import MainController
         from apc.ui.main_window import MainWindow
         from apc.ui.joints import MAJOR_JOINT_SPEC_BY_KEY
 
         store = ConfigStore(Path(self._tmp.name) / "settings.json")
         store.load()
+        fixture_pose = (
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "inputs"
+            / "unity_cute_peace.anim"
+        )
+        store.data.library.recent_pose_paths = [str(fixture_pose)]
         store.save()
         controller = MainController(store)
         window = MainWindow(controller)
@@ -52,6 +60,16 @@ class StageFirstUiSmoke(unittest.TestCase):
         self.assertTrue(hasattr(window, "playback_bar"))
         self.assertFalse(window.workbench_drawer.isVisible())
         self.assertFalse(hasattr(window, "tweak_summary_label"))
+        self.assertIsNone(controller.current_pose_path)
+        self.assertIsNone(controller.engine.anim)
+        self.assertFalse(window.play_button.isEnabled())
+        self.assertTrue(window.enable_stream_button.isEnabled())
+        self.assertTrue(
+            all(
+                controller.engine.current_values[muscle.channel_id] == muscle.rest_value
+                for muscle in MUSCLE_TABLE
+            )
+        )
         window._toggle_workbench()
         self.app.processEvents()
         self.assertTrue(window.workbench_drawer.isVisible())
@@ -166,6 +184,12 @@ class StageFirstUiSmoke(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(window.brand_label.text(), "VRChatAvaterPoseControl")
         self.assertEqual(window.gaze_studio_button.text(), "視線控制")
+        self.assertEqual(window.pose_label.text(), "未選擇")
+        self.assertEqual(window.active_pose_tag.text(), "未選擇")
+        self.assertEqual(
+            set(window.library_pane.source_buttons),
+            {"UnityAnim", "MMDAnim"},
+        )
         self.assertEqual(window.library_pane.title_label.text(), "姿勢資料庫")
         self.assertEqual(window.dock.tabText(0), "姿勢微調")
 
@@ -175,13 +199,14 @@ class StageFirstUiSmoke(unittest.TestCase):
         controller.status.connect(status_messages.append)
         controller.load_pose(invalid_recent, autoplay=False)
         self.assertTrue(status_messages)
-        fixture_pose = Path(__file__).resolve().parent / "fixtures" / "inputs" / "unity_cute_peace.anim"
         window.controller.load_pose(
             str(fixture_pose),
             autoplay=False,
         )
         QTest.qWait(1200)
-        self.assertEqual(window.pose_label.text(), "Cute_Peace_Pose")
+        self.assertEqual(window.pose_label.text(), "unity_cute_peace")
+        self.assertEqual(window.active_pose_tag.text(), "已選擇：unity_cute_peace")
+        self.assertTrue(window.play_button.isEnabled())
         self.assertGreaterEqual(len(window.gizmo.projected), 19)
         self.assertIsNone(window.gizmo.selected_joint)
         self.assertNotIn(invalid_recent, controller.settings.library.recent_pose_paths)
@@ -318,23 +343,31 @@ class StageFirstUiSmoke(unittest.TestCase):
         back_depth = StageViewport.depth_from_camera_z(-1.0, 0.0, 2.0)
         self.assertLess(front_depth, back_depth)
 
-    def test_numeric_pose_cards_reflect_selection_state(self):
+    def test_gallery_preserves_original_numeric_filename(self):
         from apc.i18n import Translator
-        from apc.library.models import PoseFileEntry
+        from apc.library.models import CategoryInfo, PoseFileEntry
         from apc.ui.library_pane import PoseLibraryPane
 
         pane = PoseLibraryPane(Translator(language="zh_TW"))
-        first = PoseFileEntry("1", "/tmp/category/1.anim", "Category")
-        second = PoseFileEntry("1", "/tmp/other/1.anim", "Other")
-        self.assertEqual(pane._pose_card_title(first), "未選擇")
-        pane._current_pose_path = first.filepath
-        self.assertEqual(pane._pose_card_title(first), "已選擇：1")
-        self.assertEqual(pane._pose_card_title(second), "未選擇")
-        pose = PoseFileEntry("Standing", "/tmp/category/Standing.anim", "Category")
-        self.assertEqual(pane._pose_card_title(pose), "Standing")
+        entries = [
+            PoseFileEntry("1", "/tmp/category/1.anim", "Category"),
+            PoseFileEntry("2", "/tmp/category/2.vmd", "Category"),
+        ]
+        category = CategoryInfo("Category", "/tmp/category", entries)
+        pane.tabs = {"UnityAnim": [category]}
+        pane.active_tab = "UnityAnim"
+        pane._selected_category = category
+        pane._apply_filter("")
+        model = pane.gallery_panel.model
+        self.assertEqual(
+            model.data(model.index(0), Qt.ItemDataRole.UserRole).title,
+            "1",
+        )
         pane.deleteLater()
 
     def test_pose_load_auto_sends_when_stream_is_enabled(self):
+        import shutil
+
         from apc.config import ConfigStore
         from apc.core.osc import ApcOSCClient
         from apc.ui.controller import MainController
@@ -352,20 +385,24 @@ class StageFirstUiSmoke(unittest.TestCase):
             ConfigStore(Path(self._tmp.name) / "osc-settings.json"),
             osc_client=ApcOSCClient(transport=transport),
         )
+        numeric_pose = Path(self._tmp.name) / "1.anim"
+        shutil.copyfile(
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "inputs"
+            / "unity_cute_peace.anim",
+            numeric_pose,
+        )
         try:
+            self.assertIsNone(controller.engine.anim)
             controller.set_stream_enabled(True)
-            transport.packets.clear()
-            controller.load_pose(
-                str(
-                    Path(__file__).resolve().parent
-                    / "fixtures"
-                    / "inputs"
-                    / "unity_cute_peace.anim"
-                ),
-                autoplay=False,
-            )
             QTest.qWait(100)
             self.assertTrue(transport.packets)
+            transport.packets.clear()
+            controller.load_pose(str(numeric_pose), autoplay=False)
+            QTest.qWait(100)
+            self.assertTrue(transport.packets)
+            self.assertEqual(controller.current_pose_name, "1")
         finally:
             controller.shutdown()
 

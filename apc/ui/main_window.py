@@ -240,7 +240,6 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._update_library_layout)
         QTimer.singleShot(0, self._position_workbench_drawer)
         self.controller.scan()
-        QTimer.singleShot(0, self._restore_startup_pose)
 
     def _build_stream_bar(self) -> None:
         layout = QHBoxLayout(self.stream_bar)
@@ -486,6 +485,56 @@ class MainWindow(QMainWindow):
             )
         )
 
+    def _update_pose_readouts(self) -> None:
+        has_pose = bool(
+            self.controller.current_pose_path
+            and self.controller.current_pose_name
+        )
+        no_pose_text = self.controller.tr("v4.header.no_pose", "Not selected")
+        display_name = (
+            self.controller.current_pose_name if has_pose else no_pose_text
+        )
+        self.pose_label.setText(display_name)
+        self.active_pose_tag.setText(
+            self.controller.tr(
+                "v4.stream.selected_pose",
+                "Selected: {name}",
+                name=self.controller.current_pose_name,
+            )
+            if has_pose
+            else no_pose_text
+        )
+        if hasattr(self, "status_pose_label"):
+            self.status_pose_label.setText(
+                self.controller.tr(
+                    "v4.status.active_pose",
+                    "Active: {name}",
+                    name=self.controller.current_pose_name,
+                )
+                if has_pose
+                else self.controller.tr(
+                    "v4.status.no_pose",
+                    "Active pose: Not selected",
+                )
+            )
+        self._update_playback_controls()
+
+    def _update_playback_controls(self) -> None:
+        has_animation = self.controller.engine.anim is not None
+        for widget in (
+            self.play_button,
+            self.pause_button,
+            self.stop_button,
+            self.timeline_slider,
+            self.loop_check,
+        ):
+            widget.setEnabled(has_animation)
+        if not has_animation:
+            self.timeline_slider.blockSignals(True)
+            self.timeline_slider.setValue(0)
+            self.timeline_slider.blockSignals(False)
+            self.time_label.setText("0.00s / 0.00s")
+
     def _on_timeline_changed(self, value: int) -> None:
         if self.controller.engine.anim:
             duration = max(0.0167, self.controller.engine.anim.duration)
@@ -549,7 +598,6 @@ class MainWindow(QMainWindow):
         self.dock.cache_cleared.connect(controller.scan)
         self.dock.settings_changed.connect(self._apply_settings)
         self.dock.root_edit.setText(controller.library_root)
-        self.library_pane.set_current_pose_path(controller.current_pose_path or "")
 
     def _open_pose_studio(self) -> None:
         if self._pose_studio_ref is not None:
@@ -590,22 +638,6 @@ class MainWindow(QMainWindow):
         self._gaze_studio_ref.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._gaze_studio_ref.destroyed.connect(self._on_gaze_studio_destroyed)
         self._gaze_studio_ref.show()
-
-    def _restore_startup_pose(self) -> None:
-        if self.controller.current_pose_path:
-            return
-        candidates = [
-            path
-            for path in self.controller.settings.library.recent_pose_paths
-            if os.path.isfile(path)
-        ]
-        if not candidates:
-            for category in self.controller.tabs.get(self.controller.active_tab, []):
-                if not category.is_all_bucket and category.entries:
-                    candidates = [category.entries[0].filepath]
-                    break
-        if candidates:
-            self.controller.load_pose(candidates[0], autoplay=False)
 
     def _on_pose_studio_destroyed(self) -> None:
         self._pose_studio_ref = None
@@ -669,11 +701,6 @@ class MainWindow(QMainWindow):
                 "VRChatAvaterPoseControl",
             )
         )
-        self.pose_label.setText(
-            self.controller.current_pose_name
-            if self.controller.current_pose_name != "No Pose Loaded"
-            else self.controller.tr("v4.header.no_pose", "No pose loaded")
-        )
         self.osc_label.setText(
             self.controller.tr(
                 "v4.header.osc",
@@ -708,11 +735,6 @@ class MainWindow(QMainWindow):
             self.controller.tr("v4.workbench.collapse", "Collapse")
         )
         self._update_workbench_text()
-        self.active_pose_tag.setText(
-            self.controller.current_pose_name
-            if self.controller.current_pose_name != "No Pose Loaded"
-            else self.controller.tr("v4.header.no_pose", "No pose loaded")
-        )
         self.enable_stream_button.setText(self.controller.tr("v4.stream.enable", "Enable Stream"))
         self.freeze_button.setText(self.controller.tr("v4.stream.freeze", "Freeze"))
         self.mirror_stream_button.setText(self.controller.tr("v4.stream.mirror", "Mirror"))
@@ -766,13 +788,7 @@ class MainWindow(QMainWindow):
                 "● STREAMING",
             )
         )
-        self.status_pose_label.setText(
-            self.controller.tr(
-                "v4.status.active_pose",
-                "Active: {name}",
-                name=self.controller.current_pose_name,
-            )
-        )
+        self._update_pose_readouts()
         self.statusBar().showMessage(self.controller.tr("v4.status.ready", "Ready"))
 
     def _on_frame(self, image, joints) -> None:
@@ -811,6 +827,11 @@ class MainWindow(QMainWindow):
                 self.timeline_slider.setValue(int(round(engine.current_time / duration * 1000)))
                 self.timeline_slider.blockSignals(False)
             self.time_label.setText(f"{engine.current_time:.2f}s / {duration:.2f}s")
+        else:
+            self.timeline_slider.blockSignals(True)
+            self.timeline_slider.setValue(0)
+            self.timeline_slider.blockSignals(False)
+            self.time_label.setText("0.00s / 0.00s")
         self.height_label.setText(f"{int(self.height_slider.value())}%")
         for channel, label in (
             (90, "P"), (91, "R"), (92, "Y"), (93, "H"),
@@ -825,16 +846,8 @@ class MainWindow(QMainWindow):
         if self.controller.engine.is_playing or self._stage_dirty:
             self._request_render()
 
-    def _on_pose_changed(self, name: str) -> None:
-        self.pose_label.setText(name)
-        self.active_pose_tag.setText(name)
-        if hasattr(self, "status_pose_label"):
-            self.status_pose_label.setText(
-                self.controller.tr("v4.status.active_pose", "Active: {name}", name=name)
-            )
-        self.library_pane.set_current_pose_path(
-            self.controller.current_pose_path or ""
-        )
+    def _on_pose_changed(self, _name: str) -> None:
+        self._update_pose_readouts()
         self.library_pane.refresh_pose_sort()
         self._stage_dirty = True
         self._request_render()

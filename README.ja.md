@@ -5,7 +5,7 @@
 <h1 align="center">VRChatAvaterPoseControl</h1>
 
 <p align="center">
-  Unity、MMD、Mixamo のモーションを VRChat Humanoid の 93 チャンネル姿勢へ変換し、<br>
+  Unity、MMD のモーションを VRChat Humanoid の 93 チャンネル姿勢へ変換し、<br>
   プレビュー、調整、視線制御、OSC 配信を 1 つの画面で行います。
 </p>
 
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.2.3" src="https://img.shields.io/badge/version-4.2.3-6f42c1">
+  <img alt="Version 4.3.0" src="https://img.shields.io/badge/version-4.3.0-6f42c1">
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
@@ -32,6 +32,11 @@
 > 公開機能は人間による確認とテストを行っています。詳細は
 > [AI Assistance](#ai-assistance) を参照してください。
 
+> [!IMPORTANT]
+> VRChatAvaterPoseControl は独立したサードパーティツールです。VRChat Inc.、
+> Unity Technologies、FaceEmo、Lume Optic、Milfy 原作者との公式な提携、
+> 承認、推奨関係はありません。
+
 ## プロジェクト概要
 
 **VRChatAvaterPoseControl**（略称 **APC**）は、モーション形式の変換、VRM 上での
@@ -41,7 +46,6 @@
 
 - Unity `.anim` / `.json`
 - MikuMikuDance `.vmd` / `.vpd`
-- Mixamo `.fbx` / `.bvh`
 
 読み込んだデータは、89 個の Unity Humanoid 筋肉チャンネルと Root の Pitch、
 Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
@@ -53,28 +57,29 @@ Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
 
 | 機能 | 内容 |
 | --- | --- |
-| モーション入力 | Unity、MMD、Mixamo の計 6 形式 |
+| モーション入力 | Unity `.anim` / `.json`、MMD `.vmd` / `.vpd` |
 | 姿勢制御 | 89 Humanoid 筋肉＋4 Root、指 40 チャンネルを含む |
 | OSC | `APC/...` の直接パラメーターと TDM 同期バス |
 | 3D ステージ | VRM/GLB、GPU 加速、自動画質、ソフトウェア描画フォールバック |
-| ポーズライブラリ | Unity/MMD/Mixamo タブ、検索、並べ替え、カバー、サムネイル |
+| ポーズライブラリ | Unity/MMD タブ、混在カテゴリ、検索、並べ替え、カバー、サムネイル |
 | 調整機能 | 17 関節 Gizmo、93 チャンネル、左右ミラー、`.anim` 出力 |
 | 視線制御 | VRChat 標準 `/tracking/eye` の持続ロック、FaceEmo 用安全オーバーライド |
 | Lume Optic | **開発者専用・実験的**なブレンドシェイプ互換機能 |
 | 言語 | アプリ UI は繁体字中国語と英語。README は中国語・英語・日本語 |
+| 配布形式 | Windows インストーラー、ポータブル ZIP、Unity `.unitypackage` |
 
 ## 必要環境
 
-### ポータブル版
+### インストール版・ポータブル版
 
 - Windows 10 / Windows 11 64-bit
-- VRChat へ配信する場合は VRChat と Avatar 3.0 プロジェクト
-- Unity 2022.3
-- VRChat Avatars SDK 3.5.0 以上
-- NDMF 1.14.1 以上、2.0 未満
-- Modular Avatar 1.17.1 以上、2.0 未満
+- デスクトップでプレビューするだけなら Unity は不要です。
+- VRChat へ配信する場合は VRChat と Avatar 3.0 プロジェクトが必要です。
+- Unity Receiver には Unity 2022.3 と VRChat Avatars SDK 3.5.0 以上が必要です。
+- Unity Receiver には NDMF 1.14.1 以上、2.0 未満が必要です。
+- Unity Receiver には Modular Avatar 1.17.1 以上、2.0 未満が必要です。
 
-ポータブル版には Python が含まれます。
+インストール版とポータブル版には Python が含まれます。
 
 ### ソースから実行
 
@@ -82,32 +87,69 @@ Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
 - PyQt6 が動作する 64-bit デスクトップ環境
 - `requirements.txt` の依存パッケージ
 
+## APC のインストール
+
+### Windows インストーラー：一般利用に推奨
+
+1. [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
+   を開きます。
+2. `VRChatAvaterPoseControl-4.3.0-Setup.exe` をダウンロードします。
+3. インストーラーを実行し、必要ならデスクトップショートカットを選びます。
+
+インストール先は
+`%LOCALAPPDATA%\Programs\VRChatAvaterPoseControl` です。管理者権限や別途の
+Python インストールは不要です。アップグレード時は `settings.json`、
+`AvaterPose/`、`VRM/` を保持します。
+
+> [!WARNING]
+> インストーラーには Authenticode 署名がありません。SmartScreen が未知の発行元
+> を表示する場合があります。GitHub Releases からのダウンロードと SHA-256 を
+> 確認してから実行してください。
+
+### ポータブル ZIP
+
+1. `VRChatAvaterPoseControl_Portable_v4.3.0.zip` をダウンロードします。
+2. ZIP 全体をローカルフォルダーへ展開します。
+3. `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe` を実行します。
+
+ZIP プレビュー内から直接起動しないでください。
+
 ## 初回セットアップ
 
-### 1. Release をダウンロード
+### 1. Release ファイルを取得
 
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 から次を取得します。
 
-- `VRChatAvaterPoseControl_Portable_v4.2.3.zip`
+- `VRChatAvaterPoseControl-4.3.0-Setup.exe`
+- `VRChatAvaterPoseControl_Portable_v4.3.0.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-デスクトップ版 4.2.3 と Unity Receiver 3.1.1 を組み合わせます。
+デスクトップ版 4.3.0 と Unity Receiver 3.1.1 を組み合わせます。
 
-### 2. 検証と展開
+### 2. インストールまたは展開
 
 1. `SHA256SUMS.txt` でダウンロードファイルを確認します。
-2. 書き込み可能なフォルダーへ ZIP を展開します。
-3. フォルダー全体を保持し、EXE だけを移動しません。
+2. インストーラーを実行するか、書き込み可能なフォルダーへ ZIP を展開します。
+3. ポータブル版ではフォルダー全体を保持し、EXE だけを移動しません。
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.3.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.0.zip -Algorithm SHA256
 ```
 
 EXE には Authenticode 署名がありません。SmartScreen が表示された場合、
 配布元と SHA-256 を確認してください。
 
 ### 3. アプリを起動
+
+インストール版はスタートメニューまたはデスクトップショートカットから起動します。
+既定のインストール先は次のとおりです。
+
+```text
+%LOCALAPPDATA%\Programs\VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
+```
+
+ポータブル版：
 
 ```text
 VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
@@ -124,16 +166,22 @@ VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
 VRChatAvaterPoseControl/
 ├── VRChatAvaterPoseControl.exe
 ├── AvaterPose/
-│   ├── UnityAnim/
-│   ├── MMDAnim/
-│   └── AdobeMixamo/
+│   ├── Standing/
+│   │   ├── Smile.anim
+│   │   └── Relaxed.vpd
+│   └── Dance/
+│       ├── Routine.vmd
+│       └── Wave.json
 └── VRM/
     └── 8590256991748008892.vrm
 ```
 
-- `UnityAnim`: `.anim`, `.json`
-- `MMDAnim`: `.vmd`, `.vpd`
-- `AdobeMixamo`: `.fbx`, `.bvh`
+- Unity: `.anim`, `.json`
+- MMD: `.vmd`, `.vpd`
+
+旧ルートの `UnityAnim/`、`MMDAnim/` も引き続き読み込めます。表示されるカテゴリ名
+からは、このラッパーフォルダーを除きます。`.fbx` と `.bvh` はモーション形式として
+スキャン・読み込みしません。
 
 カテゴリには `cover.jpg`、`cover.jpeg`、`cover.png` を使用できます。個別の
 ポーズには `<pose-name>.preview.png` を置けます。
@@ -147,6 +195,10 @@ VRChatAvaterPoseControl/
 5. 中央の 3D ステージで結果を確認します。
 
 最初の解析とサムネイル生成には時間がかかる場合があります。
+
+起動時はポーズを選択しません。ステージには手動配信できる T-pose が表示され、
+ポーズを選ぶまで再生コントロールは無効になります。配信バーは「未選択」または
+「選択済み：ファイル名」を表示します。
 
 ### 6. VRM を選択
 
@@ -298,7 +350,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 現在の確認結果：
 
 ```text
-50 passed
+54 passed
 Ran 6 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -319,9 +371,13 @@ README が含まれます。
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/VRChatAvaterPoseControl_Portable_v4.2.3.zip
+dist/installer/VRChatAvaterPoseControl-4.3.0-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.3.0.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
+
+インストーラーのビルドには Inno Setup 6 が必要です。エンドユーザーは
+Inno Setup や Python を別途インストールする必要はありません。
 
 Unity パッケージだけをビルド：
 
@@ -418,6 +474,15 @@ VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実�
 の確認漏れに注意してください。Lume Optic 互換層は特に実験的な開発者向け機能です。
 
 ## 更新履歴
+
+### v4.3.0 - 2026-12-04
+
+- ポーズライブラリを拡張子で Unity／MMD に分け、同じカテゴリ内の混在配置に対応。
+- 旧 `UnityAnim/`、`MMDAnim/` は引き続き互換対象ですが、`AdobeMixamo/` はスキャンしません。
+- Mixamo `.fbx` / `.bvh` の解析、テスト、現行ドキュメントの対応を削除。
+- 起動時にポーズを自動選択せず、手動配信できる T-pose を表示。
+- ギャラリーは元のファイル名を表示し、配信バーは「未選択」または
+  「選択済み：ファイル名」を表示。
 
 ### v4.2.3 - 2026-11-27
 

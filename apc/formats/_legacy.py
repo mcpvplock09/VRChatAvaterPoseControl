@@ -850,7 +850,7 @@ def _parse_rotation_and_euler_curves(
 
 
 # ==============================================================================
-# 4B. MMD (`.vmd` / `.vpd`) & ADOBE MIXAMO (`.fbx` / `.bvh`) PARSERS
+# 4B. MMD (`.vmd` / `.vpd`) PARSERS
 #     3D Quaternion Swing-Twist Inverse Solver + Analytic 2-Bone IK + Kinematic Grounding
 # ==============================================================================
 
@@ -859,16 +859,13 @@ SUPPORTED_POSE_EXTENSIONS: Tuple[str, ...] = (
     ".json",
     ".vmd",
     ".vpd",
-    ".fbx",
-    ".bvh",
 )
 
-POSE_SOURCE_TAB_KEYS: Tuple[str, ...] = ("UnityAnim", "MMDAnim", "AdobeMixamo")
+POSE_SOURCE_TAB_KEYS: Tuple[str, ...] = ("UnityAnim", "MMDAnim")
 
 POSE_SOURCE_TAB_EXTENSIONS: Dict[str, Tuple[str, ...]] = {
     "UnityAnim": (".anim", ".json"),
     "MMDAnim": (".vmd", ".vpd"),
-    "AdobeMixamo": (".fbx", ".bvh"),
 }
 
 # MMD standard Japanese & English bone names (pure ASCII \uXXXX escapes -> 0 CJK chars in code)
@@ -2263,8 +2260,6 @@ def _parse_unity_anim_file_uncached(filepath: str) -> ParsedAnimation:
     Universal Multi-Format Animation & Pose Parser:
       - MMD `.vmd` (`Vocaloid Motion Data 0002` / `Vocaloid Motion Data file`)
       - MMD `.vpd` (`Vocaloid Pose Data file`)
-      - Adobe Mixamo `.fbx` (Kaydara Binary FBX & ASCII FBX)
-      - Adobe Mixamo `.bvh` (Biovision Hierarchy)
       - Unity `.anim` (Force Text YAML `FloatCurves`, `m_MuscleClip`, `m_EulerCurves`, `m_RotationCurves`) & `.json`
     """
     ext = os.path.splitext(filepath)[1].lower()
@@ -2277,18 +2272,12 @@ def _parse_unity_anim_file_uncached(filepath: str) -> ParsedAnimation:
     if ext == ".vpd" or b"Vocaloid Pose Data" in raw_bytes[:64]:
         return _parse_mmd_vpd_bytes(raw_bytes, filepath)
 
-    if ext == ".fbx" or raw_bytes.startswith(b"Kaydara FBX Binary") or b"FBXHeaderExtension" in raw_bytes[:512]:
-        return _parse_mixamo_fbx_bytes(raw_bytes, filepath)
-
-    if ext == ".bvh" or raw_bytes.lstrip()[:9].upper() == b"HIERARCHY":
-        return _parse_mixamo_bvh_text(raw_bytes.decode("utf-8", errors="ignore"), filepath)
-
     if raw_bytes[:8].startswith(b"UnityFS") or (b"%YAML" not in raw_bytes[:256] and not raw_bytes.lstrip().startswith(b"{")):
         raise ValueError(
             _tr(
                 "dialog.binary_anim_err",
                 "This file is in an unsupported binary serialization format.\n"
-                "Please use Unity Force Text (.anim), MMD (.vmd/.vpd), or Adobe Mixamo (.fbx/.bvh).",
+                "Please use Unity Force Text (.anim/.json) or MMD (.vmd/.vpd).",
             )
         )
 

@@ -26,6 +26,14 @@ def test_unsupported_dae_is_rejected(tmp_path):
         parse_animation(str(fixture))
 
 
+@pytest.mark.parametrize("suffix", (".fbx", ".bvh"))
+def test_removed_mixamo_formats_are_rejected(tmp_path, suffix):
+    fixture = tmp_path / f"pose{suffix}"
+    fixture.write_bytes(b"unsupported")
+    with pytest.raises(AnimationParseError):
+        parse_animation(str(fixture))
+
+
 def test_unsupported_binary_unity_serialization_is_rejected(tmp_path):
     fixture = tmp_path / "clip.anim"
     fixture.write_bytes(b"UnityFS\x00\x00\x00\x00binary")
@@ -35,8 +43,8 @@ def test_unsupported_binary_unity_serialization_is_rejected(tmp_path):
 
 def test_registry_reports_exact_supported_suffixes():
     registry = AnimationParserRegistry()
-    assert set(SUPPORTED_SUFFIXES) == {".anim", ".json", ".vmd", ".vpd", ".fbx", ".bvh"}
-    assert len(registry.parsers) == 6
+    assert set(SUPPORTED_SUFFIXES) == {".anim", ".json", ".vmd", ".vpd"}
+    assert len(registry.parsers) == 4
 
 
 def test_json_parser_uses_extensionless_sniff(tmp_path):

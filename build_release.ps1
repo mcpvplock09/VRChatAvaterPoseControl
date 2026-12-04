@@ -47,6 +47,10 @@ $requiredFiles = @(
     "docs\images\main-window.png",
     "docs\images\gaze-control.png",
     "LICENSE",
+    "installer\VRChatAvaterPoseControl.iss",
+    "installer\languages\ChineseSimplified.isl",
+    "installer\languages\ChineseTraditional.isl",
+    "scripts\build_installer.ps1",
     "version_info.txt",
     "VRChatAvaterPoseControl.spec",
     "VRM\8590256991748008892.vrm",
@@ -92,12 +96,23 @@ $portableImageDir = Join-Path $portableDir "docs\images"
 New-Item -ItemType Directory -Path $portableImageDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $ProjectDir "docs\images\main-window.png") -Destination (Join-Path $portableImageDir "main-window.png") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectDir "docs\images\gaze-control.png") -Destination (Join-Path $portableImageDir "gaze-control.png") -Force
-$zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.2.3.zip"
+$zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.3.0.zip"
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force
 }
 Compress-Archive -LiteralPath $portableDir -DestinationPath $zipPath -CompressionLevel Optimal
 $zipHash = Get-FileHash -LiteralPath $zipPath -Algorithm SHA256
+
+$installerBuilder = Join-Path $ProjectDir "scripts\build_installer.ps1"
+& powershell -NoProfile -ExecutionPolicy Bypass -File $installerBuilder -Root $ProjectDir
+if ($LASTEXITCODE -ne 0) {
+    throw "Windows installer build failed with exit code $LASTEXITCODE"
+}
+$installerPath = Join-Path $ProjectDir "dist\installer\VRChatAvaterPoseControl-4.3.0-Setup.exe"
+if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+    throw "Expected installer was not produced: $installerPath"
+}
+$installerHash = Get-FileHash -LiteralPath $installerPath -Algorithm SHA256
 
 Write-Host ""
 Write-Host "Built: $($file.FullName)"
@@ -106,3 +121,5 @@ Write-Host "EXE SHA256: $($hash.Hash)"
 Write-Host "UnityPackage: $unityPackagePath"
 Write-Host "ZIP:   $zipPath"
 Write-Host "ZIP SHA256: $($zipHash.Hash)"
+Write-Host "Installer: $installerPath"
+Write-Host "Installer SHA256: $($installerHash.Hash)"

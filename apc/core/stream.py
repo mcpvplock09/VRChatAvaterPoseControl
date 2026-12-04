@@ -183,7 +183,7 @@ class TDMStreamEngine:
         self.osc = osc_client
         self._clock = clock or time.perf_counter
         self._waiter = waiter or time.sleep
-        self.anim: Optional[ParsedAnimation] = builtin_demo_animation()
+        self.anim: Optional[ParsedAnimation] = None
 
         self.is_playing: bool = False
         self.loop: bool = True
@@ -527,9 +527,7 @@ class TDMStreamEngine:
         return os.path.abspath(filepath)
 
     def _evaluate_unlocked(self, t: float) -> None:
-        if not self.anim:
-            return
-        sampled = self.anim.sample_all(t)
+        sampled = self.anim.sample_all(t) if self.anim else {}
         for m in MUSCLE_TABLE:
             ch_id = m.channel_id
             fallback = m.rest_value if self.use_natural_rest_fallback else 0.0
@@ -635,7 +633,7 @@ class TDMStreamEngine:
         return selected
 
     def transmit_current_state(self) -> None:
-        if not self.pose_enabled or self.pose_frozen or not self.anim:
+        if not self.pose_enabled or self.pose_frozen:
             return
 
         with self._lock:

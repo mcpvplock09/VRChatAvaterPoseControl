@@ -13,7 +13,7 @@ from pathlib import Path
 from apc.core.models import MUSCLE_TABLE
 from apc.core.stream import builtin_demo_animation
 from apc.formats import parse_animation
-from apc.library import scan_all_three_source_tabs
+from apc.library import scan_all_source_tabs
 from apc.version import __version__
 
 
@@ -23,7 +23,6 @@ def _headless_self_test() -> int:
         for tab, ext in (
             ("UnityAnim", ".json"),
             ("MMDAnim", ".vpd"),
-            ("AdobeMixamo", ".bvh"),
         ):
             folder = library / tab
             folder.mkdir(parents=True)
@@ -35,7 +34,7 @@ def _headless_self_test() -> int:
         )
         parsed = parse_animation(str(clip))
         assert parsed.name == "SelfTest"
-        assert len(scan_all_three_source_tabs(str(library))) == 3
+        assert len(scan_all_source_tabs(str(library))) == 2
     assert len(MUSCLE_TABLE) == 93
     assert builtin_demo_animation().duration == 3.0
     print(f"[SelfTest] version={__version__} parser=ok channels=ok library=ok")

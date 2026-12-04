@@ -216,6 +216,11 @@ QPushButton:checked, QPushButton#Primary {{
     border-color: {p.mint};
     font-weight: 700;
 }}
+QPushButton#Primary:disabled {{
+    background: {p.card};
+    color: {p.secondary};
+    border-color: {p.border};
+}}
 QPushButton[role="accent"]:checked {{
     background: {p.pink};
     color: #ffffff;

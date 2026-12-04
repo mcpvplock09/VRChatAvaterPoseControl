@@ -28,7 +28,7 @@ def _manifest():
 def test_parser_registry_reproduces_legacy_goldens():
     manifest = _manifest()
     assert manifest["manifest_version"] == 1
-    assert len(manifest["entries"]) >= 8
+    assert len(manifest["entries"]) == 5
     for name, entry in manifest["entries"].items():
         fixture = FIXTURE_DIR / name
         assert fixture.is_file(), f"missing fixture {name}"

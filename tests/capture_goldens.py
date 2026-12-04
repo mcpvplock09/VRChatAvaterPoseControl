@@ -27,9 +27,6 @@ FIXTURES = [
     "unity_json_pose.json",
     "mmd_energetic_stage.vmd",
     "mmd_kawaii_heart.vpd",
-    "mixamo_cheerful_wave.fbx",
-    "mixamo_static_ascii.fbx",
-    "mixamo_rhythm_groove.bvh",
 ]
 
 

@@ -5,7 +5,7 @@
 <h1 align="center">VRChatAvaterPoseControl</h1>
 
 <p align="center">
-  Convert Unity, MMD, and Mixamo animation into a VRChat Humanoid 93-channel pose.<br>
+  Convert Unity and MMD animation into a VRChat Humanoid 93-channel pose.<br>
   Preview, tune, control gaze, and stream it from one desktop workspace.
 </p>
 
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.2.3" src="https://img.shields.io/badge/version-4.2.3-6f42c1">
+  <img alt="Version 4.3.0" src="https://img.shields.io/badge/version-4.3.0-6f42c1">
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
@@ -32,6 +32,11 @@
 > and tested by a human. Review cautions are documented in
 > [AI Assistance](#ai-assistance).
 
+> [!IMPORTANT]
+> VRChatAvaterPoseControl is an independent third-party tool. It is not affiliated
+> with, endorsed by, or sponsored by VRChat Inc., Unity Technologies, FaceEmo,
+> Lume Optic, or the original Milfy creator.
+
 ## What this project does
 
 **VRChatAvaterPoseControl**, abbreviated **APC**, is a Windows desktop application
@@ -39,8 +44,8 @@ for a workflow that is usually split across several tools: reading an animation
 file, previewing it on an avatar, adjusting the pose, and sending the result to
 VRChat over OSC.
 
-APC reads Unity `.anim` / `.json`, MikuMikuDance `.vmd` / `.vpd`, and Mixamo
-`.fbx` / `.bvh` files into one shared animation model. It maps that model onto 89
+APC reads Unity `.anim` / `.json` and MikuMikuDance `.vmd` / `.vpd` files into one
+shared animation model. It maps that model onto 89
 Unity Humanoid muscle channels and four root channels, then displays the result on a
 VRM/GLB stage.
 
@@ -51,29 +56,30 @@ FX/Action animator layers, and an in-game expression menu during Avatar build.
 
 | Area | Capability |
 | --- | --- |
-| Input formats | Unity `.anim` / `.json`, MMD `.vmd` / `.vpd`, Mixamo `.fbx` / `.bvh` |
+| Input formats | Unity `.anim` / `.json`, MMD `.vmd` / `.vpd` |
 | Humanoid channels | 89 muscles plus root pitch, roll, yaw, and height; includes 40 finger channels |
 | OSC | Direct `APC/...` parameters and optional TDM synchronized buses |
 | 3D stage | VRM/GLB loading, GPU acceleration, adaptive quality, and software fallback |
-| Pose library | Three source tabs, search, sorting, covers, thumbnails, and three gallery views |
+| Pose library | Unity and MMD tabs with mixed-format category folders, search, sorting, covers, thumbnails, and three gallery views |
 | Pose editing | 17-joint Gizmo, all-channel tuning, left/right mirroring, and `.anim` export |
 | Gaze | Persistent native VRChat Eye Look lock with optional FaceEmo-safe override |
 | Lume Optic | **Developer-only, experimental** blendshape compatibility route |
 | Language | Application UI: English and Traditional Chinese. README: Chinese, English, Japanese |
-| Distribution | Portable Windows ZIP and a separate Unity `.unitypackage` |
+| Distribution | Windows installer, portable ZIP, and a separate Unity `.unitypackage` |
 
 ## Requirements
 
-### Portable release
+### Installed or portable release
 
 - Windows 10 or Windows 11, 64-bit.
-- VRChat and a VRChat Avatar 3.0 project only for streaming.
-- Unity 2022.3 for the receiver.
-- VRChat Avatars SDK 3.5.0 or newer.
-- NDMF 1.14.1 or newer, below 2.0.
-- Modular Avatar 1.17.1 or newer, below 2.0.
+- Desktop preview only: Unity is not required.
+- VRChat and a VRChat Avatar 3.0 project are required for streaming to VRChat.
+- Unity Receiver: Unity 2022.3 and VRChat Avatars SDK 3.5.0 or newer.
+- Unity Receiver: NDMF 1.14.1 or newer, below 2.0.
+- Unity Receiver: Modular Avatar 1.17.1 or newer, below 2.0.
 
-The portable release includes Python. End users do not need to install it.
+The installer and portable release include Python. End users do not need to
+install it separately.
 
 ### Source checkout
 
@@ -81,26 +87,63 @@ The portable release includes Python. End users do not need to install it.
 - A 64-bit desktop environment with a working PyQt6 installation.
 - Packages from `requirements.txt`.
 
-## First-time use
+## Install APC
 
-### Step 1: Download the release
+### Windows installer: recommended
+
+1. Open [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases).
+2. Download `VRChatAvaterPoseControl-4.3.0-Setup.exe`.
+3. Run the installer, choose whether to create a desktop shortcut, and finish.
+
+Installation behavior:
+
+- Installs to `%LOCALAPPDATA%\Programs\VRChatAvaterPoseControl`.
+- Does not require administrator access or a separate Python installation.
+- Keeps `settings.json`, `AvaterPose/`, and `VRM/` during upgrades.
+- Interactive uninstall keeps user data unless the user explicitly chooses to
+  remove those folders.
+
+> [!WARNING]
+> The installer is not Authenticode-signed. SmartScreen may show an unknown
+> publisher. Verify the GitHub Release source and SHA-256 before running it.
+
+### Portable ZIP
+
+1. Download `VRChatAvaterPoseControl_Portable_v4.3.0.zip`.
+2. Extract the complete archive to a local folder.
+3. Run `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe`.
+
+Do not launch the executable from inside the ZIP preview.
+
+### Unity receiver
+
+Download `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage` separately when the
+streamed pose needs to be applied to a VRChat Avatar.
+
+## First-time setup
+
+### Step 1: Get the release files
 
 Download these files from
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases):
 
-- `VRChatAvaterPoseControl_Portable_v4.2.3.zip`
+- `VRChatAvaterPoseControl-4.3.0-Setup.exe`
+- `VRChatAvaterPoseControl_Portable_v4.3.0.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-Desktop v4.2.3 pairs with Unity receiver v3.1.1.
+Desktop v4.3.0 pairs with Unity receiver v3.1.1.
 
-### Step 2: Verify and extract
+### Step 2: Install or extract
 
-1. Verify the downloaded ZIP against `SHA256SUMS.txt`.
-2. Extract the ZIP to a writable folder.
-3. Keep the whole folder together.
+The installer handles program files and Start Menu shortcuts. The portable build
+must be extracted manually.
+
+1. Verify the downloaded file against `SHA256SUMS.txt`.
+2. Run the installer, or extract the ZIP to a writable folder.
+3. Keep the entire portable folder together.
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.2.3.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.0.zip -Algorithm SHA256
 ```
 
 The executable is not Authenticode-signed. If SmartScreen warns, verify the file
@@ -108,7 +151,13 @@ source and SHA-256 before running it.
 
 ### Step 3: Start the application
 
-Run:
+Installed version, from the Start Menu or desktop shortcut:
+
+```text
+%LOCALAPPDATA%\Programs\VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
+```
+
+Portable version:
 
 ```text
 VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe
@@ -126,22 +175,22 @@ The historical folder spelling `AvaterPose` is intentional.
 VRChatAvaterPoseControl/
 ├── VRChatAvaterPoseControl.exe
 ├── AvaterPose/
-│   ├── UnityAnim/
-│   │   └── Standing/
-│   │       └── Smile Pose.anim
-│   ├── MMDAnim/
-│   │   └── Dance/
-│   │       └── Routine.vmd
-│   └── AdobeMixamo/
-│       └── Waves/
-│           └── Cheerful Wave.fbx
+│   ├── Standing/
+│   │   ├── Smile.anim
+│   │   └── Relaxed.vpd
+│   └── Dance/
+│       ├── Routine.vmd
+│       └── Wave.json
 └── VRM/
     └── 8590256991748008892.vrm
 ```
 
-- `UnityAnim`: `.anim`, `.json`
-- `MMDAnim`: `.vmd`, `.vpd`
-- `AdobeMixamo`: `.fbx`, `.bvh`
+- Unity: `.anim`, `.json`
+- MMD: `.vmd`, `.vpd`
+
+Legacy root folders named `UnityAnim/` and `MMDAnim/` remain supported; the wrapper
+folder is omitted from the displayed category name. `.fbx` and `.bvh` are no longer
+scanned or loaded as animation formats.
 
 Use `cover.jpg`, `cover.jpeg`, or `cover.png` for a category cover. A sidecar
 `<pose-name>.preview.png` can provide a custom pose thumbnail.
@@ -156,6 +205,10 @@ Use `cover.jpg`, `cover.jpeg`, or `cover.png` for a category cover. A sidecar
 
 The first parse and thumbnail can take longer. Later loads use SQLite and disk
 caches.
+
+No pose is selected at startup. The stage shows a manually streamable T-pose, and
+playback controls stay disabled until a pose is selected. The stream bar shows
+`Not selected` or `Selected: filename`.
 
 ### Step 6: Choose a VRM
 
@@ -311,10 +364,10 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-Current v4.2.3 verification:
+Current v4.3.0 verification:
 
 ```text
-50 passed
+54 passed
 Ran 6 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -335,9 +388,13 @@ Expected outputs:
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/VRChatAvaterPoseControl_Portable_v4.2.3.zip
+dist/installer/VRChatAvaterPoseControl-4.3.0-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.3.0.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
+
+Building the installer requires Inno Setup 6 on the build machine. End users do
+not need Inno Setup or Python.
 
 Unity-only build:
 
@@ -449,6 +506,17 @@ Lume Optic compatibility should be treated as experimental until validated on th
 specific Avatar and world stack.
 
 ## Changelog
+
+### v4.3.0 - 2026-12-04
+
+- The pose library now separates Unity and MMD by file extension while allowing
+  both formats in the same category folder.
+- Legacy root folders `UnityAnim/` and `MMDAnim/` remain supported; `AdobeMixamo/`
+  is no longer scanned.
+- Removed Mixamo `.fbx` / `.bvh` animation parsing, tests, and current documentation.
+- Startup no longer auto-selects a pose; the stage shows a manually streamable T-pose.
+- Gallery cards preserve original filenames, while the stream bar shows
+  `Not selected` or `Selected: filename`.
 
 ### v4.2.3 - 2026-11-27
 

@@ -1000,7 +1000,6 @@ class PoseLibraryPane(QWidget):
         self.tabs: Dict[str, List[CategoryInfo]] = {}
         self.active_tab = "UnityAnim"
         self._all_entries: List[PoseFileEntry] = []
-        self._current_pose_path = ""
         self._wide = True
         self._gallery_collapsed = False
         self._wide_sizes = list(
@@ -1052,7 +1051,7 @@ class PoseLibraryPane(QWidget):
         self.source_group = QButtonGroup(self)
         self.source_group.setExclusive(True)
         self.source_buttons: Dict[str, QToolButton] = {}
-        for tab in ("UnityAnim", "MMDAnim", "AdobeMixamo"):
+        for tab in ("UnityAnim", "MMDAnim"):
             button = QToolButton()
             button.setCheckable(True)
             button.setObjectName("SourceTab")
@@ -1289,12 +1288,10 @@ class PoseLibraryPane(QWidget):
             key = {
                 "UnityAnim": "v4.library.source_unity",
                 "MMDAnim": "v4.library.source_mmd",
-                "AdobeMixamo": "v4.library.source_mixamo",
             }[tab]
             default = {
                 "UnityAnim": "Unity",
                 "MMDAnim": "MMD",
-                "AdobeMixamo": "Mixamo",
             }[tab]
             button.setText(f"{self._t(key, default)} {count}")
         if self.tab_widget.count() >= 2:
@@ -1313,12 +1310,10 @@ class PoseLibraryPane(QWidget):
             key = {
                 "UnityAnim": "v4.library.source_unity",
                 "MMDAnim": "v4.library.source_mmd",
-                "AdobeMixamo": "v4.library.source_mixamo",
             }[tab]
             default = {
                 "UnityAnim": "Unity",
                 "MMDAnim": "MMD",
-                "AdobeMixamo": "Mixamo",
             }[tab]
             button.setText(f"{self._t(key, default)} {count}")
             button.blockSignals(True)
@@ -1495,7 +1490,7 @@ class PoseLibraryPane(QWidget):
                 _LibraryRow(
                     key=entry.filepath,
                     kind="pose",
-                    title=self._pose_card_title(entry),
+                    title=entry.display_name,
                     subtitle=f"{entry.format_badge} · {entry.category}",
                     badge=entry.format_badge,
                     payload=entry,
@@ -1504,31 +1499,6 @@ class PoseLibraryPane(QWidget):
                 for entry in poses
             ]
         )
-
-    def _pose_card_title(self, entry: PoseFileEntry) -> str:
-        if not entry.display_name.strip().isdigit():
-            return entry.display_name
-        current = os.path.normcase(os.path.abspath(self._current_pose_path)) if self._current_pose_path else ""
-        candidate = os.path.normcase(os.path.abspath(entry.filepath))
-        if current and candidate == current:
-            return self._t(
-                "v4.library.pose_selected_card",
-                "Selected: {name}",
-                name=entry.display_name,
-            )
-        return self._t("v4.library.pose_unselected_card", "Not selected")
-
-    def set_current_pose_path(self, path: str) -> None:
-        normalized = os.path.normcase(os.path.abspath(path)) if path else ""
-        current = (
-            os.path.normcase(os.path.abspath(self._current_pose_path))
-            if self._current_pose_path
-            else ""
-        )
-        if normalized == current:
-            return
-        self._current_pose_path = path or ""
-        self._apply_filter(self.gallery_panel.search.text())
 
     def _on_category_activated(self, category: CategoryInfo) -> None:
         self._selected_category = category
