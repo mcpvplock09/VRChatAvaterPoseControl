@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "4.4.0"
+  #define MyAppVersion "4.4.1"
 #endif
 
 #define MyAppName "VRChatAvaterPoseControl"
@@ -58,6 +58,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\dist\VRChatAvaterPoseControl\*"; DestDir: "{app}"; Excludes: "settings.json,AvaterPose\*,VRM\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\VRM\8590256991748008892.vrm"; DestDir: "{app}\VRM"; Flags: onlyifdoesntexist uninsneveruninstall
+
+[InstallDelete]
+Type: files; Name: "{app}\_internal\lang\en_US.json"
+Type: files; Name: "{app}\_internal\lang\zh_TW.json"
+Type: files; Name: "{app}\_internal\VRM\8590256991748008892.vrm"
 
 [Dirs]
 Name: "{app}\AvaterPose"

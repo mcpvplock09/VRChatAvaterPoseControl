@@ -5,8 +5,6 @@ a = Analysis(
     pathex=['.'],
     binaries=[],
     datas=[
-        ('lang', 'lang'),
-        ('VRM/8590256991748008892.vrm', 'VRM'),
         ('THIRD_PARTY_NOTICES.md', '.'),
         ('apc_logo.png', '.'),
     ],

@@ -56,6 +56,8 @@ $requiredFiles = @(
     "README.ja.md",
     "docs\images\main-window.png",
     "docs\images\gaze-control.png",
+    "lang\en_US.json",
+    "lang\zh_TW.json",
     "LICENSE",
     "installer\VRChatAvaterPoseControl.iss",
     "installer\languages\ChineseSimplified.isl",
@@ -102,6 +104,14 @@ Copy-Item -LiteralPath $unityPackagePath -Destination (Join-Path $portableUnityD
 foreach ($document in @("LICENSE", "README.md", "README.en.md", "README.ja.md", "THIRD_PARTY_NOTICES.md")) {
     Copy-Item -LiteralPath (Join-Path $ProjectDir $document) -Destination (Join-Path $portableDir $document) -Force
 }
+$portableLangDir = Join-Path $portableDir "lang"
+New-Item -ItemType Directory -Path $portableLangDir -Force | Out-Null
+foreach ($languageFile in @("en_US.json", "zh_TW.json")) {
+    Copy-Item -LiteralPath (Join-Path $ProjectDir "lang\$languageFile") -Destination (Join-Path $portableLangDir $languageFile) -Force
+}
+$portableVrmDir = Join-Path $portableDir "VRM"
+New-Item -ItemType Directory -Path $portableVrmDir -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $ProjectDir "VRM\8590256991748008892.vrm") -Destination (Join-Path $portableVrmDir "8590256991748008892.vrm") -Force
 $portableImageDir = Join-Path $portableDir "docs\images"
 New-Item -ItemType Directory -Path $portableImageDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $ProjectDir "docs\images\main-window.png") -Destination (Join-Path $portableImageDir "main-window.png") -Force
