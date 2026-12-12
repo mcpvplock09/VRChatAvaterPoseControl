@@ -31,6 +31,7 @@ from apc.rendering.quality import AdaptiveQuality
 
 class MainController(QObject):
     frame_ready = pyqtSignal(object, dict)
+    hand_frame_ready = pyqtSignal(str, object, dict)
     gaze_frame_ready = pyqtSignal(object, dict)
     status = pyqtSignal(str)
     library_ready = pyqtSignal(dict)
@@ -92,7 +93,9 @@ class MainController(QObject):
         self.native_stage = False
 
         self._mailbox: Optional[dict] = None
+        self._hand_mailboxes: Dict[str, dict] = {}
         self._gaze_mailbox: Optional[dict] = None
+        self._software_round_robin = 0
         self._mailbox_lock = threading.Lock()
         self._mailbox_event = threading.Event()
         self._stop_event = threading.Event()
@@ -530,6 +533,25 @@ class MainController(QObject):
             }
         self._mailbox_event.set()
 
+    def request_hand_frame(self, side: str, camera: Dict[str, float]) -> None:
+        """Queue an independent left/right hand preview for software stages."""
+        hand_side = "left" if str(side).strip().lower().startswith("l") else "right"
+        if not self.settings.stage.live_3d:
+            return
+        camera_payload = dict(camera)
+        camera_payload["focus_hand"] = hand_side
+        with self._mailbox_lock:
+            self._hand_mailboxes[hand_side] = {
+                "channels": dict(self.engine.current_values),
+                "camera": camera_payload,
+                "preset": self.quality.preset,
+                "mirror": self.engine.pose_mirrored,
+                "eye_yaw": self.eye_yaw_deg,
+                "eye_pitch": self.eye_pitch_deg,
+                "focus_hand": hand_side,
+            }
+        self._mailbox_event.set()
+
     def _render_loop(self) -> None:
         try:
             from apc.rendering import (
@@ -544,12 +566,27 @@ class MainController(QObject):
             self._mailbox_event.clear()
             with self._mailbox_lock:
                 job = self._gaze_mailbox
-                target = "gaze" if job is not None else "stage"
+                target = "gaze" if job is not None else ""
                 if target == "gaze":
                     self._gaze_mailbox = None
-                else:
+                elif self._hand_mailboxes and (
+                    self._mailbox is None
+                    or self._software_round_robin % 2 == 0
+                ):
+                    side = next(iter(self._hand_mailboxes))
+                    job = self._hand_mailboxes.pop(side)
+                    target = f"hand:{side}"
+                    self._software_round_robin += 1
+                elif self._mailbox is not None:
                     job = self._mailbox
                     self._mailbox = None
+                    target = "stage"
+                    self._software_round_robin += 1
+                elif self._hand_mailboxes:
+                    side = next(iter(self._hand_mailboxes))
+                    job = self._hand_mailboxes.pop(side)
+                    target = f"hand:{side}"
+                    self._software_round_robin += 1
             if job is None:
                 continue
             try:
@@ -571,6 +608,7 @@ class MainController(QObject):
                     pan_x_px=float(job["camera"].get("pan_x", 0.0)),
                     pan_y_px=float(job["camera"].get("pan_y", 0.0)),
                     focus_head=bool(job["camera"].get("focus_head", False)),
+                    focus_hand=job.get("focus_hand"),
                 )
                 if target == "stage":
                     self.quality.update(elapsed_ms)
@@ -578,6 +616,12 @@ class MainController(QObject):
                 joints = renderer.get_last_projected_joints_for_current_thread() or {}
                 if target == "gaze":
                     self.gaze_frame_ready.emit(qimage, dict(joints))
+                elif target.startswith("hand:"):
+                    self.hand_frame_ready.emit(
+                        target.split(":", 1)[1],
+                        qimage,
+                        dict(joints),
+                    )
                 else:
                     self.frame_ready.emit(qimage, dict(joints))
             except Exception:

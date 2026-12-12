@@ -6,7 +6,7 @@
 
 <p align="center">
   將 Unity 與 MMD 動作轉成 VRChat Humanoid 93 頻道姿勢，<br>
-  在同一個工作區完成預覽、微調、瞳孔方向控制與 OSC 播放。
+  在同一個工作區完成預覽、全身與手部微調、瞳孔方向控制與 OSC 播放。
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.3.1" src="https://img.shields.io/badge/version-4.3.1-6f42c1">
+  <img alt="Version 4.4.0" src="https://img.shields.io/badge/version-4.4.0-6f42c1">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB">
   <img alt="VRChat OSC" src="https://img.shields.io/badge/VRChat-OSC-ff4d8d">
@@ -77,6 +77,7 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 | 3D 舞台 | VRM／GLB 即時預覽、GPU 加速、畫質自適應與軟體渲染回退 |
 | 姿勢資料庫 | Unity／MMD 兩分頁，分類資料夾可混放格式；支援搜尋、排序、封面、縮圖與三種畫廊視圖 |
 | 關節微調 | 17 關節 Gizmo、93 頻道控制、左右鏡像、頭頸與胸／上胸聯動 |
+| 手部精細控制 | 左右手並排近景、手腕與 15 個指節 Gizmo、三段彎曲／張合、整手鏡像與匯出 |
 | 姿勢匯出 | 將目前微調結果輸出為 Unity `.anim` |
 | 瞳孔方向 | 持續鎖定 VRChat 原生 `/tracking/eye`，可選 FaceEmo 安全覆寫 |
 | Lume Optic | **開發者專屬、實驗性**的形態鍵相容路線，不是一般使用者必要功能 |
@@ -107,7 +108,7 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 ### Windows 安裝程式：推薦給一般使用者
 
 1. 前往 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)。
-2. 下載 `VRChatAvaterPoseControl-4.3.1-Setup.exe`。
+2. 下載 `VRChatAvaterPoseControl-4.4.0-Setup.exe`。
 3. 執行安裝程式，依需要勾選桌面捷徑，按完成。
 
 安裝特性：
@@ -124,7 +125,7 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 
 ### Windows 可攜版
 
-1. 下載 `VRChatAvaterPoseControl_Portable_v4.3.1.zip`。
+1. 下載 `VRChatAvaterPoseControl_Portable_v4.4.0.zip`。
 2. 完整解壓縮到本機資料夾。
 3. 執行 `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe`。
 
@@ -145,11 +146,11 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 下載：
 
-- `VRChatAvaterPoseControl-4.3.1-Setup.exe`：Windows 安裝程式，建議一般使用者使用。
-- `VRChatAvaterPoseControl_Portable_v4.3.1.zip`：桌面程式。
+- `VRChatAvaterPoseControl-4.4.0-Setup.exe`：Windows 安裝程式，建議一般使用者使用。
+- `VRChatAvaterPoseControl_Portable_v4.4.0.zip`：桌面程式。
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`：VRChat Avatar 接收器。
 
-桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.3.1`，搭配 Unity
+桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.4.0`，搭配 Unity
 Receiver `3.1.1`。
 
 ### 2. 安裝或解壓縮
@@ -164,7 +165,7 @@ Receiver `3.1.1`。
 PowerShell 驗證方式：
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.1.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.4.0.zip -Algorithm SHA256
 ```
 
 目前 EXE 沒有 Authenticode 數位簽章。若 Windows SmartScreen 顯示警告，請先確認
@@ -264,12 +265,18 @@ Humanoid 綁定都可能造成姿勢差異。
 | `R` | 重設視角 |
 | `G` | Gizmo 開關 |
 | `X`／`Y`／`Z` | 軸向鎖定 |
+| `H` | 開啟手部精細控制 |
 | `P` | 開啟 Pose Studio |
 | `E` | 開啟 Gaze Control |
 | `Esc` | 取消拖曳或軸向鎖定 |
 
 Pose Studio 提供頭部／手腕、手臂、軀幹、腿部與全部 93 頻道，可以重設單一關節、
 左右鏡像，並將目前結果匯出為 Unity `.anim`。
+
+手部精細控制可同時顯示角色左右手，兩個近景舞台各自環繞、平移、縮放並自動跟隨
+手部。左右手腕各有三軸 Gizmo；五根手指的 15 個指節可直接選取，近節提供彎曲與
+張合，中節與末節提供彎曲。底部可重設單一關節或整手、左右複製、雙手重設，並匯出
+包含手部微調的完整 `.anim` 姿勢。
 
 ### 8. 設定 OSC
 
@@ -429,10 +436,10 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-v4.3.1 目前驗證結果：
+v4.4.0 目前驗證結果：
 
 ```text
-56 passed
+63 passed
 Ran 8 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -454,14 +461,14 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 4. 將 Unity 套件放進可攜版的 `Unity` 子目錄。
 5. 複製 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與中英日 README。
 6. 使用 Inno Setup 6 產生 Windows 安裝程式。
-7. 產生 `VRChatAvaterPoseControl_Portable_v4.3.1.zip`。
+7. 產生 `VRChatAvaterPoseControl_Portable_v4.4.0.zip`。
 
 預期輸出：
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/installer/VRChatAvaterPoseControl-4.3.1-Setup.exe
-dist/VRChatAvaterPoseControl_Portable_v4.3.1.zip
+dist/installer/VRChatAvaterPoseControl-4.4.0-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.4.0.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -618,6 +625,13 @@ AI 協作程式碼仍可能出現：
 相容層尤其屬於實驗性開發者功能，不應視為所有角色都已驗證的通用保證。
 
 ## 更新紀錄
+
+### v4.4.0 - 2026-12-12
+
+- 新增手部精細控制：左右手並排顯示，可分別操作視角、Fit 與 Gizmo。
+- 每側包含手腕三軸與 15 個可選指節；近節支援彎曲／張合，其餘指節支援彎曲。
+- 支援單一關節與單手重設、左右手鏡像複製、雙手重設及完整 `.anim` 匯出。
+- 手部舞台會跟隨目前全身姿勢與手部位置，並提示角色缺少的 Humanoid 手指骨架。
 
 ### v4.3.1 - 2026-12-12
 

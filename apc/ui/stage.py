@@ -275,8 +275,15 @@ class StageViewport(QOpenGLWidget):
             )
             min_pt = cam_pos.min(axis=0)
             max_pt = cam_pos.max(axis=0)
+            focus_hand = str(self.camera.get("focus_hand", "") or "").lower()
             center, span_x, span_y, _ = renderer._resolve_stage_camera_framing(
-                model, cam_rot, min_pt, max_pt, True
+                model,
+                cam_rot,
+                min_pt,
+                max_pt,
+                True,
+                focus_hand=focus_hand,
+                global_mats=global_mats,
             )
             fit = min((self.width() * 0.94) / span_x, (self.height() * 0.94) / span_y)
             fit *= max(0.45, min(3.2, float(self.camera.get("zoom", 1.0))))
@@ -342,6 +349,7 @@ class StageViewport(QOpenGLWidget):
                     stabilize_stage_camera=True,
                     pan_x_px=float(self.camera.get("pan_x", 0.0)),
                     pan_y_px=float(self.camera.get("pan_y", 0.0)),
+                    focus_hand=focus_hand,
                 )
                 self.joints_ready.emit(joints)
         except Exception as exc:

@@ -103,6 +103,74 @@ class StageFirstUiSmoke(unittest.TestCase):
         )
         window._gaze_studio_ref.close()
         QTest.qWait(50)
+        self.assertTrue(hasattr(window, "hand_studio_button"))
+        self.assertEqual(
+            window.hand_studio_shortcut.key().toString(),
+            "H",
+        )
+        stream_layout = window.stream_bar.layout()
+        self.assertEqual(
+            stream_layout.indexOf(window.gaze_studio_button),
+            stream_layout.indexOf(window.hand_studio_button) + 1,
+        )
+        hand_frame_sides = []
+        controller.hand_frame_ready.connect(
+            lambda side, _image, _joints: hand_frame_sides.append(side)
+        )
+        window._open_hand_studio()
+        QTest.qWait(500)
+        self.assertIsNotNone(window._hand_studio_ref)
+        hand_studio = window._hand_studio_ref
+        self.assertTrue(hand_studio.isVisible())
+        self.assertEqual(hand_studio.windowTitle(), "APC · 手部精細控制")
+        self.assertEqual(
+            hand_studio._action_buttons["reset_hand"].text(),
+            "重設作用中手部",
+        )
+        self.assertEqual(hand_studio.left_pane.side, "left")
+        self.assertEqual(hand_studio.right_pane.side, "right")
+        self.assertEqual(
+            len(hand_studio.left_pane.gizmo.profile.specs),
+            16,
+        )
+        self.assertEqual(
+            len(hand_studio.right_pane.gizmo.profile.specs),
+            16,
+        )
+        hand_studio.left_pane.gizmo.yaw = 12.0
+        hand_studio.right_pane.gizmo.yaw = -7.0
+        self.assertEqual(
+            hand_studio.left_pane._camera_payload()["focus_hand"],
+            "left",
+        )
+        self.assertEqual(
+            hand_studio.right_pane._camera_payload()["focus_hand"],
+            "right",
+        )
+        self.assertNotEqual(
+            hand_studio.left_pane._camera_payload()["yaw"],
+            hand_studio.right_pane._camera_payload()["yaw"],
+        )
+        controller.request_hand_frame(
+            "left",
+            hand_studio.left_pane._camera_payload(),
+        )
+        controller.request_hand_frame(
+            "right",
+            hand_studio.right_pane._camera_payload(),
+        )
+        QTest.qWait(600)
+        self.assertIn("left", hand_frame_sides)
+        self.assertIn("right", hand_frame_sides)
+        hand_studio._set_active_side("right")
+        self.assertEqual(hand_studio.active_side, "right")
+        hand_studio.resize(1000, 650)
+        hand_studio.close()
+        QTest.qWait(50)
+        self.assertEqual(
+            controller.settings.ui.hand_studio_geometry,
+            "1000x650",
+        )
         category_model = window.library_pane.category_panel.view.model()
         self.assertGreater(category_model.rowCount(), 0)
         self.assertIsNotNone(window.library_pane.category_panel.delegate.palette)
@@ -183,6 +251,7 @@ class StageFirstUiSmoke(unittest.TestCase):
         controller.set_language("zh_TW")
         self.app.processEvents()
         self.assertEqual(window.brand_label.text(), "VRChatAvaterPoseControl")
+        self.assertEqual(window.hand_studio_button.text(), "手部控制")
         self.assertEqual(window.gaze_studio_button.text(), "視線控制")
         self.assertEqual(window.pose_label.text(), "未選擇")
         self.assertEqual(window.active_pose_tag.text(), "未選擇")
@@ -260,6 +329,64 @@ class StageFirstUiSmoke(unittest.TestCase):
         after_pan = window.gizmo._joint_point("head")
         self.assertGreater(abs(after_pan.x() - before_pan.x()), 5.0)
         self.assertGreater(abs(after_pan.y() - before_pan.y()), 4.0)
+
+        window._open_hand_studio()
+        QTest.qWait(900)
+        hand_studio = window._hand_studio_ref
+        self.assertGreaterEqual(len(hand_studio.left_pane.gizmo.projected), 49)
+        finger = hand_studio.left_pane.gizmo._joint_point(
+            "leftIndexProximal"
+        )
+        self.assertIsNotNone(finger)
+        QTest.mouseClick(
+            hand_studio.left_pane.gizmo,
+            Qt.MouseButton.LeftButton,
+            pos=finger.toPoint(),
+        )
+        QTest.qWait(80)
+        self.assertEqual(
+            hand_studio.left_pane.gizmo.selected_joint,
+            "leftIndexProximal",
+        )
+        self.assertEqual(hand_studio.active_side, "left")
+        self.assertEqual(
+            set(hand_studio.left_pane.gizmo._rings()),
+            {"x", "y"},
+        )
+        hand_rings = hand_studio.left_pane.gizmo._rings()
+        hand_center = hand_studio.left_pane.gizmo._joint_point(
+            "leftIndexProximal"
+        )
+        hx, hy = hand_rings["x"]["handle_pos"]
+        radius = math.hypot(hx - hand_center.x(), hy - hand_center.y())
+        start_angle = math.atan2(hy - hand_center.y(), hx - hand_center.x())
+        target_angle = start_angle + math.radians(15.0)
+        target = hand_center + QPointF(
+            math.cos(target_angle) * radius,
+            math.sin(target_angle) * radius,
+        )
+        start_finger = controller.engine.get_channel_offset(54)
+        QTest.mousePress(
+            hand_studio.left_pane.gizmo,
+            Qt.MouseButton.LeftButton,
+            pos=QPointF(hx, hy).toPoint(),
+        )
+        QTest.mouseMove(
+            hand_studio.left_pane.gizmo,
+            target.toPoint(),
+            delay=10,
+        )
+        QTest.mouseRelease(
+            hand_studio.left_pane.gizmo,
+            Qt.MouseButton.LeftButton,
+            pos=target.toPoint(),
+        )
+        self.assertNotAlmostEqual(
+            controller.engine.get_channel_offset(54),
+            start_finger,
+        )
+        hand_studio.close()
+        QTest.qWait(50)
 
         window._open_pose_studio()
         self.assertIsNotNone(window._pose_studio_ref)

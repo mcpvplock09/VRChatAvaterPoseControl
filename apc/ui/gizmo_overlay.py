@@ -15,9 +15,8 @@ from apc.ui.gizmo_math import (
     compute_3d_gizmo_ring_geometry,
 )
 from apc.ui.joints import (
-    GIZMO_SKELETON_LINKS,
-    MAJOR_JOINT_GIZMO_SPECS,
-    MAJOR_JOINT_SPEC_BY_KEY,
+    MAJOR_GIZMO_PROFILE,
+    GizmoJointProfile,
 )
 from apc.ui.stage import (
     StageGeometry,
@@ -57,6 +56,8 @@ class GizmoOverlay(QWidget):
         on_fit: Optional[Callable[[], None]] = None,
         on_play_pause: Optional[Callable[[], None]] = None,
         sensitivity: float = 0.5,
+        profile: Optional[GizmoJointProfile] = None,
+        label_resolver: Optional[Callable[[str, str], str]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -67,6 +68,10 @@ class GizmoOverlay(QWidget):
         self.on_fit = on_fit
         self.on_play_pause = on_play_pause
         self.sensitivity = max(0.25, min(1.5, float(sensitivity)))
+        self.profile = profile or MAJOR_GIZMO_PROFILE
+        self._spec_by_key = self.profile.spec_by_key
+        self._pickable_joints = frozenset(self.profile.pickable_joints)
+        self.label_resolver = label_resolver
         self.yaw = 0.0
         self.pitch = 0.0
         self.zoom = 1.0
@@ -142,7 +147,7 @@ class GizmoOverlay(QWidget):
         return max(46.0, min(64.0, size * 0.12))
 
     def _selected_spec(self):
-        return MAJOR_JOINT_SPEC_BY_KEY.get(self.selected_joint or "")
+        return self._spec_by_key.get(self.selected_joint or "")
 
     def _rings(self) -> Dict[str, dict]:
         joint = self.selected_joint
@@ -230,7 +235,7 @@ class GizmoOverlay(QWidget):
 
         nearest_joint = None
         nearest_dist = 15.0
-        for joint in self.projected:
+        for joint in self._pickable_joints:
             point = self._joint_point(joint)
             if point is None:
                 continue
@@ -243,7 +248,7 @@ class GizmoOverlay(QWidget):
 
         nearest_joint = None
         nearest_dist = 9.0
-        for parent, child in GIZMO_SKELETON_LINKS:
+        for parent, child in self.profile.links:
             p0 = self._joint_point(parent)
             p1 = self._joint_point(child)
             if p0 is None or p1 is None:
@@ -295,7 +300,7 @@ class GizmoOverlay(QWidget):
         self._drag_start_pos = hit.point or QPointF()
         self._drag_start_vec = hit.point - self._drag_center if hit.point else QPointF()
         self._drag_tangent = hit.tangent
-        spec = MAJOR_JOINT_SPEC_BY_KEY.get(hit.joint or "")
+        spec = self._spec_by_key.get(hit.joint or "")
         self._drag_axis_spec = next((ax for ax in spec.axes if ax.axis_key == hit.axis), None) if spec else None
         self._drag_start_offset = (
             float(self.engine.get_channel_offset(self._drag_axis_spec.channel_id))
@@ -324,11 +329,15 @@ class GizmoOverlay(QWidget):
                     self.setCursor(Qt.CursorShape.PointingHandCursor)
                 else:
                     self.setCursor(Qt.CursorShape.ArrowCursor)
-                self.setToolTip(
-                    MAJOR_JOINT_SPEC_BY_KEY[hover_joint].fallback_en
-                    if hover_joint and hover_joint in MAJOR_JOINT_SPEC_BY_KEY
-                    else ""
-                )
+                tooltip = ""
+                if hover_joint and hover_joint in self._spec_by_key:
+                    spec = self._spec_by_key[hover_joint]
+                    tooltip = (
+                        self.label_resolver(spec.label_key, spec.fallback_en)
+                        if self.label_resolver is not None
+                        else spec.fallback_en
+                    )
+                self.setToolTip(tooltip)
                 self.update()
             self._last_pos = pos
             return
@@ -350,7 +359,7 @@ class GizmoOverlay(QWidget):
     def _move_tune(self, pos: QPointF, modifiers: Qt.KeyboardModifier) -> None:
         if self._drag_joint not in self.projected:
             return
-        spec = MAJOR_JOINT_SPEC_BY_KEY.get(self._drag_joint or "")
+        spec = self._spec_by_key.get(self._drag_joint or "")
         if spec is None:
             return
         if self._drag_axis == "free":
@@ -423,8 +432,8 @@ class GizmoOverlay(QWidget):
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         hit = self._hit(event.position())
-        if hit.joint and hit.joint in MAJOR_JOINT_SPEC_BY_KEY:
-            spec = MAJOR_JOINT_SPEC_BY_KEY[hit.joint]
+        if hit.joint and hit.joint in self._spec_by_key:
+            spec = self._spec_by_key[hit.joint]
             self.engine.reset_channel_offsets(spec.all_channel_ids, transmit_now=True)
             self._emit_camera()
         else:
@@ -479,7 +488,7 @@ class GizmoOverlay(QWidget):
     def _local_links(self):
         if self.selected_joint is None:
             return []
-        return [link for link in GIZMO_SKELETON_LINKS if self.selected_joint in link]
+        return [link for link in self.profile.links if self.selected_joint in link]
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -487,6 +496,19 @@ class GizmoOverlay(QWidget):
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         if not self._gizmo_enabled:
             return
+        if self.profile.show_all_nodes:
+            for parent, child in self.profile.links:
+                p0 = self._joint_point(parent)
+                p1 = self._joint_point(child)
+                if p0 and p1:
+                    painter.setPen(QPen(QColor(155, 171, 198, 70), 1.0))
+                    painter.drawLine(p0, p1)
+            for joint in self._pickable_joints:
+                point = self._joint_point(joint)
+                if point:
+                    painter.setPen(QPen(QColor(220, 231, 247, 125), 1.0))
+                    painter.setBrush(QColor(34, 43, 58, 190))
+                    painter.drawEllipse(point, 3.4, 3.4)
         if self.hovered_joint and self.hovered_joint != self.selected_joint:
             point = self._joint_point(self.hovered_joint)
             if point:
@@ -559,7 +581,12 @@ class GizmoOverlay(QWidget):
         for ax in spec.axes:
             value = float(self.engine.get_channel_offset(ax.channel_id)) * ax.deg_scale
             builder.append(f"{ax.axis_key.upper()} {value:+.1f}°")
-        label = f"{spec.fallback_en}  |  {'   '.join(builder)}"
+        display_label = (
+            self.label_resolver(spec.label_key, spec.fallback_en)
+            if self.label_resolver is not None
+            else spec.fallback_en
+        )
+        label = f"{display_label}  |  {'   '.join(builder)}"
         font = QFont("Microsoft JhengHei UI")
         font.setPixelSize(11)
         font.setBold(True)
@@ -592,6 +619,8 @@ class StageSurface(QWidget):
         on_fit: Optional[Callable[[], None]] = None,
         on_play_pause: Optional[Callable[[], None]] = None,
         sensitivity: float = 0.5,
+        profile: Optional[GizmoJointProfile] = None,
+        label_resolver: Optional[Callable[[str, str], str]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -604,6 +633,8 @@ class StageSurface(QWidget):
             on_fit=on_fit,
             on_play_pause=on_play_pause,
             sensitivity=sensitivity,
+            profile=profile,
+            label_resolver=label_resolver,
             parent=self,
         )
         self.viewport = StageViewport(engine, self)

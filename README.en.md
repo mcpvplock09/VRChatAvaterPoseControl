@@ -6,7 +6,7 @@
 
 <p align="center">
   Convert Unity and MMD animation into a VRChat Humanoid 93-channel pose.<br>
-  Preview, tune, control gaze, and stream it from one desktop workspace.
+  Preview, tune full-body and hand poses, control gaze, and stream from one desktop workspace.
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.3.1" src="https://img.shields.io/badge/version-4.3.1-6f42c1">
+  <img alt="Version 4.4.0" src="https://img.shields.io/badge/version-4.4.0-6f42c1">
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
@@ -62,6 +62,7 @@ FX/Action animator layers, and an in-game expression menu during Avatar build.
 | 3D stage | VRM/GLB loading, GPU acceleration, adaptive quality, and software fallback |
 | Pose library | Unity and MMD tabs with mixed-format category folders, search, sorting, covers, thumbnails, and three gallery views |
 | Pose editing | 17-joint Gizmo, all-channel tuning, left/right mirroring, and `.anim` export |
+| Precision hands | Side-by-side hand stages, wrist plus 15 phalanges per hand, curl/spread Gizmos, hand mirroring, and export |
 | Gaze | Persistent native VRChat Eye Look lock with optional FaceEmo-safe override |
 | Lume Optic | **Developer-only, experimental** blendshape compatibility route |
 | Language | Application UI: English and Traditional Chinese. README: Chinese, English, Japanese |
@@ -92,7 +93,7 @@ install it separately.
 ### Windows installer: recommended
 
 1. Open [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases).
-2. Download `VRChatAvaterPoseControl-4.3.1-Setup.exe`.
+2. Download `VRChatAvaterPoseControl-4.4.0-Setup.exe`.
 3. Run the installer, choose whether to create a desktop shortcut, and finish.
 
 Installation behavior:
@@ -109,7 +110,7 @@ Installation behavior:
 
 ### Portable ZIP
 
-1. Download `VRChatAvaterPoseControl_Portable_v4.3.1.zip`.
+1. Download `VRChatAvaterPoseControl_Portable_v4.4.0.zip`.
 2. Extract the complete archive to a local folder.
 3. Run `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe`.
 
@@ -127,11 +128,11 @@ streamed pose needs to be applied to a VRChat Avatar.
 Download these files from
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases):
 
-- `VRChatAvaterPoseControl-4.3.1-Setup.exe`
-- `VRChatAvaterPoseControl_Portable_v4.3.1.zip`
+- `VRChatAvaterPoseControl-4.4.0-Setup.exe`
+- `VRChatAvaterPoseControl_Portable_v4.4.0.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-Desktop v4.3.1 pairs with Unity receiver v3.1.1.
+Desktop v4.4.0 pairs with Unity receiver v3.1.1.
 
 ### Step 2: Install or extract
 
@@ -143,7 +144,7 @@ must be extracted manually.
 3. Keep the entire portable folder together.
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.1.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.4.0.zip -Algorithm SHA256
 ```
 
 The executable is not Authenticode-signed. If SmartScreen warns, verify the file
@@ -231,12 +232,20 @@ The release includes VRoid `AvatarSample_A`
 | `R` | Reset view |
 | `G` | Toggle Gizmo |
 | `X`, `Y`, `Z` | Lock an axis |
+| `H` | Precision Hand Studio |
 | `P` | Pose Studio |
 | `E` | Gaze Control |
 | `Esc` | Cancel drag or axis lock |
 
 Pose Studio exposes all 93 channels, joint resets, left/right mirroring, and Unity
 `.anim` export.
+
+Precision Hand Studio shows the Avatar's left and right hands side by side. Each
+hand stage follows the palm automatically and has its own orbit, pan, zoom, Fit,
+and Gizmo state. Every wrist has three rings; each of the 15 finger phalanges can
+be selected, with curl/spread at the proximal joint and curl at the intermediate
+and distal joints. It also provides joint/hand resets, left/right copying, and
+export of the complete tuned pose.
 
 ### Step 8: OSC setup
 
@@ -364,10 +373,10 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-Current v4.3.1 verification:
+Current v4.4.0 verification:
 
 ```text
-56 passed
+63 passed
 Ran 8 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -388,8 +397,8 @@ Expected outputs:
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/installer/VRChatAvaterPoseControl-4.3.1-Setup.exe
-dist/VRChatAvaterPoseControl_Portable_v4.3.1.zip
+dist/installer/VRChatAvaterPoseControl-4.4.0-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.4.0.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -506,6 +515,15 @@ Lume Optic compatibility should be treated as experimental until validated on th
 specific Avatar and world stack.
 
 ## Changelog
+
+### v4.4.0 - 2026-12-12
+
+- Added Precision Hand Studio with independent left/right camera and Gizmo controls.
+- Each hand provides three wrist axes and 15 selectable finger joints; proximal joints
+  support curl/spread, while intermediate and distal joints support curl.
+- Added per-joint and per-hand resets, left/right mirrored copying, both-hand reset,
+  and export of the complete hand-tuned pose.
+- Hand framing follows the current pose and reports missing Humanoid finger bones.
 
 ### v4.3.1 - 2026-12-12
 

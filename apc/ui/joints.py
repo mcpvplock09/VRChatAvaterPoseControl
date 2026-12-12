@@ -1,4 +1,4 @@
-"""17 major-joint gizmo definitions.
+"""Main-body and precision-hand gizmo definitions.
 
 Extracted from the legacy stage widget.
 """
@@ -59,6 +59,21 @@ class MajorJointSpec:
             if cid not in ids:
                 ids.append(cid)
         return ids
+
+
+@dataclass(frozen=True)
+class GizmoJointProfile:
+    specs: Tuple[MajorJointSpec, ...]
+    links: Tuple[Tuple[str, str], ...]
+    show_all_nodes: bool = False
+
+    @property
+    def spec_by_key(self) -> Dict[str, MajorJointSpec]:
+        return {spec.joint_key: spec for spec in self.specs}
+
+    @property
+    def pickable_joints(self) -> Tuple[str, ...]:
+        return tuple(spec.joint_key for spec in self.specs)
 
 
 MAJOR_JOINT_GIZMO_SPECS: Tuple[MajorJointSpec, ...] = (
@@ -290,4 +305,134 @@ GIZMO_SKELETON_LINKS: Tuple[Tuple[str, str], ...] = (
     ("rightLowerLeg", "rightFoot"),
 )
 
+HAND_FINGERS: Tuple[str, ...] = ("Thumb", "Index", "Middle", "Ring", "Little")
+HAND_SEGMENTS: Tuple[Tuple[str, int], ...] = (
+    ("Proximal", 0),
+    ("Intermediate", 2),
+    ("Distal", 3),
+)
+
+
+def hand_finger_channel_ids(side: str) -> Tuple[int, ...]:
+    start = 50 if side.strip().lower().startswith("l") else 70
+    return tuple(range(start, start + 20))
+
+
+def hand_joint_channel_ids(side: str) -> Tuple[int, ...]:
+    wrist = (38, 39, 40) if side.strip().lower().startswith("l") else (47, 48, 49)
+    return tuple(wrist) + hand_finger_channel_ids(side)
+
+
+def hand_finger_joint_keys(side: str) -> Tuple[str, ...]:
+    prefix = "left" if side.strip().lower().startswith("l") else "right"
+    return tuple(
+        f"{prefix}{finger}{segment}"
+        for finger in HAND_FINGERS
+        for segment, _offset in HAND_SEGMENTS
+    )
+
+
+def _finger_gizmo_specs(side: str) -> Tuple[MajorJointSpec, ...]:
+    prefix = "left" if side.strip().lower().startswith("l") else "right"
+    side_label = "Left" if prefix == "left" else "Right"
+    channel_start = 50 if prefix == "left" else 70
+    specs: List[MajorJointSpec] = []
+    for finger_index, finger in enumerate(HAND_FINGERS):
+        base_channel = channel_start + finger_index * 4
+        thumb = finger == "Thumb"
+        curl_scales = (32.0, 38.0, 36.0) if thumb else (48.0, 52.0, 48.0)
+        spread_scale = 22.0 if thumb else 20.0
+        curl_channels = (base_channel, base_channel + 2, base_channel + 3)
+        for segment_index, (segment, _offset) in enumerate(HAND_SEGMENTS):
+            axes = [
+                MajorJointAxisSpec(
+                    "x",
+                    curl_channels[segment_index],
+                    f"hand.{prefix}.{finger.lower()}.{segment.lower()}.curl",
+                    f"{side_label} {finger} {segment} Curl",
+                    curl_scales[segment_index],
+                    1.0,
+                )
+            ]
+            if segment == "Proximal":
+                axes.append(
+                    MajorJointAxisSpec(
+                        "y",
+                        base_channel + 1,
+                        f"hand.{prefix}.{finger.lower()}.spread",
+                        f"{side_label} {finger} Spread",
+                        spread_scale,
+                        1.0,
+                    )
+                )
+            specs.append(
+                MajorJointSpec(
+                    joint_key=f"{prefix}{finger}{segment}",
+                    label_key=f"hand.{prefix}.{finger.lower()}.{segment.lower()}",
+                    fallback_en=f"{side_label} {finger} {segment}",
+                    vrm_bone=f"{prefix}{finger}{segment}",
+                    axes=tuple(axes),
+                )
+            )
+    return tuple(specs)
+
+
+HAND_JOINT_GIZMO_SPECS: Tuple[MajorJointSpec, ...] = (
+    MAJOR_JOINT_SPEC_BY_KEY["leftHand"],
+    MAJOR_JOINT_SPEC_BY_KEY["rightHand"],
+    *(_finger_gizmo_specs("left") + _finger_gizmo_specs("right")),
+)
+
+HAND_JOINT_SPEC_BY_KEY: Dict[str, MajorJointSpec] = {
+    spec.joint_key: spec for spec in HAND_JOINT_GIZMO_SPECS
+}
+
+
+def _hand_links(side: str) -> Tuple[Tuple[str, str], ...]:
+    prefix = "left" if side.strip().lower().startswith("l") else "right"
+    links: List[Tuple[str, str]] = []
+    for finger in HAND_FINGERS:
+        proximal = f"{prefix}{finger}Proximal"
+        intermediate = f"{prefix}{finger}Intermediate"
+        distal = f"{prefix}{finger}Distal"
+        links.extend(
+            (
+                (f"{prefix}Hand", proximal),
+                (proximal, intermediate),
+                (intermediate, distal),
+            )
+        )
+    return tuple(links)
+
+
+HAND_GIZMO_SKELETON_LINKS: Tuple[Tuple[str, str], ...] = (
+    _hand_links("left") + _hand_links("right")
+)
+
+MAJOR_GIZMO_PROFILE = GizmoJointProfile(
+    specs=MAJOR_JOINT_GIZMO_SPECS,
+    links=GIZMO_SKELETON_LINKS,
+)
+HAND_GIZMO_PROFILE = GizmoJointProfile(
+    specs=HAND_JOINT_GIZMO_SPECS,
+    links=HAND_GIZMO_SKELETON_LINKS,
+    show_all_nodes=True,
+)
+
+
+def hand_gizmo_profile(side: str) -> GizmoJointProfile:
+    prefix = "left" if side.strip().lower().startswith("l") else "right"
+    return GizmoJointProfile(
+        specs=tuple(
+            spec
+            for spec in HAND_JOINT_GIZMO_SPECS
+            if spec.joint_key.startswith(prefix)
+        ),
+        links=tuple(
+            link
+            for link in HAND_GIZMO_SKELETON_LINKS
+            if link[0].startswith(prefix)
+        ),
+        show_all_nodes=True,
+    )
 

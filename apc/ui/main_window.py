@@ -41,6 +41,7 @@ from apc.ui.library_pane import PoseLibraryPane
 from apc.ui.stage import StageSoftwareViewport
 from apc.ui.theme import build_stylesheet, resolve_palette
 from apc.ui.windows.gaze_studio import GazeStudioWindow
+from apc.ui.windows.hand_studio import HandStudioWindow
 from apc.ui.windows.pose_studio import PoseStudioWindow
 from apc.paths import get_resource_path
 
@@ -226,8 +227,14 @@ class MainWindow(QMainWindow):
         self.stage_surface.resized.connect(self._on_stage_resized)
         self.gizmo.selection_changed.connect(self._on_gizmo_selection_changed)
         self._pose_studio_ref: Optional[PoseStudioWindow] = None
+        self._hand_studio_ref: Optional[HandStudioWindow] = None
         self._gaze_studio_ref: Optional[GazeStudioWindow] = None
         QShortcut(QKeySequence("P"), self, self._open_pose_studio)
+        self.hand_studio_shortcut = QShortcut(
+            QKeySequence("H"),
+            self,
+            self._open_hand_studio,
+        )
         QShortcut(QKeySequence("E"), self, self._open_gaze_studio)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._close_workbench)
 
@@ -262,6 +269,8 @@ class MainWindow(QMainWindow):
         self.mirror_stream_button.toggled.connect(self.controller.set_mirror)
         self.resend_button = QPushButton()
         self.resend_button.clicked.connect(self.controller.force_resend)
+        self.hand_studio_button = QPushButton()
+        self.hand_studio_button.clicked.connect(self._open_hand_studio)
         self.gaze_studio_button = QPushButton()
         self.gaze_studio_button.clicked.connect(self._open_gaze_studio)
         self.pose_studio_button = QPushButton()
@@ -271,6 +280,7 @@ class MainWindow(QMainWindow):
             self.freeze_button,
             self.mirror_stream_button,
             self.resend_button,
+            self.hand_studio_button,
             self.gaze_studio_button,
             self.pose_studio_button,
         ):
@@ -623,6 +633,32 @@ class MainWindow(QMainWindow):
             self._pose_studio_ref.set_selected_joint(self.gizmo.selected_joint)
         self._pose_studio_ref.show()
 
+    def _open_hand_studio(self) -> None:
+        if self._hand_studio_ref is not None:
+            self._hand_studio_ref.show()
+            self._hand_studio_ref.raise_()
+            self._hand_studio_ref.activateWindow()
+            return
+        self._hand_studio_ref = HandStudioWindow(
+            self.controller,
+            geometry=self.controller.settings.ui.hand_studio_geometry,
+            parent=self,
+        )
+        self._hand_studio_ref.geometry_saved.connect(
+            lambda geometry: self._save_tool_geometry(
+                "hand_studio_geometry",
+                geometry,
+            )
+        )
+        self._hand_studio_ref.setAttribute(
+            Qt.WidgetAttribute.WA_DeleteOnClose,
+            True,
+        )
+        self._hand_studio_ref.destroyed.connect(
+            self._on_hand_studio_destroyed
+        )
+        self._hand_studio_ref.show()
+
     def _on_library_scan_state(self, state: str, payload: object) -> None:
         scanning = state == "scanning"
         self.library_pane.set_scanning(scanning)
@@ -668,6 +704,9 @@ class MainWindow(QMainWindow):
     def _on_pose_studio_destroyed(self) -> None:
         self._pose_studio_ref = None
 
+    def _on_hand_studio_destroyed(self) -> None:
+        self._hand_studio_ref = None
+
     def _on_gaze_studio_destroyed(self) -> None:
         self._gaze_studio_ref = None
 
@@ -686,6 +725,8 @@ class MainWindow(QMainWindow):
         self.retranslate_ui()
         if self._pose_studio_ref is not None:
             self._pose_studio_ref.retranslate_ui()
+        if self._hand_studio_ref is not None:
+            self._hand_studio_ref.retranslate_ui()
         if self._gaze_studio_ref is not None:
             self._gaze_studio_ref.retranslate_ui()
         self.statusBar().showMessage(self.controller.tr("v4.status.language_changed", "Language changed"), 3000)
@@ -765,6 +806,9 @@ class MainWindow(QMainWindow):
         self.freeze_button.setText(self.controller.tr("v4.stream.freeze", "Freeze"))
         self.mirror_stream_button.setText(self.controller.tr("v4.stream.mirror", "Mirror"))
         self.resend_button.setText(self.controller.tr("v4.stream.resend", "Resend All"))
+        self.hand_studio_button.setText(
+            self.controller.tr("v4.header.hand", "Hand Control")
+        )
         self.gaze_studio_button.setText(
             self.controller.tr("v4.header.gaze", "Gaze Control")
         )

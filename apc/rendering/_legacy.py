@@ -1390,6 +1390,18 @@ for _side_cap, _side_short in (("left", "l"), ("right", "r")):
                 _aliases.append(f"{_side_cap}thumbmetacarpal")
             VRM_HUMANOID_BONE_ALIASES[_vrm_key] = tuple(_aliases)
 
+_HAND_FINGER_BONE_KEYS: Dict[str, Tuple[str, ...]] = {
+    side: tuple(
+        f"{side}{finger}{segment}"
+        for finger, _finger_low in _FINGER_VRM_NAMES
+        for segment, _segment_tokens in _FINGER_SEG_NAMES
+    )
+    for side in ("left", "right")
+}
+_ALL_HAND_FINGER_BONE_KEYS: Tuple[str, ...] = (
+    _HAND_FINGER_BONE_KEYS["left"] + _HAND_FINGER_BONE_KEYS["right"]
+)
+
 
 def quat_mul(q1: Tuple[float, float, float, float], q2: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
     x1, y1, z1, w1 = q1
@@ -3910,6 +3922,7 @@ class RealtimeVRMStageEngine:
         pan_x_px: float = 0.0,
         pan_y_px: float = 0.0,
         focus_head: bool = False,
+        focus_hand: Optional[str] = None,
     ) -> Tuple["Image.Image", float]:
         global GLOBAL_STAGE_LAST_ACTIVE_TS
         t_start = time.perf_counter()
@@ -3951,6 +3964,7 @@ class RealtimeVRMStageEngine:
             pan_x_px=pan_x_px,
             pan_y_px=pan_y_px,
             focus_head=focus_head,
+            focus_hand=focus_hand,
         )
         if (rw, rh) != (out_w, out_h):
             pil_rgba = pil_rgba.resize((out_w, out_h), Image.Resampling.BILINEAR)
@@ -4069,6 +4083,8 @@ class VRMPoseThumbnailRenderer:
         raw_min_pt: Optional["np.ndarray"],
         raw_max_pt: Optional["np.ndarray"],
         stabilize_stage_camera: bool,
+        focus_hand: Optional[str] = None,
+        global_mats: Optional[Dict[int, "np.ndarray"]] = None,
     ) -> Tuple["np.ndarray", float, float, float]:
         """
         Returns `(center_cam, span_x, span_y, floor_cam_y)`.
@@ -4079,6 +4095,41 @@ class VRMPoseThumbnailRenderer:
             shifting the character body or auto-zooming the camera (`0.000000 px` pivot drift!).
         """
         bind_h = max(0.85, float(getattr(vrm, "bind_char_height", 1.38)))
+        focus_side = str(focus_hand or "").strip().lower()
+        if focus_side in ("left", "right") and global_mats:
+            hand_key = f"{focus_side}Hand"
+            hand_node = vrm.human_bones.get(hand_key)
+            current_points = []
+            if hand_node in global_mats:
+                current_points.append(global_mats[int(hand_node)][:3, 3])
+            for bone_key in _HAND_FINGER_BONE_KEYS[focus_side]:
+                node_index = vrm.human_bones.get(bone_key)
+                if node_index in global_mats:
+                    current_points.append(global_mats[int(node_index)][:3, 3])
+
+            bind_points = []
+            bind_mats = getattr(vrm, "bind_global_mats", {})
+            for bone_key in (hand_key, *_HAND_FINGER_BONE_KEYS[focus_side]):
+                node_index = vrm.human_bones.get(bone_key)
+                if node_index in bind_mats:
+                    bind_points.append(bind_mats[int(node_index)][:3, 3])
+
+            if current_points:
+                center = np.asarray(current_points, dtype=np.float32).mean(axis=0)
+                center = cam_rot @ center
+                hand_span = bind_h * 0.10
+                if bind_points:
+                    bind_cam = np.einsum(
+                        "ij,nj->ni",
+                        cam_rot,
+                        np.asarray(bind_points, dtype=np.float32),
+                    )
+                    bind_extent = np.max(bind_cam, axis=0) - np.min(bind_cam, axis=0)
+                    hand_span = max(hand_span, float(np.max(bind_extent)) * 1.90)
+                hand_span = max(0.10, hand_span)
+                floor_cam_y = float(center[1] - hand_span * 0.5)
+                return center, hand_span, hand_span, floor_cam_y
+
         if not stabilize_stage_camera:
             if raw_min_pt is None or raw_max_pt is None:
                 raise ValueError("Camera bounds are required for thumbnail framing")
@@ -4154,6 +4205,7 @@ class VRMPoseThumbnailRenderer:
         pan_x_px: float = 0.0,
         pan_y_px: float = 0.0,
         focus_head: bool = False,
+        focus_hand: Optional[str] = None,
     ) -> "Image.Image":
         if not HAS_PIL:
             raise RuntimeError("Pillow (PIL) is required to render pose thumbnails.")
@@ -4188,6 +4240,7 @@ class VRMPoseThumbnailRenderer:
                 pan_x_px=pan_x_px,
                 pan_y_px=pan_y_px,
                 focus_head=focus_head,
+                focus_hand=focus_hand,
             )
         else:
             self._render_fallback_mannequin(draw, ch_values, sw, sh, is_dark)
@@ -4217,6 +4270,7 @@ class VRMPoseThumbnailRenderer:
         pan_x_px: float = 0.0,
         pan_y_px: float = 0.0,
         focus_head: bool = False,
+        focus_hand: Optional[str] = None,
     ) -> "Image.Image":
         overrides, hips_offset = map_93_channels_to_vrm_node_rotations(vrm, ch_values)
         apply_eye_look_overrides(vrm, overrides, eye_yaw_deg, eye_pitch_deg)
@@ -4275,7 +4329,13 @@ class VRMPoseThumbnailRenderer:
 
             if gpu_skinning_ready:
                 center, span_x, span_y, floor_cam_y = self._resolve_stage_camera_framing(
-                    vrm, cam_rot, None, None, True
+                    vrm,
+                    cam_rot,
+                    None,
+                    None,
+                    True,
+                    focus_hand=focus_hand,
+                    global_mats=global_mats,
                 )
                 fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
                 slot_cam_mats = self._build_slot_camera_matrices(vrm, global_mats, cam_rot)
@@ -4290,7 +4350,13 @@ class VRMPoseThumbnailRenderer:
                 raw_min_pt = cam_pos.min(axis=0)
                 raw_max_pt = cam_pos.max(axis=0)
                 center, span_x, span_y, floor_cam_y = self._resolve_stage_camera_framing(
-                    vrm, cam_rot, raw_min_pt, raw_max_pt, stabilize_stage_camera
+                    vrm,
+                    cam_rot,
+                    raw_min_pt,
+                    raw_max_pt,
+                    stabilize_stage_camera,
+                    focus_hand=focus_hand,
+                    global_mats=global_mats,
                 )
                 fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
 
@@ -4336,12 +4402,15 @@ class VRMPoseThumbnailRenderer:
                         stabilize_stage_camera=True,
                         pan_x_px=pan_x_px,
                         pan_y_px=pan_y_px,
+                        focus_hand=focus_hand,
                     )
                 except Exception:
                     pass
             floor_screen_y = min(sh - 8, int(sh * 0.5 - (floor_cam_y - center[1]) * fit_scale))
             shadow_rx = int(max(16, min(sw * 0.36, span_x * fit_scale * 0.44)))
             shadow_ry = max(5, int(shadow_rx * 0.20))
+            if focus_hand:
+                floor_screen_y = sh + shadow_ry + 8
             shadow_col = (10, 12, 18, 150) if is_dark else (226, 232, 240, 180)
             ring_mint = (0, 229, 163, 120) if is_dark else (16, 185, 129, 110)
             ring_pink = (255, 77, 141, 95) if is_dark else (236, 72, 153, 85)
@@ -4361,7 +4430,16 @@ class VRMPoseThumbnailRenderer:
 
             bg_rgba = np.asarray(canvas, dtype=np.uint8)
             if gpu_skinning_ready and slot_cam_mats is not None:
-                depth_span = float(self._stage_world_anchor.get("depth_span", max(0.01, vrm.bind_char_height * 1.8)))
+                depth_span = (
+                    max(0.10, max(span_x, span_y) * 2.5)
+                    if focus_hand
+                    else float(
+                        self._stage_world_anchor.get(
+                            "depth_span",
+                            max(0.01, vrm.bind_char_height * 1.8),
+                        )
+                    )
+                )
                 hardware_image = GLOBAL_OFFSCREEN_GL_RASTERIZER.render_gpu_skinned_vrm(
                     uc,
                     slot_cam_mats,
@@ -4438,6 +4516,10 @@ class VRMPoseThumbnailRenderer:
         "rightFoot",
     )
 
+    GIZMO_PROJECTION_BONE_KEYS: Tuple[str, ...] = (
+        MAJOR_GIZMO_BONE_KEYS + _ALL_HAND_FINGER_BONE_KEYS
+    )
+
     GIZMO_JOINT_CHANNEL_MAP: Dict[str, Dict[str, Tuple[int, str]]] = {
         "head": {"x": (13, "head"), "y": (15, "head"), "z": (14, "head")},
         "neck": {"x": (10, "neck"), "y": (12, "neck"), "z": (11, "neck")},
@@ -4459,6 +4541,20 @@ class VRMPoseThumbnailRenderer:
         "leftFoot": {"x": (21, "leftFoot"), "y": (22, "leftFoot"), "z": (23, "leftToes")},
         "rightFoot": {"x": (29, "rightFoot"), "y": (30, "rightFoot"), "z": (31, "rightToes")},
     }
+
+    for _side, _channel_start in (("left", 50), ("right", 70)):
+        for _finger_index, (_finger, _finger_low) in enumerate(_FINGER_VRM_NAMES):
+            _base = _channel_start + _finger_index * 4
+            GIZMO_JOINT_CHANNEL_MAP[f"{_side}{_finger}Proximal"] = {
+                "x": (_base, f"{_side}{_finger}Proximal"),
+                "y": (_base + 1, f"{_side}{_finger}Proximal"),
+            }
+            GIZMO_JOINT_CHANNEL_MAP[f"{_side}{_finger}Intermediate"] = {
+                "x": (_base + 2, f"{_side}{_finger}Intermediate"),
+            }
+            GIZMO_JOINT_CHANNEL_MAP[f"{_side}{_finger}Distal"] = {
+                "x": (_base + 3, f"{_side}{_finger}Distal"),
+            }
 
     _GIZMO_CH_REST_DEFAULTS: Dict[int, float] = {
         16: 0.55,
@@ -4498,6 +4594,7 @@ class VRMPoseThumbnailRenderer:
         global_mats: Dict[int, "np.ndarray"],
         cam_rot: "np.ndarray",
         mirror_view: bool = False,
+        include_finger_controls: bool = False,
     ) -> Dict[Tuple[int, str], Tuple[float, float, float]]:
         """
         Computes the exact signed 3D rotation axis `(vx, vy, vz)` in camera/view space for each
@@ -4510,7 +4607,8 @@ class VRMPoseThumbnailRenderer:
         base_ch = dict(ch_values or {})
         x_dir_sign = -1.0 if mirror_view else 1.0
 
-        # Non-overlapping channel batches so we evaluate all 44 Gizmo channels in just 9 fast calls
+        # Non-overlapping channel batches evaluate every body and finger control
+        # without perturbing two controls on the same bone in one solve.
         batches: List[Tuple[int, ...]] = [
             (13, 10, 4, 32, 41, 34, 43, 37, 46, 39, 48, 16, 24, 19, 27, 21, 29),
             (15, 12, 6, 33, 42, 35, 44, 38, 47, 18, 26, 20, 28, 22, 30),
@@ -4522,6 +4620,12 @@ class VRMPoseThumbnailRenderer:
             (91,),
             (92,),
         ]
+        if include_finger_controls:
+            for offset in range(4):
+                batches.append(
+                    tuple(range(50 + offset, 70, 4))
+                    + tuple(range(70 + offset, 90, 4))
+                )
         pert_overrides_by_ch: Dict[int, Tuple[Dict[int, Tuple[float, float, float, float]], float]] = {}
         for batch in batches:
             pert_ch = dict(base_ch)
@@ -4543,6 +4647,8 @@ class VRMPoseThumbnailRenderer:
         out_axes: Dict[Tuple[int, str], Tuple[float, float, float]] = {}
         for j_map in self.GIZMO_JOINT_CHANNEL_MAP.values():
             for cid, b_name in j_map.values():
+                if cid >= 50 and not include_finger_controls:
+                    continue
                 key = (cid, b_name)
                 if key in out_axes:
                     continue
@@ -4588,6 +4694,7 @@ class VRMPoseThumbnailRenderer:
         stabilize_stage_camera: bool = True,
         pan_x_px: float = 0.0,
         pan_y_px: float = 0.0,
+        focus_hand: Optional[str] = None,
     ) -> Dict[str, Dict[str, object]]:
         """
         Projects all major humanoid joints into normalized `[0.0, 1.0]` screen coordinates
@@ -4649,6 +4756,7 @@ class VRMPoseThumbnailRenderer:
                 stabilize_stage_camera=stabilize_stage_camera,
                 pan_x_px=pan_x_px,
                 pan_y_px=pan_y_px,
+                focus_hand=focus_hand,
             )
         except Exception:
             return self._fallback_projected_joints(mirror_view=mirror_view)
@@ -4669,9 +4777,16 @@ class VRMPoseThumbnailRenderer:
         stabilize_stage_camera: bool = True,
         pan_x_px: float = 0.0,
         pan_y_px: float = 0.0,
+        focus_hand: Optional[str] = None,
     ) -> Dict[str, Dict[str, object]]:
         center, span_x, span_y, _ = self._resolve_stage_camera_framing(
-            vrm, cam_rot, min_pt, max_pt, stabilize_stage_camera
+            vrm,
+            cam_rot,
+            min_pt,
+            max_pt,
+            stabilize_stage_camera,
+            focus_hand=focus_hand,
+            global_mats=global_mats,
         )
         fit_scale = min((sw * 0.94) / span_x, (sh * 0.94) / span_y) * max(0.45, min(3.2, float(zoom)))
         x_dir_sign = -1.0 if mirror_view else 1.0
@@ -4688,6 +4803,7 @@ class VRMPoseThumbnailRenderer:
                     hash(
                         (
                             mirror_view,
+                            bool(focus_hand),
                             tuple(round(float(v), 5) for v in cam_rot.reshape(-1)),
                             tuple(
                                 (int(k), round(float(v), 4))
@@ -4699,7 +4815,13 @@ class VRMPoseThumbnailRenderer:
                 exact_axes = self._gizmo_axis_cache.get(cache_key, {})
                 if not exact_axes:
                     exact_axes = self._compute_exact_gizmo_axis_normals(
-                        vrm, ch_values, overrides, global_mats, cam_rot, mirror_view=mirror_view
+                        vrm,
+                        ch_values,
+                        overrides,
+                        global_mats,
+                        cam_rot,
+                        mirror_view=mirror_view,
+                        include_finger_controls=bool(focus_hand),
                     )
                     self._gizmo_axis_cache[cache_key] = exact_axes
             except Exception:
@@ -4707,7 +4829,12 @@ class VRMPoseThumbnailRenderer:
 
         hb = vrm.human_bones
         out: Dict[str, Dict[str, object]] = {}
-        for j_key in self.MAJOR_GIZMO_BONE_KEYS:
+        projection_keys = (
+            self.GIZMO_PROJECTION_BONE_KEYS
+            if focus_hand
+            else self.MAJOR_GIZMO_BONE_KEYS
+        )
+        for j_key in projection_keys:
             node_idx = hb.get(j_key)
             if node_idx is None and j_key == "chest":
                 node_idx = hb.get("upperChest")

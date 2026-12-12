@@ -87,6 +87,7 @@ class UiSettings:
     workspace_layout_revision: int = 2
     pose_studio_geometry: str = "980x680"
     gaze_geometry: str = "760x720"
+    hand_studio_geometry: str = "1200x760"
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "UiSettings":
@@ -128,6 +129,10 @@ class UiSettings:
             gaze_geometry=_str(
                 raw.get("gaze_geometry", raw.get("face_studio_geometry")),
                 "760x720",
+            )[:64],
+            hand_studio_geometry=_str(
+                raw.get("hand_studio_geometry"),
+                "1200x760",
             )[:64],
         )
 

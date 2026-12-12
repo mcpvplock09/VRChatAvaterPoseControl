@@ -7,6 +7,7 @@ clock and waiter can be injected for deterministic headless tests.
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
@@ -395,6 +396,8 @@ class TDMStreamEngine:
         across homologous Major Limb Joints:
           - Arms (`CH 32..40` <-> `CH 41..49`: Shoulder, UpperArm, ForeArm/Elbow, Hand/Wrist)
           - Legs (`CH 16..23` <-> `CH 24..31`: UpperLeg/Thigh, LowerLeg/Knee, Foot/Ankle, Toes)
+          - Hands (`CH 38..40 <-> 47..49`, wrist roll/flex/deviation plus
+            finger channels `CH 50..69 <-> 70..89`)
         """
         src_is_left = source_side.strip().lower().startswith("l")
         limb_mode = limb.strip().lower()
@@ -408,6 +411,14 @@ class TDMStreamEngine:
         if limb_mode in ("wrists", "wrist"):
             for k in (6, 7, 8):
                 pairs.append((32 + k, 41 + k) if src_is_left else (41 + k, 32 + k))
+        if limb_mode in ("hands", "hand"):
+            for k in (6, 7, 8):
+                pairs.append((32 + k, 41 + k) if src_is_left else (41 + k, 32 + k))
+            for k in range(20):
+                pairs.append((50 + k, 70 + k) if src_is_left else (70 + k, 50 + k))
+        if limb_mode in ("fingers", "finger"):
+            for k in range(20):
+                pairs.append((50 + k, 70 + k) if src_is_left else (70 + k, 50 + k))
 
         now = time.monotonic()
         with self._lock:

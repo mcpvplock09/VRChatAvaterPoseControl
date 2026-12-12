@@ -6,7 +6,7 @@
 
 <p align="center">
   Unity、MMD のモーションを VRChat Humanoid の 93 チャンネル姿勢へ変換し、<br>
-  プレビュー、調整、視線制御、OSC 配信を 1 つの画面で行います。
+  プレビュー、全身・手指の調整、視線制御、OSC 配信を 1 つの画面で行います。
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.3.1" src="https://img.shields.io/badge/version-4.3.1-6f42c1">
+  <img alt="Version 4.4.0" src="https://img.shields.io/badge/version-4.4.0-6f42c1">
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
@@ -63,6 +63,7 @@ Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
 | 3D ステージ | VRM/GLB、GPU 加速、自動画質、ソフトウェア描画フォールバック |
 | ポーズライブラリ | Unity/MMD タブ、混在カテゴリ、検索、並べ替え、カバー、サムネイル |
 | 調整機能 | 17 関節 Gizmo、93 チャンネル、左右ミラー、`.anim` 出力 |
+| 手指の精密制御 | 左右の手を並べて近景表示、手首と 15 指節、曲げ・開き、左右コピー、出力 |
 | 視線制御 | VRChat 標準 `/tracking/eye` の持続ロック、FaceEmo 用安全オーバーライド |
 | Lume Optic | **開発者専用・実験的**なブレンドシェイプ互換機能 |
 | 言語 | アプリ UI は繁体字中国語と英語。README は中国語・英語・日本語 |
@@ -93,7 +94,7 @@ Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
 
 1. [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
    を開きます。
-2. `VRChatAvaterPoseControl-4.3.1-Setup.exe` をダウンロードします。
+2. `VRChatAvaterPoseControl-4.4.0-Setup.exe` をダウンロードします。
 3. インストーラーを実行し、必要ならデスクトップショートカットを選びます。
 
 インストール先は
@@ -108,7 +109,7 @@ Python インストールは不要です。アップグレード時は `settings
 
 ### ポータブル ZIP
 
-1. `VRChatAvaterPoseControl_Portable_v4.3.1.zip` をダウンロードします。
+1. `VRChatAvaterPoseControl_Portable_v4.4.0.zip` をダウンロードします。
 2. ZIP 全体をローカルフォルダーへ展開します。
 3. `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe` を実行します。
 
@@ -121,11 +122,11 @@ ZIP プレビュー内から直接起動しないでください。
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 から次を取得します。
 
-- `VRChatAvaterPoseControl-4.3.1-Setup.exe`
-- `VRChatAvaterPoseControl_Portable_v4.3.1.zip`
+- `VRChatAvaterPoseControl-4.4.0-Setup.exe`
+- `VRChatAvaterPoseControl_Portable_v4.4.0.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-デスクトップ版 4.3.1 と Unity Receiver 3.1.1 を組み合わせます。
+デスクトップ版 4.4.0 と Unity Receiver 3.1.1 を組み合わせます。
 
 ### 2. インストールまたは展開
 
@@ -134,7 +135,7 @@ ZIP プレビュー内から直接起動しないでください。
 3. ポータブル版ではフォルダー全体を保持し、EXE だけを移動しません。
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.1.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.4.0.zip -Algorithm SHA256
 ```
 
 EXE には Authenticode 署名がありません。SmartScreen が表示された場合、
@@ -223,11 +224,17 @@ Release には VRoid の `AvatarSample_A`
 | `R` | 視点リセット |
 | `G` | Gizmo 切替 |
 | `X/Y/Z` | 軸ロック |
+| `H` | 手指の精密制御 |
 | `P` | Pose Studio |
 | `E` | Gaze Control |
 
 Pose Studio では全 93 チャンネル、関節リセット、左右ミラー、Unity `.anim`
 出力を利用できます。
+
+手指の精密制御では左右の手を並べて表示し、それぞれ独立した視点回転、パン、
+ズーム、Fit、Gizmo 操作を行えます。手首は 3 軸、各指の 15 指節は個別に選択でき、
+近節は曲げと開き、中節と末節は曲げを調整できます。関節・片手・両手のリセット、
+左右コピー、手の調整を含む全身 `.anim` の出力にも対応します。
 
 ### 8. OSC 設定
 
@@ -350,7 +357,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 現在の確認結果：
 
 ```text
-56 passed
+63 passed
 Ran 8 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -371,8 +378,8 @@ README が含まれます。
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/installer/VRChatAvaterPoseControl-4.3.1-Setup.exe
-dist/VRChatAvaterPoseControl_Portable_v4.3.1.zip
+dist/installer/VRChatAvaterPoseControl-4.4.0-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.4.0.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -474,6 +481,14 @@ VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実�
 の確認漏れに注意してください。Lume Optic 互換層は特に実験的な開発者向け機能です。
 
 ## 更新履歴
+
+### v4.4.0 - 2026-12-12
+
+- 左右の手を並べて個別に視点と Gizmo を操作できる手指精密制御を追加。
+- 片手ごとに手首 3 軸と選択可能な指節 15 個を用意し、近節は曲げ・開き、
+  中節と末節は曲げを調整できます。
+- 関節／片手単位のリセット、左右コピー、両手リセット、全身 `.anim` 出力に対応。
+- 現在の姿勢へ追従する手元フレーミングと、欠けている Humanoid 指骨の表示を追加。
 
 ### v4.3.1 - 2026-12-12
 
