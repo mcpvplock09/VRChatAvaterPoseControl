@@ -343,6 +343,143 @@ class StageFirstUiSmoke(unittest.TestCase):
         back_depth = StageViewport.depth_from_camera_z(-1.0, 0.0, 2.0)
         self.assertLess(front_depth, back_depth)
 
+    def test_cached_library_index_is_emitted_before_slow_scan(self):
+        import shutil
+        import time
+        from unittest.mock import patch
+
+        from apc.config import ConfigStore
+        from apc.library import LibraryIndexStore, scan_all_source_tabs
+        from apc.ui.controller import MainController
+
+        library = Path(self._tmp.name) / "cached-index" / "AvaterPose"
+        category = library / "Demo"
+        category.mkdir(parents=True)
+        shutil.copyfile(
+            Path(__file__).resolve().parent / "fixtures" / "inputs" / "unity_cute_peace.anim",
+            category / "Cached.anim",
+        )
+        tabs = scan_all_source_tabs(str(library))
+        LibraryIndexStore(str(library)).save(tabs)
+
+        store = ConfigStore(Path(self._tmp.name) / "cached-index-settings.json")
+        store.load()
+        store.data.library.root = str(library)
+        store.save()
+        controller = MainController(store)
+        ready = []
+        states = []
+        controller.library_ready.connect(ready.append)
+        controller.library_scan_state.connect(
+            lambda state, payload: states.append((state, payload))
+        )
+        scan_calls = []
+        try:
+            def slow_scan(_root):
+                scan_calls.append(_root)
+                time.sleep(0.4)
+                return tabs
+
+            with patch(
+                "apc.ui.controller.scan_all_source_tabs",
+                side_effect=slow_scan,
+            ):
+                started = time.perf_counter()
+                controller.scan()
+                controller.scan()
+                elapsed = time.perf_counter() - started
+                self.assertLess(elapsed, 0.5)
+                self.assertTrue(ready)
+                self.assertEqual(
+                    ready[0]["UnityAnim"][0].entries[0].display_name,
+                    "Cached",
+                )
+                self.assertEqual(states[0][0], "scanning")
+                deadline = time.monotonic() + 2.5
+                while sum(state == "ready" for state, _ in states) < 2 and time.monotonic() < deadline:
+                    QTest.qWait(25)
+                self.assertEqual(len(scan_calls), 2)
+                self.assertEqual(sum(state == "ready" for state, _ in states), 2)
+        finally:
+            controller.shutdown()
+
+    def test_fast_thumbnail_cache_requires_matching_source_identity(self):
+        import io
+        import shutil
+        import time
+        from PIL import Image
+
+        from apc.rendering import GLOBAL_POSE_DB, PoseThumbnailService
+
+        library = Path(self._tmp.name) / "fast-thumb" / "AvaterPose"
+        category = library / "Demo"
+        category.mkdir(parents=True)
+        pose = category / "Pose.anim"
+        shutil.copyfile(
+            Path(__file__).resolve().parent / "fixtures" / "inputs" / "unity_cute_peace.anim",
+            pose,
+        )
+        vrm = Path(__file__).resolve().parents[1] / "VRM" / "8590256991748008892.vrm"
+        source_stat = pose.stat()
+        vrm_stat = vrm.stat()
+        service = PoseThumbnailService()
+        service.renderer.vrm_path = str(vrm)
+        image = Image.new("RGBA", (180, 136), (30, 40, 50, 255))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        cache_key = "pose_v29_fast_path_test.png"
+        GLOBAL_POSE_DB.put_pose_thumbnail_blob(
+            cache_key,
+            str(pose),
+            "vrm",
+            180,
+            136,
+            True,
+            buffer.getvalue(),
+            pose_root=str(library),
+            source_mtime_ns=source_stat.st_mtime_ns,
+            source_size=source_stat.st_size,
+            vrm_mtime_ns=vrm_stat.st_mtime_ns,
+            vrm_size=vrm_stat.st_size,
+        )
+        original_signature = service._stable_file_signature
+        service._stable_file_signature = lambda _path: (_ for _ in ()).throw(
+            AssertionError("fast cache must not hash pose contents")
+        )
+        try:
+            fast = service.get_cached_pose_qpixmap_fast(
+                str(pose),
+                is_dark=True,
+                pose_root=str(library),
+                width=180,
+                height=136,
+            )
+            self.assertIsNotNone(fast)
+            self.assertIsNone(
+                service.get_cached_pose_qpixmap_fast(
+                    str(pose),
+                    is_dark=False,
+                    pose_root=str(library),
+                    width=180,
+                    height=136,
+                )
+            )
+            service.clear_memory_cache()
+            future = time.time_ns() + 1_000_000_000
+            os.utime(pose, ns=(future, future))
+            self.assertIsNone(
+                service.get_cached_pose_qpixmap_fast(
+                    str(pose),
+                    is_dark=True,
+                    pose_root=str(library),
+                    width=180,
+                    height=136,
+                )
+            )
+        finally:
+            service._stable_file_signature = original_signature
+            service.clear_memory_cache()
+
     def test_gallery_preserves_original_numeric_filename(self):
         from apc.i18n import Translator
         from apc.library.models import CategoryInfo, PoseFileEntry

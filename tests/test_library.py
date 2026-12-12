@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 
 from apc.formats import parse_animation
 from apc.library import (
     AnimationRepository,
+    LibraryIndexStore,
     filter_categories_by_query,
+    library_signature,
     scan_all_source_tabs,
     scan_categories,
 )
@@ -90,6 +93,68 @@ def test_scan_legacy_source_folders_is_transparent(tmp_path):
         for category in categories
         for entry in category.entries
     )
+
+
+def test_library_index_cache_roundtrip_tracks_root_and_signature(tmp_path):
+    folder = tmp_path / "Cached"
+    folder.mkdir()
+    (folder / "1.anim").write_bytes(b"x")
+    (folder / "2.vmd").write_bytes(b"x")
+    tabs = scan_all_source_tabs(str(tmp_path))
+    store = LibraryIndexStore(str(tmp_path))
+    assert store.save(tabs)
+
+    loaded = store.load()
+    assert loaded is not None
+    assert library_signature(loaded) == library_signature(tabs)
+    assert [
+        entry.display_name
+        for entry in loaded["UnityAnim"][0].entries
+    ] == ["1"]
+    assert [
+        entry.display_name
+        for entry in loaded["MMDAnim"][0].entries
+    ] == ["2"]
+
+    other_root = tmp_path / "Other"
+    other_root.mkdir()
+    assert LibraryIndexStore(str(other_root)).load() is None
+
+
+def test_pose_thumbnail_schema_migrates_nullable_fast_metadata(tmp_path):
+    from apc.rendering import ApcPoseDatabase
+
+    cache_dir = tmp_path / ".apc_cache"
+    cache_dir.mkdir()
+    db_path = cache_dir / "apc_pose_library.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE pose_thumbnails (
+                cache_key TEXT PRIMARY KEY,
+                norm_path TEXT,
+                vrm_sig TEXT,
+                width INTEGER,
+                height INTEGER,
+                is_dark INTEGER,
+                png_blob BLOB,
+                updated_at REAL
+            )
+            """
+        )
+    database = ApcPoseDatabase()
+    database.get_db_path(str(tmp_path))
+    with sqlite3.connect(db_path) as conn:
+        columns = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(pose_thumbnails)")
+        }
+    assert {
+        "source_mtime_ns",
+        "source_size",
+        "vrm_mtime_ns",
+        "vrm_size",
+    }.issubset(columns)
 
 
 def test_repository_hit_and_miss_are_identical(tmp_path):

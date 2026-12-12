@@ -573,6 +573,7 @@ class MainWindow(QMainWindow):
         controller = self.controller
         controller.frame_ready.connect(self._on_frame)
         controller.library_ready.connect(self.library_pane.set_tabs)
+        controller.library_scan_state.connect(self._on_library_scan_state)
         controller.pose_changed.connect(self._on_pose_changed)
         controller.status.connect(lambda text: self.statusBar().showMessage(text))
         controller.language_changed.connect(self._on_language_changed)
@@ -621,6 +622,31 @@ class MainWindow(QMainWindow):
         if self.gizmo.selected_joint:
             self._pose_studio_ref.set_selected_joint(self.gizmo.selected_joint)
         self._pose_studio_ref.show()
+
+    def _on_library_scan_state(self, state: str, payload: object) -> None:
+        scanning = state == "scanning"
+        self.library_pane.set_scanning(scanning)
+        if scanning:
+            self.statusBar().showMessage(
+                self.controller.tr(
+                    "v4.status.library_scanning",
+                    "Updating pose library in the background…",
+                )
+            )
+            return
+        if state == "ready":
+            changed = isinstance(payload, dict) and bool(payload.get("changed"))
+            self.statusBar().showMessage(
+                self.controller.tr(
+                    "v4.status.library_updated"
+                    if changed
+                    else "v4.status.library_unchanged",
+                    "Pose library updated"
+                    if changed
+                    else "Pose library is up to date",
+                ),
+                2500,
+            )
 
     def _open_gaze_studio(self) -> None:
         if self._gaze_studio_ref is not None:

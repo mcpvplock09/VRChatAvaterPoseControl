@@ -295,7 +295,23 @@ class _LibraryIconProvider(QObject):
         if base is not None:
             self._thumb_base.move_to_end(base_key)
         if base is None:
-            self._schedule_thumbnail(base_key, palette.is_dark)
+            try:
+                from apc.rendering import GLOBAL_POSE_THUMB_SERVICE
+
+                base = GLOBAL_POSE_THUMB_SERVICE.get_cached_pose_qpixmap_fast(
+                    entry.filepath,
+                    is_dark=palette.is_dark,
+                    pose_root=self.pose_root,
+                    width=THUMBNAIL_SOURCE_SIZE.width(),
+                    height=THUMBNAIL_SOURCE_SIZE.height(),
+                )
+            except Exception:
+                base = None
+            if base is not None:
+                self._thumb_base[base_key] = base
+                self._trim_ordered(self._thumb_base, 260)
+            else:
+                self._schedule_thumbnail(base_key, palette.is_dark)
         key = (
             "pose",
             entry.filepath,
@@ -1298,6 +1314,14 @@ class PoseLibraryPane(QWidget):
             self.tab_widget.setTabText(0, self._t("v4.library.categories", "Categories"))
             self.tab_widget.setTabText(1, self._t("v4.library.gallery", "Pose Gallery"))
         self._rebuild()
+
+    def set_scanning(self, scanning: bool) -> None:
+        self.refresh_button.setEnabled(not scanning)
+        self.refresh_button.setToolTip(
+            self._t("v4.library.scanning", "Scanning the pose library…")
+            if scanning
+            else self._t("v4.library.rescan", "Rescan")
+        )
 
     def set_tabs(self, tabs: Dict[str, Any]) -> None:
         self.tabs = tabs

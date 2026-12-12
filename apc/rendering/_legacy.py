@@ -5045,6 +5045,10 @@ class ApcPoseDatabase:
                             width INTEGER,
                             height INTEGER,
                             is_dark INTEGER,
+                            source_mtime_ns INTEGER,
+                            source_size INTEGER,
+                            vrm_mtime_ns INTEGER,
+                            vrm_size INTEGER,
                             png_blob BLOB,
                             updated_at REAL
                         );
@@ -5059,6 +5063,35 @@ class ApcPoseDatabase:
                             png_blob BLOB,
                             updated_at REAL
                         );
+                        """
+                    )
+                    columns = {
+                        str(row[1])
+                        for row in conn.execute("PRAGMA table_info(pose_thumbnails)")
+                    }
+                    for column_name in (
+                        "source_mtime_ns",
+                        "source_size",
+                        "vrm_mtime_ns",
+                        "vrm_size",
+                    ):
+                        if column_name not in columns:
+                            conn.execute(
+                                f"ALTER TABLE pose_thumbnails ADD COLUMN {column_name} INTEGER"
+                            )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_pose_thumbs_fast
+                        ON pose_thumbnails(
+                            norm_path,
+                            width,
+                            height,
+                            is_dark,
+                            source_mtime_ns,
+                            source_size,
+                            vrm_mtime_ns,
+                            vrm_size
+                        )
                         """
                     )
                 self._initialized_dbs.add(db_path)
@@ -5088,6 +5121,10 @@ class ApcPoseDatabase:
         is_dark: bool,
         png_blob: bytes,
         pose_root: Optional[str] = None,
+        source_mtime_ns: Optional[int] = None,
+        source_size: Optional[int] = None,
+        vrm_mtime_ns: Optional[int] = None,
+        vrm_size: Optional[int] = None,
     ) -> None:
         db_path = self.get_db_path(pose_root)
         norm_p = os.path.normcase(os.path.abspath(anim_filepath))
@@ -5096,10 +5133,105 @@ class ApcPoseDatabase:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO pose_thumbnails
-                    (cache_key, norm_path, vrm_sig, width, height, is_dark, png_blob, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (cache_key, norm_path, vrm_sig, width, height, is_dark,
+                     source_mtime_ns, source_size, vrm_mtime_ns, vrm_size,
+                     png_blob, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (cache_key, norm_p, vrm_sig, int(width), int(height), 1 if is_dark else 0, png_blob, time.time()),
+                    (
+                        cache_key,
+                        norm_p,
+                        vrm_sig,
+                        int(width),
+                        int(height),
+                        1 if is_dark else 0,
+                        None if source_mtime_ns is None else int(source_mtime_ns),
+                        None if source_size is None else int(source_size),
+                        None if vrm_mtime_ns is None else int(vrm_mtime_ns),
+                        None if vrm_size is None else int(vrm_size),
+                        png_blob,
+                        time.time(),
+                    ),
+                )
+        except Exception:
+            pass
+
+    def get_pose_thumbnail_fast(
+        self,
+        anim_filepath: str,
+        width: int,
+        height: int,
+        is_dark: bool,
+        source_mtime_ns: int,
+        source_size: int,
+        vrm_mtime_ns: int,
+        vrm_size: int,
+        pose_root: Optional[str] = None,
+    ) -> Optional[Tuple[str, bytes]]:
+        db_path = self.get_db_path(pose_root)
+        norm_path = os.path.normcase(os.path.abspath(anim_filepath))
+        try:
+            with self._lock, self._connect(db_path) as conn:
+                row = conn.execute(
+                    """
+                    SELECT cache_key, png_blob
+                    FROM pose_thumbnails
+                    WHERE norm_path = ?
+                      AND width = ?
+                      AND height = ?
+                      AND is_dark = ?
+                      AND source_mtime_ns = ?
+                      AND source_size = ?
+                      AND vrm_mtime_ns = ?
+                      AND vrm_size = ?
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (
+                        norm_path,
+                        int(width),
+                        int(height),
+                        1 if is_dark else 0,
+                        int(source_mtime_ns),
+                        int(source_size),
+                        int(vrm_mtime_ns),
+                        int(vrm_size),
+                    ),
+                ).fetchone()
+                if row and row[0] and row[1]:
+                    return str(row[0]), bytes(row[1])
+        except Exception:
+            pass
+        return None
+
+    def update_pose_thumbnail_metadata(
+        self,
+        cache_key: str,
+        source_mtime_ns: int,
+        source_size: int,
+        vrm_mtime_ns: int,
+        vrm_size: int,
+        pose_root: Optional[str] = None,
+    ) -> None:
+        db_path = self.get_db_path(pose_root)
+        try:
+            with self._lock, self._connect(db_path) as conn:
+                conn.execute(
+                    """
+                    UPDATE pose_thumbnails
+                    SET source_mtime_ns = ?,
+                        source_size = ?,
+                        vrm_mtime_ns = ?,
+                        vrm_size = ?
+                    WHERE cache_key = ?
+                    """,
+                    (
+                        int(source_mtime_ns),
+                        int(source_size),
+                        int(vrm_mtime_ns),
+                        int(vrm_size),
+                        cache_key,
+                    ),
                 )
         except Exception:
             pass
@@ -5333,6 +5465,28 @@ class PoseThumbnailService:
         except OSError:
             return "0_0"
 
+    @staticmethod
+    def _stat_identity(filepath: Optional[str]) -> Tuple[int, int]:
+        if not filepath:
+            return 0, 0
+        try:
+            stat_result = os.stat(filepath)
+            return (
+                int(
+                    getattr(
+                        stat_result,
+                        "st_mtime_ns",
+                        int(stat_result.st_mtime * 1e9),
+                    )
+                ),
+                int(stat_result.st_size),
+            )
+        except OSError:
+            return 0, 0
+
+    def _vrm_stat_identity(self) -> Tuple[int, int]:
+        return self._stat_identity(self.renderer.vrm_path)
+
     def _get_disk_cache_png_path(
         self,
         anim_filepath: str,
@@ -5397,6 +5551,16 @@ class PoseThumbnailService:
             try:
                 with Image.open(io.BytesIO(db_blob)) as im:
                     rgba = im.convert("RGBA").copy()
+                source_mtime_ns, source_size = self._stat_identity(anim_filepath)
+                vrm_mtime_ns, vrm_size = self._vrm_stat_identity()
+                GLOBAL_POSE_DB.update_pose_thumbnail_metadata(
+                    db_key,
+                    source_mtime_ns,
+                    source_size,
+                    vrm_mtime_ns,
+                    vrm_size,
+                    pose_root=pose_root,
+                )
                 with self._lock:
                     self._pil_cache[png_path] = rgba
                     self._ram_pil_by_fast_key[fast_key] = rgba
@@ -5409,6 +5573,16 @@ class PoseThumbnailService:
             try:
                 with Image.open(png_path) as im:
                     rgba = im.convert("RGBA").copy()
+                source_mtime_ns, source_size = self._stat_identity(anim_filepath)
+                vrm_mtime_ns, vrm_size = self._vrm_stat_identity()
+                GLOBAL_POSE_DB.update_pose_thumbnail_metadata(
+                    db_key,
+                    source_mtime_ns,
+                    source_size,
+                    vrm_mtime_ns,
+                    vrm_size,
+                    pose_root=pose_root,
+                )
                 with self._lock:
                     self._pil_cache[png_path] = rgba
                     self._ram_pil_by_fast_key[fast_key] = rgba
@@ -5458,6 +5632,72 @@ class PoseThumbnailService:
                 pass
         return None
 
+    def get_cached_pose_qpixmap_fast(
+        self,
+        anim_filepath: str,
+        is_dark: bool = False,
+        pose_root: Optional[str] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> Optional["QtGui.QPixmap"]:
+        """Return an already-cached thumbnail without hashing file contents."""
+        if not HAS_QT or not HAS_PIL or not os.path.isfile(anim_filepath):
+            return None
+        w = int(width or self.thumb_width)
+        h = int(height or self.thumb_height)
+        fast_key = self._make_fast_ram_key(anim_filepath, w, h, is_dark)
+        with self._lock:
+            cached_pixmap = self._ram_pixmap_by_fast_key.get(fast_key)
+            if cached_pixmap is not None:
+                return cached_pixmap  # type: ignore[return-value]
+            cached_pil = self._ram_pil_by_fast_key.get(fast_key)
+        if cached_pil is not None:
+            pixmap = pil_to_qpixmap(cached_pil)
+            if pixmap is not None:
+                with self._lock:
+                    self._ram_pixmap_by_fast_key[fast_key] = pixmap
+                return pixmap
+
+        source_mtime_ns, source_size = self._stat_identity(anim_filepath)
+        if not source_size:
+            return None
+        vrm_mtime_ns, vrm_size = self._vrm_stat_identity()
+        cached = GLOBAL_POSE_DB.get_pose_thumbnail_fast(
+            anim_filepath,
+            w,
+            h,
+            is_dark,
+            source_mtime_ns,
+            source_size,
+            vrm_mtime_ns,
+            vrm_size,
+            pose_root=pose_root,
+        )
+        if cached is None:
+            return None
+        cache_key, png_blob = cached
+        try:
+            with Image.open(io.BytesIO(png_blob)) as image:
+                rgba = image.convert("RGBA").copy()
+        except Exception:
+            return None
+        pixmap = pil_to_qpixmap(rgba)
+        if pixmap is None:
+            return None
+        base_root = (
+            pose_root
+            if pose_root and os.path.isdir(pose_root)
+            else os.path.dirname(os.path.abspath(anim_filepath))
+        )
+        png_path = os.path.join(base_root, ".apc_cache", "pose_thumbs", cache_key)
+        with self._lock:
+            self._pil_cache[png_path] = rgba
+            self._pixmap_cache[png_path] = pixmap
+            self._ram_pil_by_fast_key[fast_key] = rgba
+            self._ram_pixmap_by_fast_key[fast_key] = pixmap
+            self._missing_disk_set.discard(png_path)
+        return pixmap
+
     def get_or_create_pose_pil_image(
         self,
         anim_filepath: str,
@@ -5493,8 +5733,21 @@ class PoseThumbnailService:
             bio = io.BytesIO()
             rendered.save(bio, format="PNG")
             png_bytes = bio.getvalue()
+            source_mtime_ns, source_size = self._stat_identity(anim_filepath)
+            vrm_mtime_ns, vrm_size = self._vrm_stat_identity()
             GLOBAL_POSE_DB.put_pose_thumbnail_blob(
-                db_key, anim_filepath, "vrm", w, h, is_dark, png_bytes, pose_root=pose_root
+                db_key,
+                anim_filepath,
+                "vrm",
+                w,
+                h,
+                is_dark,
+                png_bytes,
+                pose_root=pose_root,
+                source_mtime_ns=source_mtime_ns,
+                source_size=source_size,
+                vrm_mtime_ns=vrm_mtime_ns,
+                vrm_size=vrm_size,
             )
             tmp_path = f"{png_path}.tmp.{threading.get_ident()}"
             with open(tmp_path, "wb") as tf:

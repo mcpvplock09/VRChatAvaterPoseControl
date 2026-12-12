@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.3.0" src="https://img.shields.io/badge/version-4.3.0-6f42c1">
+  <img alt="Version 4.3.1" src="https://img.shields.io/badge/version-4.3.1-6f42c1">
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
@@ -92,7 +92,7 @@ install it separately.
 ### Windows installer: recommended
 
 1. Open [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases).
-2. Download `VRChatAvaterPoseControl-4.3.0-Setup.exe`.
+2. Download `VRChatAvaterPoseControl-4.3.1-Setup.exe`.
 3. Run the installer, choose whether to create a desktop shortcut, and finish.
 
 Installation behavior:
@@ -109,7 +109,7 @@ Installation behavior:
 
 ### Portable ZIP
 
-1. Download `VRChatAvaterPoseControl_Portable_v4.3.0.zip`.
+1. Download `VRChatAvaterPoseControl_Portable_v4.3.1.zip`.
 2. Extract the complete archive to a local folder.
 3. Run `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe`.
 
@@ -127,11 +127,11 @@ streamed pose needs to be applied to a VRChat Avatar.
 Download these files from
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases):
 
-- `VRChatAvaterPoseControl-4.3.0-Setup.exe`
-- `VRChatAvaterPoseControl_Portable_v4.3.0.zip`
+- `VRChatAvaterPoseControl-4.3.1-Setup.exe`
+- `VRChatAvaterPoseControl_Portable_v4.3.1.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-Desktop v4.3.0 pairs with Unity receiver v3.1.1.
+Desktop v4.3.1 pairs with Unity receiver v3.1.1.
 
 ### Step 2: Install or extract
 
@@ -143,7 +143,7 @@ must be extracted manually.
 3. Keep the entire portable folder together.
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.0.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.3.1.zip -Algorithm SHA256
 ```
 
 The executable is not Authenticode-signed. If SmartScreen warns, verify the file
@@ -364,11 +364,11 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-Current v4.3.0 verification:
+Current v4.3.1 verification:
 
 ```text
-54 passed
-Ran 6 UI smoke tests: OK
+56 passed
+Ran 8 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
 
@@ -388,8 +388,8 @@ Expected outputs:
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/installer/VRChatAvaterPoseControl-4.3.0-Setup.exe
-dist/VRChatAvaterPoseControl_Portable_v4.3.0.zip
+dist/installer/VRChatAvaterPoseControl-4.3.1-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.3.1.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -506,6 +506,13 @@ Lume Optic compatibility should be treated as experimental until validated on th
 specific Avatar and world stack.
 
 ## Changelog
+
+### v4.3.1 - 2026-12-12
+
+- Startup now loads a persisted pose-library index before refreshing it in the background.
+- Manual rescans keep the current workspace visible and coalesce repeated requests.
+- Cached visible thumbnails use an mtime/size fast path without rehashing file contents.
+- Second-process verification reports zero thumbnail generations while preserving PNG mtimes.
 
 ### v4.3.0 - 2026-12-04
 

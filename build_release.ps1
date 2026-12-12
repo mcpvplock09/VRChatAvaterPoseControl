@@ -96,7 +96,7 @@ $portableImageDir = Join-Path $portableDir "docs\images"
 New-Item -ItemType Directory -Path $portableImageDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $ProjectDir "docs\images\main-window.png") -Destination (Join-Path $portableImageDir "main-window.png") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectDir "docs\images\gaze-control.png") -Destination (Join-Path $portableImageDir "gaze-control.png") -Force
-$zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.3.0.zip"
+$zipPath = Join-Path $ProjectDir "dist\VRChatAvaterPoseControl_Portable_v4.3.1.zip"
 if (Test-Path -LiteralPath $zipPath) {
     Remove-Item -LiteralPath $zipPath -Force
 }
@@ -108,7 +108,7 @@ $installerBuilder = Join-Path $ProjectDir "scripts\build_installer.ps1"
 if ($LASTEXITCODE -ne 0) {
     throw "Windows installer build failed with exit code $LASTEXITCODE"
 }
-$installerPath = Join-Path $ProjectDir "dist\installer\VRChatAvaterPoseControl-4.3.0-Setup.exe"
+$installerPath = Join-Path $ProjectDir "dist\installer\VRChatAvaterPoseControl-4.3.1-Setup.exe"
 if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
     throw "Expected installer was not produced: $installerPath"
 }

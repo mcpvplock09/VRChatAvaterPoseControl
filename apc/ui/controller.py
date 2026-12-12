@@ -19,7 +19,12 @@ from apc.core.osc import ApcOSCClient, ApcOSCListener
 from apc.core.stream import TDMStreamEngine
 from apc.formats import parse_animation
 from apc.i18n import Translator
-from apc.library import AnimationRepository, scan_all_source_tabs
+from apc.library import (
+    AnimationRepository,
+    LibraryIndexStore,
+    library_signature,
+    scan_all_source_tabs,
+)
 from apc.paths import get_application_base_dir
 from apc.rendering.quality import AdaptiveQuality
 
@@ -29,6 +34,7 @@ class MainController(QObject):
     gaze_frame_ready = pyqtSignal(object, dict)
     status = pyqtSignal(str)
     library_ready = pyqtSignal(dict)
+    library_scan_state = pyqtSignal(str, object)
     pose_changed = pyqtSignal(str)
     language_changed = pyqtSignal(str)
     gaze_changed = pyqtSignal(object)
@@ -70,7 +76,14 @@ class MainController(QObject):
         self.library_root = root or str(get_application_base_dir() / "AvaterPose")
         os.makedirs(self.library_root, exist_ok=True)
         self.repository = AnimationRepository(parse_fn=parse_animation, base_dir=self.library_root)
+        self.library_index_store = LibraryIndexStore(self.library_root)
         self.tabs: Dict[str, Any] = {}
+        self._scan_lock = threading.RLock()
+        self._scan_running = False
+        self._scan_queued = False
+        self._scan_generation = 0
+        self._scan_signature = ""
+        self._library_index_restored = False
         self.active_tab = "UnityAnim"
         self.current_pose_path: Optional[str] = None
         self.current_pose_name = ""
@@ -88,12 +101,106 @@ class MainController(QObject):
         self._thread.start()
 
     def scan(self) -> None:
+        self._restore_library_index()
+        with self._scan_lock:
+            if self._scan_running:
+                self._scan_queued = True
+                return
+            self._scan_running = True
+            self._scan_queued = False
+            generation = self._scan_generation
+            root = self.library_root
+            index_store = self.library_index_store
+        self.library_scan_state.emit("scanning", {"root": root})
+        threading.Thread(
+            target=self._scan_worker,
+            args=(generation, root, index_store),
+            name="apc-library-scan",
+            daemon=True,
+        ).start()
+
+    def _restore_library_index(self) -> None:
+        with self._scan_lock:
+            if self._library_index_restored:
+                return
+            self._library_index_restored = True
+        cached = self.library_index_store.load()
+        if cached:
+            with self._scan_lock:
+                self.tabs = cached
+                self._scan_signature = library_signature(cached)
+            self.library_ready.emit(cached)
+        else:
+            self.library_ready.emit({})
+
+    def _scan_worker(
+        self,
+        generation: int,
+        root: str,
+        index_store: LibraryIndexStore,
+    ) -> None:
+        error: Optional[BaseException] = None
         try:
-            self.tabs = scan_all_source_tabs(self.library_root)
-        except OSError as exc:
-            self.status.emit(str(exc))
+            scanned = scan_all_source_tabs(root)
+        except BaseException as exc:
+            scanned = None
+            error = exc
+
+        with self._scan_lock:
+            stale = (
+                generation != self._scan_generation
+                or root != self.library_root
+                or self._stop_event.is_set()
+            )
+            queued = self._scan_queued
+            self._scan_queued = False
+            self._scan_running = False
+            if not stale and scanned is not None:
+                signature = library_signature(scanned)
+                changed = signature != self._scan_signature
+                self.tabs = scanned
+                self._scan_signature = signature
+            else:
+                changed = False
+                signature = self._scan_signature
+
+        if not stale and scanned is not None:
+            index_store.save(scanned)
+            if changed:
+                self.library_ready.emit(scanned)
+            self.library_scan_state.emit(
+                "ready",
+                {
+                    "changed": changed,
+                    "signature": signature,
+                },
+            )
+        elif not stale and error is not None:
+            message = str(error)
+            self.status.emit(message)
+            self.library_scan_state.emit("error", {"error": message})
+
+        if queued and not self._stop_event.is_set():
+            self.scan()
+
+    def set_library_root(self, root: str) -> None:
+        normalized = os.path.abspath(root)
+        with self._scan_lock:
+            if os.path.normcase(normalized) == os.path.normcase(self.library_root):
+                return
+            self.library_root = normalized
+            self.repository = AnimationRepository(
+                parse_fn=parse_animation,
+                base_dir=self.library_root,
+            )
+            self.library_index_store = LibraryIndexStore(self.library_root)
             self.tabs = {}
-        self.library_ready.emit(self.tabs)
+            self._scan_signature = ""
+            self._library_index_restored = False
+            self._scan_generation += 1
+            self._scan_queued = True
+        self.library_ready.emit({})
+        self.scan()
 
     def categories(self, tab: str):
         return self.tabs.get(tab, [])
