@@ -37,6 +37,12 @@
 > with, endorsed by, or sponsored by VRChat Inc., Unity Technologies, FaceEmo,
 > Lume Optic, or the original Milfy creator.
 
+> [!TIP]
+> For now, **asynchronous local-only parameters (`APC/Muscle/*`)** generally
+> provide the best local responsiveness and stability. For local preview, disable
+> `Parameter Synchronization` in the APC Receiver. Enable the TDM synchronization
+> buses only when other players need to see the pose.
+
 ## What this project does
 
 **VRChatAvaterPoseControl**, abbreviated **APC**, is a Windows desktop application
@@ -292,6 +298,11 @@ pose. Disable desktop OSC streaming and close the app normally when finished.
 
 The default receiver uses two buses and includes finger muscles. These settings can
 be changed on the receiver component before building.
+
+For current daily use, prefer the asynchronous local-parameter path. TDM
+synchronization consumes additional parameters and network resources and may add
+latency depending on the Avatar, network, or platform state. Enable it only when
+remote players need to see the streamed pose.
 
 ## Eye gaze control
 

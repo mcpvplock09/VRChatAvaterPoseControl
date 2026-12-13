@@ -39,6 +39,11 @@
 > Technologies、FaceEmo、Lume Optic 或 Milfy 原作者沒有官方隸屬、合作、贊助或
 > 背書關係。
 
+> [!TIP]
+> 現階段優先使用**非同步的本地參數（Local Only／`APC/Muscle/*`）**，通常可獲得
+> 最好的本機反應速度與穩定度。只做本機預覽時，請在 APC Receiver 關閉
+> `Parameter Synchronization`；需要讓其他玩家看到姿勢時，再啟用 TDM 同步匯流排。
+
 ## 專案簡介
 
 **VRChatAvaterPoseControl**（簡稱 **APC**）把「整理動作檔、在角色上預覽、微調、
@@ -336,6 +341,10 @@ APC 同時提供兩種路徑：
 - 直接本機參數，例如 `APC/Muscle/15`：本機反應快。
 - TDM 同步匯流排，例如 `APC/OSC/Index` 與 `APC/OSC/Value`：讓其他玩家也能看到
   串流姿勢。
+
+目前建議以非同步的本地參數作為主要操作路徑。TDM 同步需要更多參數與網路資源，
+在部分角色、網路或平台狀態下可能增加延遲；只有需要遠端玩家看到姿勢時才啟用
+`Parameter Synchronization`。
 
 Unity Receiver 預設使用兩條 TDM 匯流排並包含手指肌肉。可在 Receiver Component
 上調整同步、匯流排數量、手指與高度範圍。
