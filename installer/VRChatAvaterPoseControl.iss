@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "4.4.1"
+  #define MyAppVersion "4.4.2"
 #endif
 
 #define MyAppName "VRChatAvaterPoseControl"

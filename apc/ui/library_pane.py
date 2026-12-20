@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import os
 import ctypes
+import threading
+import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from PyQt6.QtCore import (
     QAbstractListModel,
@@ -90,26 +91,54 @@ class LibraryListModel(QAbstractListModel):
         super().__init__(parent)
         self._rows: List[_LibraryRow] = []
         self._icons: Dict[str, QIcon] = {}
+        self._row_by_key: Optional[Dict[str, int]] = None
+        self._row_by_norm_path: Optional[Dict[str, int]] = None
 
     def set_rows(self, rows: List[_LibraryRow]) -> None:
         self.beginResetModel()
         self._rows = list(rows)
         self._icons = {}
+        self._row_by_key = None
+        self._row_by_norm_path = None
         self.endResetModel()
+
+    def row_payload(self, row_index: int) -> Optional[_LibraryRow]:
+        if 0 <= row_index < len(self._rows):
+            return self._rows[row_index]
+        return None
+
+    def _key_index(self) -> Dict[str, int]:
+        if self._row_by_key is None:
+            index: Dict[str, int] = {}
+            for row_index, row in enumerate(self._rows):
+                index.setdefault(row.key, row_index)
+            self._row_by_key = index
+        return self._row_by_key
+
+    def _norm_path_index(self) -> Dict[str, int]:
+        if self._row_by_norm_path is None:
+            index: Dict[str, int] = {}
+            for row_index, row in enumerate(self._rows):
+                index.setdefault(_norm_path(row.key), row_index)
+            self._row_by_norm_path = index
+        return self._row_by_norm_path
+
+    def _emit_row_changed(self, row_index: Optional[int]) -> None:
+        if row_index is None:
+            return
+        index = self.index(row_index)
+        self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])
 
     def set_icon(self, key: str, icon: QIcon) -> None:
         self._icons[key] = icon
-        for row_index, row in enumerate(self._rows):
-            if row.key == key:
-                index = self.index(row_index)
-                self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])
+        self._emit_row_changed(self._key_index().get(key))
 
     def refresh_key(self, key: str) -> None:
-        for row_index, row in enumerate(self._rows):
-            if row.key == key:
-                index = self.index(row_index)
-                self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])
-                break
+        self._emit_row_changed(self._key_index().get(key))
+
+    def refresh_path(self, path: str) -> None:
+        """O(1) single-row refresh keyed by a normalized file path."""
+        self._emit_row_changed(self._norm_path_index().get(_norm_path(path)))
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self._rows)
@@ -131,6 +160,19 @@ class LibraryListModel(QAbstractListModel):
 
 class _LibraryListView(QListView):
     zoom_requested = pyqtSignal(float)
+    viewport_moved = pyqtSignal()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802
+        super().scrollContentsBy(dx, dy)
+        self.viewport_moved.emit()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.viewport_moved.emit()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.viewport_moved.emit()
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         if self._handle_zoom_wheel(event):
@@ -158,6 +200,11 @@ class _ThumbnailBridge(QObject):
     loaded = pyqtSignal(int, str, bool, object)
 
 
+# Payload sentinel: the task was dropped (scrolled away / superseded) and the
+# thumbnail should stay eligible for a later request instead of being "missing".
+_THUMB_SKIPPED = "skipped"
+
+
 class _ThumbnailTask:
     def __init__(
         self,
@@ -166,14 +213,240 @@ class _ThumbnailTask:
         filepath: str,
         is_dark: bool,
         pose_root: str,
+        gate: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.bridge = bridge
         self.generation = generation
         self.filepath = filepath
         self.is_dark = is_dark
         self.pose_root = pose_root
+        # Called right before expensive work (parsing + rendering). Returning
+        # False abandons the task.
+        self.gate = gate
 
-    def run(self) -> None:
+    def run(self) -> bool:
+        """Resolve one thumbnail. Returns False when the task was skipped."""
+        payload = None
+        try:
+            from apc.rendering import (
+                GLOBAL_POSE_THUMB_SERVICE,
+                evaluate_anim_representative_channels,
+            )
+
+            width = THUMBNAIL_SOURCE_SIZE.width()
+            height = THUMBNAIL_SOURCE_SIZE.height()
+            image = None
+            if os.path.isfile(self.filepath):
+                # Cheap tiers first: RAM / SQLite by (mtime, size) identity.
+                image = GLOBAL_POSE_THUMB_SERVICE.get_cached_pose_pil_fast(
+                    self.filepath,
+                    is_dark=self.is_dark,
+                    pose_root=self.pose_root,
+                    width=width,
+                    height=height,
+                )
+                if image is None:
+                    image = GLOBAL_POSE_THUMB_SERVICE.get_pose_pil_if_cached(
+                        self.filepath,
+                        is_dark=self.is_dark,
+                        pose_root=self.pose_root,
+                        width=width,
+                        height=height,
+                    )
+                if image is None:
+                    sidecar = f"{os.path.splitext(self.filepath)[0]}.preview.png"
+                    if os.path.isfile(sidecar):
+                        from PIL import Image
+
+                        with Image.open(sidecar) as source:
+                            image = source.convert("RGBA").copy()
+                if image is None and os.environ.get(
+                    "APC_DISABLE_POSE_THUMB_GENERATION",
+                    "",
+                ) != "1":
+                    if self.gate is not None and not self.gate():
+                        self.bridge.loaded.emit(
+                            self.generation,
+                            self.filepath,
+                            self.is_dark,
+                            _THUMB_SKIPPED,
+                        )
+                        return False
+                    from apc.formats import parse_animation
+
+                    parsed = parse_animation(self.filepath)
+                    channels = evaluate_anim_representative_channels(parsed)
+                    image = GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
+                        self.filepath,
+                        channels,
+                        is_dark=self.is_dark,
+                        pose_root=self.pose_root,
+                        width=width,
+                        height=height,
+                    )
+            if image is not None:
+                rgba = image.convert("RGBA")
+                data = rgba.tobytes("raw", "RGBA")
+                payload = (rgba.width, rgba.height, rgba.width * 4, data)
+        except Exception:
+            payload = None
+        self.bridge.loaded.emit(self.generation, self.filepath, self.is_dark, payload)
+        return True
+
+
+def _norm_path(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+class _LibraryIconProvider(QObject):
+    """Icon cache for the library views.
+
+    ``pose_icon`` / ``category_icon`` are called from ``paint()`` and therefore
+    never touch the disk, SQLite or an image decoder for poses: a missing
+    thumbnail renders a placeholder and is resolved on a single background
+    worker. The worker pulls from a priority list that the owning panel
+    refreshes on every scroll (visible rows first, then one page of prefetch),
+    so rows that were scrolled past are never loaded at all.
+    """
+
+    thumbnail_ready = pyqtSignal(str)
+
+    THUMB_BASE_LIMIT = 400
+    ICON_CACHE_LIMIT = 520
+    WANTED_LIMIT = 240
+    EXTRA_LIMIT = 64
+    SCROLL_QUIET_SECONDS = 0.15
+
+    def __init__(self, pose_root: str, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self.pose_root = pose_root
+        # UI-thread owned.
+        self._cache: OrderedDict[tuple, QPixmap] = OrderedDict()
+        self._keys_by_path: Dict[str, set] = {}
+        self._thumb_base: OrderedDict[tuple, QPixmap] = OrderedDict()
+        self._missing: set[tuple[str, bool]] = set()
+        self._generation = 0
+        self._bridge = _ThumbnailBridge(self)
+        self._bridge.loaded.connect(self._on_thumbnail_loaded)
+        # Shared with the worker (guarded by ``_cond``).
+        self._cond = threading.Condition()
+        self._wanted: List[tuple[str, bool]] = []
+        self._wanted_set: set[tuple[str, bool]] = set()
+        self._extra: List[tuple[str, bool]] = []
+        self._inflight: set[tuple[str, bool]] = set()
+        self._done: set[tuple[str, bool]] = set()
+        self._stopping = False
+        self._last_scroll = 0.0
+        self._thread: Optional[threading.Thread] = None
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def clear(self) -> None:
+        self._generation += 1
+        self._cache.clear()
+        self._keys_by_path.clear()
+        self._thumb_base.clear()
+        self._missing.clear()
+        with self._cond:
+            self._wanted = []
+            self._wanted_set = set()
+            self._extra = []
+            self._done.clear()
+
+    def shutdown(self) -> None:
+        self._generation += 1
+        with self._cond:
+            self._stopping = True
+            self._wanted = []
+            self._wanted_set = set()
+            self._extra = []
+            self._cond.notify_all()
+
+    def set_pose_root(self, pose_root: str) -> None:
+        if os.path.normcase(self.pose_root) == os.path.normcase(pose_root):
+            return
+        self.pose_root = pose_root
+        self.clear()
+
+    # ------------------------------------------------------------------ scheduling
+
+    def note_scroll(self) -> None:
+        """Called on every scroll/resize; defers expensive rendering briefly."""
+        self._last_scroll = time.monotonic()
+
+    def set_wanted(self, filepaths: List[str], is_dark: bool) -> None:
+        """Replace the priority list (highest priority first)."""
+        if self._stopping:
+            return
+        ordered: List[tuple[str, bool]] = []
+        seen: set[tuple[str, bool]] = set()
+        for path in filepaths[: self.WANTED_LIMIT]:
+            key = (_norm_path(path), bool(is_dark))
+            if key not in seen:
+                seen.add(key)
+                ordered.append(key)
+        with self._cond:
+            self._wanted = ordered
+            self._wanted_set = seen
+            self._extra = []
+            self._ensure_worker_locked()
+            self._cond.notify()
+
+    def _request(self, base_key: tuple[str, bool]) -> None:
+        """Fallback used by paint() for rows the panel has not announced yet."""
+        if self._stopping or base_key in self._missing:
+            return
+        with self._cond:
+            if (
+                base_key in self._inflight
+                or base_key in self._done
+                or base_key in self._wanted_set
+                or base_key in self._extra
+            ):
+                return
+            if len(self._extra) >= self.EXTRA_LIMIT:
+                self._extra.pop(0)
+            self._extra.append(base_key)
+            self._ensure_worker_locked()
+            self._cond.notify()
+
+    def _ensure_worker_locked(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(
+            target=self._worker_loop,
+            name="apc-library-thumb",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _pick_locked(self) -> Optional[tuple[str, bool]]:
+        for queue in (self._wanted, self._extra):
+            for key in queue:
+                if key in self._inflight or key in self._done:
+                    continue
+                if key in self._thumb_base or key in self._missing:
+                    continue
+                return key
+        return None
+
+    def _is_wanted(self, key: tuple[str, bool]) -> bool:
+        with self._cond:
+            if not self._wanted_set:
+                return True
+            return key in self._wanted_set or key in self._extra
+
+    def _generation_gate(self, key: tuple[str, bool], generation: int) -> bool:
+        """Hold back CPU-heavy rendering while the user is scrolling."""
+        while not self._stopping:
+            if generation != self._generation:
+                return False
+            if time.monotonic() - self._last_scroll >= self.SCROLL_QUIET_SECONDS:
+                break
+            time.sleep(0.04)
+        return (not self._stopping) and generation == self._generation and self._is_wanted(key)
+
+    def _worker_loop(self) -> None:
         if os.name == "nt":
             try:
                 ctypes.windll.kernel32.SetThreadPriority(
@@ -182,99 +455,50 @@ class _ThumbnailTask:
                 )
             except Exception:
                 pass
-        payload = None
-        try:
-            from apc.rendering import (
-                GLOBAL_POSE_THUMB_SERVICE,
-                evaluate_anim_representative_channels,
-            )
-
-            image = GLOBAL_POSE_THUMB_SERVICE.get_pose_pil_if_cached(
-                self.filepath,
-                is_dark=self.is_dark,
-                pose_root=self.pose_root,
-                width=THUMBNAIL_SOURCE_SIZE.width(),
-                height=THUMBNAIL_SOURCE_SIZE.height(),
-            )
-            if image is None:
-                sidecar = f"{os.path.splitext(self.filepath)[0]}.preview.png"
-                if os.path.isfile(sidecar):
-                    from PIL import Image
-
-                    with Image.open(sidecar) as source:
-                        image = source.convert("RGBA").copy()
-            if image is None and os.environ.get(
-                "APC_DISABLE_POSE_THUMB_GENERATION",
-                "",
-            ) != "1":
-                from apc.formats import parse_animation
-
-                parsed = parse_animation(self.filepath)
-                channels = evaluate_anim_representative_channels(parsed)
-                image = GLOBAL_POSE_THUMB_SERVICE.get_or_create_pose_pil_image(
-                    self.filepath,
-                    channels,
-                    is_dark=self.is_dark,
-                    pose_root=self.pose_root,
-                    width=THUMBNAIL_SOURCE_SIZE.width(),
-                    height=THUMBNAIL_SOURCE_SIZE.height(),
+        while True:
+            with self._cond:
+                while not self._stopping:
+                    key = self._pick_locked()
+                    if key is not None:
+                        break
+                    self._cond.wait()
+                if self._stopping:
+                    return
+                self._inflight.add(key)
+                generation = self._generation
+                pose_root = self.pose_root
+            completed = False
+            try:
+                task = _ThumbnailTask(
+                    self._bridge,
+                    generation,
+                    key[0],
+                    key[1],
+                    pose_root,
+                    gate=lambda k=key, g=generation: self._generation_gate(k, g),
                 )
-            if image is not None:
-                rgba = image.convert("RGBA")
-                data = rgba.tobytes("raw", "RGBA")
-                payload = (rgba.width, rgba.height, rgba.width * 4, data)
-        except Exception:
-            payload = None
-        self.bridge.loaded.emit(self.generation, self.filepath, self.is_dark, payload)
+                completed = task.run()
+            except Exception:
+                completed = True
+            finally:
+                with self._cond:
+                    self._inflight.discard(key)
+                    if completed and generation == self._generation:
+                        self._done.add(key)
+                    if key in self._extra:
+                        self._extra.remove(key)
 
-
-class _LibraryIconProvider(QObject):
-    thumbnail_ready = pyqtSignal(str)
-
-    def __init__(self, pose_root: str, parent: Optional[QObject] = None) -> None:
-        super().__init__(parent)
-        self.pose_root = pose_root
-        self._cache: OrderedDict[tuple, QPixmap] = OrderedDict()
-        self._thumb_base: OrderedDict[tuple, QPixmap] = OrderedDict()
-        self._pending: set[tuple[str, bool]] = set()
-        self._missing: set[tuple[str, bool]] = set()
-        self._generation = 0
-        self._bridge = _ThumbnailBridge(self)
-        self._bridge.loaded.connect(self._on_thumbnail_loaded)
-        self._executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="apc-library-thumb",
-        )
-
-    def clear(self) -> None:
-        self._generation += 1
-        self._cache.clear()
-        self._thumb_base.clear()
-        self._pending.clear()
-        self._missing.clear()
-
-    def shutdown(self) -> None:
-        self._generation += 1
-        self._executor.shutdown(wait=False, cancel_futures=True)
-
-    def set_pose_root(self, pose_root: str) -> None:
-        if os.path.normcase(self.pose_root) == os.path.normcase(pose_root):
-            return
-        self.pose_root = pose_root
-        self.clear()
+    # ------------------------------------------------------------------ icons
 
     def category_icon(self, row: _LibraryRow, size: QSize, palette: Palette) -> QPixmap:
         category = row.payload
         cover_path = getattr(category, "cover_path", "") or ""
-        try:
-            mtime = os.stat(cover_path).st_mtime_ns if cover_path else 0
-        except OSError:
-            mtime = 0
+        # No per-paint os.stat(): covers change only through clear(), which
+        # bumps the generation and drops this cache.
         key = (
             "category",
             category.folder_path,
             cover_path,
-            mtime,
             size.width(),
             size.height(),
             palette.is_dark,
@@ -290,31 +514,16 @@ class _LibraryIconProvider(QObject):
 
     def pose_icon(self, row: _LibraryRow, size: QSize, palette: Palette) -> QPixmap:
         entry = row.payload
-        base_key = (os.path.normcase(os.path.abspath(entry.filepath)), palette.is_dark)
+        path_key = _norm_path(entry.filepath)
+        base_key = (path_key, palette.is_dark)
         base = self._thumb_base.get(base_key)
         if base is not None:
             self._thumb_base.move_to_end(base_key)
-        if base is None:
-            try:
-                from apc.rendering import GLOBAL_POSE_THUMB_SERVICE
-
-                base = GLOBAL_POSE_THUMB_SERVICE.get_cached_pose_qpixmap_fast(
-                    entry.filepath,
-                    is_dark=palette.is_dark,
-                    pose_root=self.pose_root,
-                    width=THUMBNAIL_SOURCE_SIZE.width(),
-                    height=THUMBNAIL_SOURCE_SIZE.height(),
-                )
-            except Exception:
-                base = None
-            if base is not None:
-                self._thumb_base[base_key] = base
-                self._trim_ordered(self._thumb_base, 260)
-            else:
-                self._schedule_thumbnail(base_key, palette.is_dark)
+        else:
+            self._request(base_key)
         key = (
             "pose",
-            entry.filepath,
+            path_key,
             row.badge,
             size.width(),
             size.height(),
@@ -331,23 +540,6 @@ class _LibraryIconProvider(QObject):
         self._remember(key, pixmap)
         return pixmap
 
-    def _schedule_thumbnail(self, base_key: tuple[str, bool], is_dark: bool) -> None:
-        if base_key in self._pending or base_key in self._missing:
-            return
-        filepath = base_key[0]
-        if not os.path.isfile(filepath):
-            self._missing.add(base_key)
-            return
-        self._pending.add(base_key)
-        task = _ThumbnailTask(
-            self._bridge,
-            self._generation,
-            filepath,
-            is_dark,
-            self.pose_root,
-        )
-        self._executor.submit(task.run)
-
     def _on_thumbnail_loaded(
         self,
         generation: int,
@@ -357,8 +549,9 @@ class _LibraryIconProvider(QObject):
     ) -> None:
         if generation != self._generation:
             return
-        key = (os.path.normcase(os.path.abspath(filepath)), bool(is_dark))
-        self._pending.discard(key)
+        key = (_norm_path(filepath), bool(is_dark))
+        if payload == _THUMB_SKIPPED:
+            return
         if not isinstance(payload, tuple) or len(payload) != 4:
             self._missing.add(key)
             return
@@ -371,12 +564,27 @@ class _LibraryIconProvider(QObject):
             QImage.Format.Format_RGBA8888,
         ).copy()
         if image.isNull():
+            self._missing.add(key)
             return
-        pixmap = QPixmap.fromImage(image)
-        self._thumb_base[key] = pixmap
-        self._trim_ordered(self._thumb_base, 260)
-        self._cache.clear()
-        self.thumbnail_ready.emit(filepath)
+        self._thumb_base[key] = QPixmap.fromImage(image)
+        self._trim_thumb_base()
+        # Only the icons derived from this one file are stale.
+        self._invalidate_path(key[0])
+        self.thumbnail_ready.emit(key[0])
+
+    def _invalidate_path(self, path_key: str) -> None:
+        for stale in self._keys_by_path.pop(path_key, ()):
+            self._cache.pop(stale, None)
+
+    def _trim_thumb_base(self) -> None:
+        evicted: List[tuple[str, bool]] = []
+        while len(self._thumb_base) > self.THUMB_BASE_LIMIT:
+            old_key, _pixmap = self._thumb_base.popitem(last=False)
+            evicted.append(old_key)
+        if evicted:
+            with self._cond:
+                # Allow evicted thumbnails to be reloaded if they are needed again.
+                self._done.difference_update(evicted)
 
     @staticmethod
     def _trim_ordered(values: OrderedDict, maximum: int) -> None:
@@ -385,7 +593,16 @@ class _LibraryIconProvider(QObject):
 
     def _remember(self, key: tuple, pixmap: QPixmap) -> None:
         self._cache[key] = pixmap
-        self._trim_ordered(self._cache, 520)
+        if key[0] == "pose":
+            self._keys_by_path.setdefault(key[1], set()).add(key)
+        while len(self._cache) > self.ICON_CACHE_LIMIT:
+            old_key, _pixmap = self._cache.popitem(last=False)
+            if old_key[0] == "pose":
+                bucket = self._keys_by_path.get(old_key[1])
+                if bucket is not None:
+                    bucket.discard(old_key)
+                    if not bucket:
+                        self._keys_by_path.pop(old_key[1], None)
 
     @staticmethod
     def _render_category(source: QPixmap, title: str, size: QSize, palette: Palette) -> QPixmap:
@@ -847,6 +1064,11 @@ class _LibraryPanel(QWidget):
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._on_context)
         self.view.zoom_requested.connect(self._on_zoom_wheel)
+        self._wanted_timer = QTimer(self)
+        self._wanted_timer.setSingleShot(True)
+        self._wanted_timer.setInterval(30)
+        self._wanted_timer.timeout.connect(self._update_wanted_thumbnails)
+        self.view.viewport_moved.connect(self._schedule_wanted_update)
         layout.addWidget(self.view, 1)
         root.addWidget(self.card)
 
@@ -876,6 +1098,7 @@ class _LibraryPanel(QWidget):
         self.palette = palette
         self.delegate.palette = palette
         self.view.viewport().update()
+        self._schedule_wanted_update()
 
     def set_view_mode(self, mode: LibraryViewMode) -> None:
         self.delegate.view_mode = mode
@@ -887,6 +1110,7 @@ class _LibraryPanel(QWidget):
         self._apply_list_mode()
         self.view.doItemsLayout()
         self.view.viewport().update()
+        self._schedule_wanted_update()
 
     def set_zoom(self, zoom: float) -> None:
         self.content_zoom = min(CONTENT_ZOOM_MAX, max(CONTENT_ZOOM_MIN, float(zoom)))
@@ -894,6 +1118,62 @@ class _LibraryPanel(QWidget):
         self._update_count_label()
         self.view.doItemsLayout()
         self.view.viewport().update()
+        self._schedule_wanted_update()
+
+    def _schedule_wanted_update(self) -> None:
+        """Coalesce scroll/resize bursts into one visible-range recompute."""
+        if self.kind != "pose":
+            return
+        self.provider.note_scroll()
+        if not self._wanted_timer.isActive():
+            self._wanted_timer.start()
+
+    def _visible_row_range(self) -> tuple[int, int]:
+        """Binary-search the rows intersecting the viewport (O(log n))."""
+        count = self.model.rowCount()
+        if count == 0 or not self.view.isVisible():
+            return 0, -1
+        view = self.view
+        model = self.model
+        height = view.viewport().height()
+
+        lo, hi = 0, count
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if view.visualRect(model.index(mid)).bottom() < 0:
+                lo = mid + 1
+            else:
+                hi = mid
+        first = lo
+        lo, hi = first, count
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if view.visualRect(model.index(mid)).top() <= height:
+                lo = mid + 1
+            else:
+                hi = mid
+        return first, lo - 1
+
+    def _update_wanted_thumbnails(self) -> None:
+        """Tell the provider which thumbnails matter: visible rows, then one
+        page after and one page before as prefetch."""
+        if self.kind != "pose":
+            return
+        first, last = self._visible_row_range()
+        if last < first:
+            self.provider.set_wanted([], self.palette.is_dark)
+            return
+        count = self.model.rowCount()
+        page = max(1, last - first + 1)
+        order = list(range(first, last + 1))
+        order.extend(range(last + 1, min(count, last + 1 + page)))
+        order.extend(range(first - 1, max(-1, first - 1 - page), -1))
+        paths: List[str] = []
+        for row_index in order:
+            row = self.model.row_payload(row_index)
+            if row is not None and row.kind == "pose":
+                paths.append(row.payload.filepath)
+        self.provider.set_wanted(paths, self.palette.is_dark)
 
     def _on_zoom_wheel(self, steps: float) -> None:
         factor = CONTENT_ZOOM_STEP ** float(steps)
@@ -915,6 +1195,7 @@ class _LibraryPanel(QWidget):
         self.model.set_rows(rows)
         self._row_count = len(rows)
         self._update_count_label()
+        self._schedule_wanted_update()
         has_rows = bool(rows)
         self.view.setVisible(has_rows)
         self.empty_label.setVisible(not has_rows)
@@ -1555,9 +1836,8 @@ class PoseLibraryPane(QWidget):
             self.pose_selected.emit(row.payload.filepath)
 
     def _on_thumbnail_ready(self, filepath: str) -> None:
-        self.category_panel.refresh_key(filepath)
-        self.gallery_panel.refresh_key(filepath)
-        self.gallery_panel.view.viewport().update()
+        # Single-row, O(1) refresh; dataChanged repaints just that item.
+        self.gallery_panel.model.refresh_path(filepath)
 
     def _on_category_context(self, category: CategoryInfo, global_position) -> None:
         self._selected_category = category

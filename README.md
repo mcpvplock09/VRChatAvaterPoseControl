@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.4.1" src="https://img.shields.io/badge/version-4.4.1-6f42c1">
+  <img alt="Version 4.4.2" src="https://img.shields.io/badge/version-4.4.2-6f42c1">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB">
   <img alt="VRChat OSC" src="https://img.shields.io/badge/VRChat-OSC-ff4d8d">
@@ -113,7 +113,7 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 ### Windows 安裝程式：推薦給一般使用者
 
 1. 前往 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)。
-2. 下載 `VRChatAvaterPoseControl-4.4.1-Setup.exe`。
+2. 下載 `VRChatAvaterPoseControl-4.4.2-Setup.exe`。
 3. 執行安裝程式，依需要勾選桌面捷徑，按完成。
 
 安裝特性：
@@ -130,7 +130,7 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 
 ### Windows 可攜版
 
-1. 下載 `VRChatAvaterPoseControl_Portable_v4.4.1.zip`。
+1. 下載 `VRChatAvaterPoseControl_Portable_v4.4.2.zip`。
 2. 完整解壓縮到本機資料夾。
 3. 執行 `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe`。
 
@@ -151,11 +151,11 @@ Avatar 會在 Avatar Build 時產生參數、FX／Action 圖層與遊戲內選�
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 下載：
 
-- `VRChatAvaterPoseControl-4.4.1-Setup.exe`：Windows 安裝程式，建議一般使用者使用。
-- `VRChatAvaterPoseControl_Portable_v4.4.1.zip`：桌面程式。
+- `VRChatAvaterPoseControl-4.4.2-Setup.exe`：Windows 安裝程式，建議一般使用者使用。
+- `VRChatAvaterPoseControl_Portable_v4.4.2.zip`：桌面程式。
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`：VRChat Avatar 接收器。
 
-桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.4.1`，搭配 Unity
+桌面程式與 Unity Receiver 分開版本控制。本次桌面版為 `4.4.2`，搭配 Unity
 Receiver `3.1.1`。
 
 ### 2. 安裝或解壓縮
@@ -170,7 +170,7 @@ Receiver `3.1.1`。
 PowerShell 驗證方式：
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.4.1.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.4.2.zip -Algorithm SHA256
 ```
 
 目前 EXE 沒有 Authenticode 數位簽章。若 Windows SmartScreen 顯示警告，請先確認
@@ -445,10 +445,10 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest tests.ui_smoke -v
 ```
 
-v4.4.1 目前驗證結果：
+v4.4.2 目前驗證結果：
 
 ```text
-63 passed
+70 passed
 Ran 8 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -470,14 +470,14 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 4. 將 Unity 套件放進可攜版的 `Unity` 子目錄。
 5. 複製 `LICENSE`、`THIRD_PARTY_NOTICES.md` 與中英日 README。
 6. 使用 Inno Setup 6 產生 Windows 安裝程式。
-7. 產生 `VRChatAvaterPoseControl_Portable_v4.4.1.zip`。
+7. 產生 `VRChatAvaterPoseControl_Portable_v4.4.2.zip`。
 
 預期輸出：
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/installer/VRChatAvaterPoseControl-4.4.1-Setup.exe
-dist/VRChatAvaterPoseControl_Portable_v4.4.1.zip
+dist/installer/VRChatAvaterPoseControl-4.4.2-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.4.2.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -634,6 +634,14 @@ AI 協作程式碼仍可能出現：
 相容層尤其屬於實驗性開發者功能，不應視為所有角色都已驗證的通用保證。
 
 ## 更新紀錄
+
+### v4.4.2 - 2026-12-21
+
+- 畫廊繪製不再同步讀取磁碟、SQLite 或解碼縮圖；未命中時先畫佔位圖，再交由背景工作。
+- 背景縮圖工作改為可見範圍優先，只預取前後各一頁，並在捲動期間延後高成本解析與渲染。
+- 可見範圍改用二分搜尋，並以短時間合併捲動事件，避免大型姿勢庫逐列掃描。
+- 清單模型加入路徑索引，縮圖完成時只更新相關資料列與受影響圖示。
+- 記憶體內的 PIL 與 QPixmap 縮圖快取加入容量上限，超量時淘汰最舊項目。
 
 ### v4.4.1 - 2026-12-12
 

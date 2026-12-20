@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 4.4.1" src="https://img.shields.io/badge/version-4.4.1-6f42c1">
+  <img alt="Version 4.4.2" src="https://img.shields.io/badge/version-4.4.2-6f42c1">
   <img alt="GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
 </p>
 
@@ -100,7 +100,7 @@ Roll、Yaw、Height を合わせた 93 チャンネルへ変換されます。
 
 1. [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
    を開きます。
-2. `VRChatAvaterPoseControl-4.4.1-Setup.exe` をダウンロードします。
+2. `VRChatAvaterPoseControl-4.4.2-Setup.exe` をダウンロードします。
 3. インストーラーを実行し、必要ならデスクトップショートカットを選びます。
 
 インストール先は
@@ -115,7 +115,7 @@ Python インストールは不要です。アップグレード時は `settings
 
 ### ポータブル ZIP
 
-1. `VRChatAvaterPoseControl_Portable_v4.4.1.zip` をダウンロードします。
+1. `VRChatAvaterPoseControl_Portable_v4.4.2.zip` をダウンロードします。
 2. ZIP 全体をローカルフォルダーへ展開します。
 3. `VRChatAvaterPoseControl\VRChatAvaterPoseControl.exe` を実行します。
 
@@ -128,11 +128,11 @@ ZIP プレビュー内から直接起動しないでください。
 [GitHub Releases](https://github.com/mcpvplock09/VRChatAvaterPoseControl/releases)
 から次を取得します。
 
-- `VRChatAvaterPoseControl-4.4.1-Setup.exe`
-- `VRChatAvaterPoseControl_Portable_v4.4.1.zip`
+- `VRChatAvaterPoseControl-4.4.2-Setup.exe`
+- `VRChatAvaterPoseControl_Portable_v4.4.2.zip`
 - `VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage`
 
-デスクトップ版 4.4.1 と Unity Receiver 3.1.1 を組み合わせます。
+デスクトップ版 4.4.2 と Unity Receiver 3.1.1 を組み合わせます。
 
 ### 2. インストールまたは展開
 
@@ -141,7 +141,7 @@ ZIP プレビュー内から直接起動しないでください。
 3. ポータブル版ではフォルダー全体を保持し、EXE だけを移動しません。
 
 ```powershell
-Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.4.1.zip -Algorithm SHA256
+Get-FileHash .\VRChatAvaterPoseControl_Portable_v4.4.2.zip -Algorithm SHA256
 ```
 
 EXE には Authenticode 署名がありません。SmartScreen が表示された場合、
@@ -368,7 +368,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 現在の確認結果：
 
 ```text
-63 passed
+70 passed
 Ran 8 UI smoke tests: OK
 Headless self-test: parser=ok channels=ok library=ok
 ```
@@ -389,8 +389,8 @@ README が含まれます。
 
 ```text
 dist/VRChatAvaterPoseControl/VRChatAvaterPoseControl.exe
-dist/installer/VRChatAvaterPoseControl-4.4.1-Setup.exe
-dist/VRChatAvaterPoseControl_Portable_v4.4.1.zip
+dist/installer/VRChatAvaterPoseControl-4.4.2-Setup.exe
+dist/VRChatAvaterPoseControl_Portable_v4.4.2.zip
 dist/VRChatAvaterPoseControl_Unity_v3.1.1.unitypackage
 ```
 
@@ -492,6 +492,16 @@ VRChat/Unity の古い前提、単一環境だけの性能評価、文書と実�
 の確認漏れに注意してください。Lume Optic 互換層は特に実験的な開発者向け機能です。
 
 ## 更新履歴
+
+### v4.4.2 - 2026-12-21
+
+- ギャラリー描画から同期のディスク／SQLite 参照とサムネイルデコードを分離し、
+  未生成時はプレースホルダーを表示してバックグラウンド処理へ委ねます。
+- サムネイル処理は可視範囲と前後 1 ページを優先し、スクロール中の高コストな
+  解析・描画を一時的に遅延します。
+- 可視範囲を二分探索し、スクロールイベントを短時間で集約して全行走査を回避。
+- 一覧モデルにパス索引を追加し、サムネイル完了時は該当行と関連アイコンだけ更新。
+- メモリ内 PIL／QPixmap サムネイルキャッシュに上限を設け、古い項目から削除。
 
 ### v4.4.1 - 2026-12-12
 

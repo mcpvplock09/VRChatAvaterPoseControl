@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(4, 4, 1, 0),
-    prodvers=(4, 4, 1, 0),
+    filevers=(4, 4, 2, 0),
+    prodvers=(4, 4, 2, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -16,11 +16,11 @@ VSVersionInfo(
         [
           StringStruct(u'CompanyName', u'mcpvplock09'),
           StringStruct(u'FileDescription', u'VRChatAvaterPoseControl Avatar Pose OSC Controller'),
-          StringStruct(u'FileVersion', u'4.4.1'),
+          StringStruct(u'FileVersion', u'4.4.2'),
           StringStruct(u'InternalName', u'VRChatAvaterPoseControl'),
           StringStruct(u'OriginalFilename', u'VRChatAvaterPoseControl.exe'),
           StringStruct(u'ProductName', u'VRChatAvaterPoseControl'),
-          StringStruct(u'ProductVersion', u'4.4.1')
+          StringStruct(u'ProductVersion', u'4.4.2')
         ]
       )
     ]),

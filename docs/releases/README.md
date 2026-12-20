@@ -8,6 +8,7 @@ See the current changelog in
 [English](../../README.en.md#changelog), or
 [日本語](../../README.ja.md#更新履歴).
 
+- [v4.4.2](v4.4.2.md)
 - [v4.4.1](v4.4.1.md)
 - [v4.4.0](v4.4.0.md)
 - [v4.3.1](v4.3.1.md)

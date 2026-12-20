@@ -34,6 +34,7 @@ import threading
 import time
 from array import array as _array
 from dataclasses import dataclass
+from itertools import islice
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 # Keep PyQt6's bundled Qt DLL directory alive before the first bindings import.
@@ -5534,6 +5535,25 @@ class PoseThumbnailService:
         self._file_signature_cache: Dict[Tuple[str, int, int], str] = {}
         self._lock = threading.RLock()
 
+    # Upper bound for each in-memory thumbnail dict. Dicts keep insertion order,
+    # so trimming from the front evicts the oldest entries first.
+    RAM_CACHE_LIMIT = 800
+
+    def _trim_ram_caches(self) -> None:
+        limit = int(self.RAM_CACHE_LIMIT)
+        with self._lock:
+            for cache in (
+                self._pil_cache,
+                self._ram_pil_by_fast_key,
+                self._pixmap_cache,
+                self._ram_pixmap_by_fast_key,
+            ):
+                excess = len(cache) - limit
+                if excess <= 0:
+                    continue
+                for stale in list(islice(iter(cache), excess)):
+                    cache.pop(stale, None)
+
     def clear_memory_cache(self) -> None:
         with self._lock:
             self._pixmap_cache.clear()
@@ -5692,6 +5712,7 @@ class PoseThumbnailService:
                     self._pil_cache[png_path] = rgba
                     self._ram_pil_by_fast_key[fast_key] = rgba
                     self._missing_disk_set.discard(png_path)
+                self._trim_ram_caches()
                 return rgba
             except Exception:
                 pass
@@ -5714,6 +5735,7 @@ class PoseThumbnailService:
                     self._pil_cache[png_path] = rgba
                     self._ram_pil_by_fast_key[fast_key] = rgba
                     self._missing_disk_set.discard(png_path)
+                self._trim_ram_caches()
                 return rgba
             except Exception:
                 pass
@@ -5758,6 +5780,65 @@ class PoseThumbnailService:
             except Exception:
                 pass
         return None
+
+    def get_cached_pose_pil_fast(
+        self,
+        anim_filepath: str,
+        is_dark: bool = False,
+        pose_root: Optional[str] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> Optional["Image.Image"]:
+        """Thread-safe, Qt-free variant of ``get_cached_pose_qpixmap_fast``.
+
+        Returns an already-cached thumbnail as a PIL image without hashing file
+        contents. Safe to call from worker threads (no QPixmap is created).
+        """
+        if not HAS_PIL or not os.path.isfile(anim_filepath):
+            return None
+        w = int(width or self.thumb_width)
+        h = int(height or self.thumb_height)
+        fast_key = self._make_fast_ram_key(anim_filepath, w, h, is_dark)
+        with self._lock:
+            cached_pil = self._ram_pil_by_fast_key.get(fast_key)
+        if cached_pil is not None:
+            return cached_pil
+
+        source_mtime_ns, source_size = self._stat_identity(anim_filepath)
+        if not source_size:
+            return None
+        vrm_mtime_ns, vrm_size = self._vrm_stat_identity()
+        cached = GLOBAL_POSE_DB.get_pose_thumbnail_fast(
+            anim_filepath,
+            w,
+            h,
+            is_dark,
+            source_mtime_ns,
+            source_size,
+            vrm_mtime_ns,
+            vrm_size,
+            pose_root=pose_root,
+        )
+        if cached is None:
+            return None
+        cache_key, png_blob = cached
+        try:
+            with Image.open(io.BytesIO(png_blob)) as image:
+                rgba = image.convert("RGBA").copy()
+        except Exception:
+            return None
+        base_root = (
+            pose_root
+            if pose_root and os.path.isdir(pose_root)
+            else os.path.dirname(os.path.abspath(anim_filepath))
+        )
+        png_path = os.path.join(base_root, ".apc_cache", "pose_thumbs", cache_key)
+        with self._lock:
+            self._pil_cache[png_path] = rgba
+            self._ram_pil_by_fast_key[fast_key] = rgba
+            self._missing_disk_set.discard(png_path)
+        self._trim_ram_caches()
+        return rgba
 
     def get_cached_pose_qpixmap_fast(
         self,
@@ -5888,6 +5969,7 @@ class PoseThumbnailService:
             self._pil_cache[png_path] = rendered
             self._ram_pil_by_fast_key[fkey] = rendered
             self._missing_disk_set.discard(png_path)
+        self._trim_ram_caches()
         return rendered
 
     @staticmethod
